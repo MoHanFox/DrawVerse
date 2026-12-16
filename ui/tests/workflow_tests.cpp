@@ -62,6 +62,22 @@ signals:
 class WorkflowTests : public QObject {
     Q_OBJECT
 private slots:
+    void panelRowsPreserveIdentityAndViewport() {
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl::fromLocalFile(
+            QStringLiteral(DRAWVERSE_QML_TEST_SOURCE_DIR) + "/../tests/PanelRowsFixture.qml"));
+        QVERIFY2(component.isReady(), qPrintable(component.errorString()));
+        QScopedPointer<QObject> fixture(component.create());
+        QVERIFY2(fixture, qPrintable(component.errorString()));
+        engine.rootContext()->setContextProperty("PaintClient", fixture.data());
+        QVariant result;
+        QVERIFY(QMetaObject::invokeMethod(fixture.data(), "verifyModel", Q_RETURN_ARG(QVariant, result)));
+        QCOMPARE(result.toString(), QStringLiteral("ok"));
+        QVERIFY(QMetaObject::invokeMethod(fixture.data(), "start"));
+        QVERIFY(QMetaObject::invokeMethod(fixture.data(), "verifyPanels", Q_RETURN_ARG(QVariant, result)));
+        QCOMPARE(result.toString(), QStringLiteral("ok"));
+    }
+
     void selectedCanvasKeepsToolAndSpaceWindowCursors() {
         QTemporaryDir temp;
         PaintCoreClient client(nullptr,temp.filePath("selected-cursor.ini"));

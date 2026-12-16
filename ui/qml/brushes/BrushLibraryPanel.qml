@@ -73,7 +73,7 @@ ColumnLayout {
     property string renameGroupId:""
     function beginRenameGroup(id){renameGroupId=id}
     function createSelectedGroup() {
-        const names=(library.organization.groups||[]).map(group=>group.name)
+        const names=groupMenuGroups.map(group=>group.name)
         let number=1
         while(names.indexOf("笔刷组"+number)>=0)number++
         const name="笔刷组"+number
@@ -81,13 +81,18 @@ ColumnLayout {
         else library.createGroup(name,"")
     }
     readonly property var library:PaintClient.brushLibrary
-    property var groupedModel:[]
-    property string groupedSignature:""
+    readonly property var groupedModel: visibleBrushRows.snapshot
     property string contextGroupId:""
     property string contextGroupName:""
     property string contextPresetId:""
     property string groupParentId:""
-    property var groupMenuGroups:[]
+    property var catalog: ({})
+    readonly property var groupMenuGroups: catalog.groups || []
+    readonly property var groupsById: {
+        const groups = new Map()
+        for (const group of groupMenuGroups) groups.set(group.id, group)
+        return groups
+    }
     property var presetLookup: ({})
     property var visiblePreviewIds: []
     function cancelVisiblePreviews() {
@@ -95,42 +100,53 @@ ColumnLayout {
         visiblePreviewIds=[]
     }
     function requestVisiblePreviews() {
-        if(!visible || presetList.height<=0)return
+        if(!visible || presetList.height<=0) { cancelVisiblePreviews(); return }
         const ids=[]
         for(const row of presetList.contentItem.children) {
             if(!row.modelData || row.modelData.kind!=="preset")continue
             if(row.y+row.height<=presetList.contentY || row.y>=presetList.contentY+presetList.height)continue
             ids.push(row.modelData.id)
         }
+        for(const id of visiblePreviewIds) if(!ids.includes(id)) library.cancelPreview(id)
         visiblePreviewIds=ids
         for(const id of ids)library.requestPreview(id)
     }
     function refreshPresets() {
         const lookup={}
         for(const preset of library.presetRows())lookup[preset.id]=Object.assign({},preset)
+        catalog=library.organization || {}
         presetLookup=lookup
     }
     function presetById(id) { return presetLookup[id]||({}) }
-    function groupContains(groupId,targetId) {
-        const groups={};for(const group of groupMenuGroups)groups[group.id]=group
-        const group=groups[groupId];if(!group)return false
-        for(const item of (group.items||[]))if(item.kind==="group" && (item.id===targetId || groupContains(item.id,targetId)))return true
-        return false
+    readonly property var blockedGroupTargets: {
+        const blocked = new Set()
+        if (!contextGroupId.length) return blocked
+        const groups = groupsById
+        const pending = [contextGroupId]
+        while (pending.length) {
+            const id = pending.pop()
+            if (blocked.has(id)) continue
+            blocked.add(id)
+            const group = groups.get(id)
+            if (group) for (const item of group.items || [])
+                if (item.kind === "group") pending.push(item.id)
+        }
+        return blocked
     }
     function groupedItems() {
         const rows=Object.values(presetLookup)
-        const organization=library.organization||{}
-        const groups={}; for(const g of (organization.groups||[])) groups[g.id]=g
+        const organization=catalog
+        const groups=groupsById
         const query=search.text.trim().toLowerCase()
         const matches={}; for(const p of rows) matches[p.id]=!query.length||p.name.toLowerCase().indexOf(query)>=0
         function visit(items,out,depth,parent) {
             for(let index=0;index<(items||[]).length;++index) {
                 const item=items[index]
                 if(item.kind==="preset") { if(matches[item.id]) out.push({kind:"preset",id:item.id,depth:depth,parent:parent,index:index}) }
-                else if(item.kind==="group" && groups[item.id]) {
-                    const groupRow={kind:"group",id:item.id,name:groups[item.id].name,depth:depth,parent:parent,index:index}
+                else if(item.kind==="group" && groups.has(item.id)) {
+                    const groupRow={kind:"group",id:item.id,name:groups.get(item.id).name,depth:depth,parent:parent,index:index}
                     if(!query.length && root.isGroupCollapsed(item.id)) { out.push(groupRow); continue }
-                    const children=[]; visit(groups[item.id].items,children,depth+1,item.id)
+                    const children=[]; visit(groups.get(item.id).items,children,depth+1,item.id)
                     if(children.length || !query.length) { out.push(groupRow); out.push(...children) }
                 }
             }
@@ -139,24 +155,13 @@ ColumnLayout {
         const result=[]; visit(organization.roots,result,0,""); return result
     }
     function refreshGroupedItems() {
-        const signature=JSON.stringify({organization:library.organization||{},presets:Object.values(presetLookup).map(p=>[p.id,p.name]),query:search.text,collapsed:collapsedGroups})
-        if(signature===groupedSignature) return
         const keepY=search.text.trim().length>0?0:presetList.contentY
         const next=groupedItems()
-        groupedSignature=signature
-        for(let i=0;i<next.length;i++) {
-            const key=itemKey(next[i].kind,next[i].id)
-            if(i>=visibleBrushRows.count || itemKey(visibleBrushRows.get(i).entry.kind,visibleBrushRows.get(i).entry.id)!==key) {
-                let found=-1
-                for(let j=i+1;j<visibleBrushRows.count;j++)if(itemKey(visibleBrushRows.get(j).entry.kind,visibleBrushRows.get(j).entry.id)===key){found=j;break}
-                if(found>=0)visibleBrushRows.move(found,i,1)
-                else visibleBrushRows.insert(i,{entry:next[i]})
-            }
-            if(JSON.stringify(visibleBrushRows.get(i).entry)!==JSON.stringify(next[i]))visibleBrushRows.setProperty(i,"entry",next[i])
-        }
-        if(visibleBrushRows.count>next.length)visibleBrushRows.remove(next.length,visibleBrushRows.count-next.length)
-        groupedModel=next
-        Qt.callLater(()=>{presetList.contentY=Math.min(keepY,Math.max(0,presetList.contentHeight-presetList.height))})
+        visibleBrushRows.synchronize(next)
+        Qt.callLater(restoreScroll, keepY)
+    }
+    function restoreScroll(keepY) {
+        presetList.contentY=Math.min(keepY,Math.max(0,presetList.contentHeight-presetList.height))
     }
     function moveBrushItems(kind,id,parentId,index) {
         if(isBrushItemSelected(kind,id) && library.selectedBrushItems.length>1)return library.moveSelectedItemsToGroupAt(parentId,index)
@@ -174,7 +179,7 @@ ColumnLayout {
         return true
     }
     spacing:4
-    ListModel {id:visibleBrushRows;dynamicRoles:true}
+    PanelRowModel {id:visibleBrushRows}
     RowLayout {
         Layout.fillWidth:true
         Label {text:"大小";color:Theme.text;font.pixelSize:9;Layout.fillWidth:true}
@@ -182,14 +187,24 @@ ColumnLayout {
         Label {text:"px";color:Theme.muted;font.pixelSize:8}
     }
     MappedSlider {objectName:"brushLibrarySizeSlider";Layout.fillWidth:true;from:1;to:2000;exponential:true;value:root.library.radius*2;onMoved:root.library.radius=editedValue/2}
-    TextField {id:search;objectName:"brushSearch";Layout.fillWidth:true;implicitHeight:22;font.pixelSize:9;placeholderText:"搜索画笔";color:Theme.text;background:Rectangle {color:Theme.input;border.color:Theme.line} onTextChanged:root.refreshGroupedItems();onAccepted:root.finishSearch(false);Keys.onEscapePressed:event=>{root.finishSearch(true);event.accepted=true}}
-    Label {objectName:"brushImportSummary";textFormat:Text.PlainText;text:PaintClient.brushImportMessage;visible:text.length>0;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:9;color:Theme.muted}
+    PanelSearchField {
+        id: search
+        objectName: "brushSearch"
+        Layout.fillWidth: true
+        implicitHeight: 22
+        placeholderText: "搜索画笔"
+        rowCount: visibleBrushRows.count
+        onTextChanged: root.refreshGroupedItems()
+        onAccepted: root.finishSearch(false)
+        Keys.onEscapePressed: event=>{root.finishSearch(true);event.accepted=true}
+    }
     RowLayout {Icon {name:"folder";width:14;height:14} Label {text:"基础与自定义画笔";font.pixelSize:9;color:Theme.text}}
     ListView {
         objectName:"brushPresetList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:2
         id:presetList;interactive:!root.draggingBrush;model:visibleBrushRows
-        onContentYChanged:{root.cancelVisiblePreviews();visiblePreviewDelay.restart()}
-        onHeightChanged:visiblePreviewDelay.restart()
+        onContentYChanged:visiblePreviewDelay.start()
+        onHeightChanged:visiblePreviewDelay.start()
+        onCountChanged:visiblePreviewDelay.start()
         property var panel:root
         delegate:Rectangle {
             id:brushRow
@@ -275,7 +290,7 @@ ColumnLayout {
                 function onPresetChanged(id){if(id===brushRow.modelData.id)rowPreview.source=brushRow.panel.library.presetInfo(id).preview||""}
                 function onPresetsChanged(){Qt.callLater(()=>{rowPreview.source=brushRow.modelData.kind==="group"?"":brushRow.panel.presetById(brushRow.modelData.id).preview||""})}
             }
-            Component.onCompleted:visiblePreviewDelay.restart()
+            Component.onCompleted:visiblePreviewDelay.start()
         }
         WheelHandler {
             objectName:"brushListWheel"
@@ -327,7 +342,7 @@ ColumnLayout {
                 GlassMenuItem {
                     required property var modelData
                     text:modelData.name
-                    visible:modelData.id!==root.contextGroupId && !root.groupContains(root.contextGroupId,modelData.id)
+                    visible:!root.blockedGroupTargets.has(modelData.id)
                     onTriggered:root.library.moveGroupToGroup(root.contextGroupId,modelData.id)
                 }
             }
@@ -404,8 +419,8 @@ ColumnLayout {
     FileDialog {id:exportDialog;title:"导出画笔 VBR";fileMode:FileDialog.SaveFile;defaultSuffix:"vbr";nameFilters:["DrawVerse 笔刷 (*.vbr)"];onAccepted:PaintClient.exportSelectedBrushes(selectedFile,root.includeExportSource)}
     Timer {id:previewDelay;interval:100;onTriggered:root.library.requestPreview(root.library.selectedId)}
     Timer {id:visiblePreviewDelay;interval:75;onTriggered:root.requestVisiblePreviews()}
-    Connections {target:root.library;function onSettingsChanged(){previewDelay.restart()}function onPresetChanged(id){root.presetLookup[id]=Object.assign({},root.library.presetInfo(id));visiblePreviewDelay.restart()}function onPreviewChanged(id,image){if(root.presetLookup[id])root.presetLookup[id].preview=image}function onPresetsChanged(){root.refreshPresets();root.groupMenuGroups=(root.library.organization&&root.library.organization.groups)||[];root.refreshGroupedItems();visiblePreviewDelay.restart()}}
-    onVisibleChanged:{if(visible)visiblePreviewDelay.restart();else root.cancelVisiblePreviews()}
-    Component.onCompleted:{root.refreshPresets();root.groupMenuGroups=(root.library.organization&&root.library.organization.groups)||[];root.refreshGroupedItems();visiblePreviewDelay.restart()}
+    Connections {target:root.library;function onSettingsChanged(){previewDelay.restart()}function onPresetChanged(id){root.presetLookup[id]=Object.assign({},root.library.presetInfo(id));visiblePreviewDelay.start()}function onPreviewChanged(id,image){if(root.presetLookup[id])root.presetLookup[id].preview=image}function onPresetsChanged(){root.refreshPresets();root.refreshGroupedItems();visiblePreviewDelay.start()}}
+    onVisibleChanged:{if(visible)visiblePreviewDelay.start();else root.cancelVisiblePreviews()}
+    Component.onCompleted:{root.refreshPresets();root.refreshGroupedItems();visiblePreviewDelay.start()}
     Component.onDestruction:root.cancelVisiblePreviews()
 }

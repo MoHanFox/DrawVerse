@@ -967,7 +967,19 @@ private slots:
         QQuickItem *list=nullptr;QTRY_VERIFY((list=findVisualItem(window->contentItem(),"brushPresetList")));QTRY_COMPARE(list->property("count").toInt(),library->presets().size()+organization.value("groups").toArray().size());QQuickItem *group=nullptr,*preset=nullptr;QTRY_VERIFY((group=findVisualItem(window->contentItem(),"brushGroup:"+outer)) && (preset=findVisualItem(window->contentItem(),"brushPreset:"+selected)));QCOMPARE(group->property("height").toReal(),qreal(30));QVERIFY(group->y()<preset->y());
         auto *toggle=findVisualItem(window->contentItem(),"brushGroupToggle:"+outer);QVERIFY(toggle);QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,toggle->mapToScene({10,15}).toPoint());QTRY_COMPARE(list->property("count").toInt(),library->presets().size());QTRY_VERIFY((group=findVisualItem(window->contentItem(),"brushGroup:"+outer)));QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,toggle->mapToScene({10,15}).toPoint());QTRY_COMPARE(list->property("count").toInt(),library->presets().size()+organization.value("groups").toArray().size());
         QVERIFY(findVisualItem(window->contentItem(),"createBrushGroup"));auto *groupDialog=engine.rootObjects().first()->findChild<QObject*>("brushGroupDialog");QVERIFY(groupDialog);QVERIFY(QMetaObject::invokeMethod(groupDialog,"open"));QTRY_VERIFY(groupDialog->property("visible").toBool());QVERIFY(QMetaObject::invokeMethod(groupDialog,"close"));
-        auto *search=findVisualItem(window->contentItem(),"brushSearch");QVERIFY(search);search->setProperty("text",library->selectedName());QTRY_COMPARE(list->property("count").toInt(),2);QVERIFY(findVisualItem(window->contentItem(),"brushGroup:"+outer));QVERIFY(findVisualItem(window->contentItem(),"brushPreset:"+selected));search->setProperty("text","");QTRY_COMPARE(list->property("count").toInt(),library->presets().size()+organization.value("groups").toArray().size());
+        QTRY_VERIFY(!groupDialog->property("visible").toBool());
+        auto *search=findVisualItem(window->contentItem(),"brushSearch");
+        QVERIFY(search);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, search->mapToScene({20,10}).toPoint());
+        QTRY_VERIFY(search->hasActiveFocus());
+        search->setProperty("text",library->selectedName());QTRY_COMPARE(list->property("count").toInt(),2);QTRY_VERIFY(findVisualItem(window->contentItem(),"brushGroup:"+outer));QTRY_VERIFY(findVisualItem(window->contentItem(),"brushPreset:"+selected));
+        QCOMPARE(search->property("rowCount").toInt(), 2);
+        auto *clearBrush = findVisualItem(search, "brushSearchClear");
+        QVERIFY(clearBrush && clearBrush->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, clearBrush->mapToScene({10,10}).toPoint());
+        QTRY_COMPARE(search->property("text").toString(), QString());
+        QTRY_VERIFY(search->hasActiveFocus());
+        QTRY_COMPARE(list->property("count").toInt(),library->presets().size()+organization.value("groups").toArray().size());
         QString filler;for(int i=0;i<20;++i){filler=library->createGroup(QString("Filler %1").arg(i));QVERIFY(!filler.isEmpty());}QTRY_VERIFY(list->property("contentHeight").toReal()>list->height()+40);list->setProperty("contentY",qreal(40));QTRY_COMPARE(list->property("contentY").toReal(),qreal(40));QVERIFY(library->movePresetToGroup(library->selectedId(),filler));QTRY_VERIFY(qAbs(list->property("contentY").toReal()-40)<1);
         QCOMPARE(warnings,QStringList());QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);
     }
@@ -976,6 +988,12 @@ private slots:
         QTemporaryDir temp;PaintCoreClient client(nullptr,temp.filePath("state.ini"));WorkspaceManager workspace(temp.filePath("layout.ini"));QQmlApplicationEngine engine;QStringList warnings;
         connect(&engine,&QQmlEngine::warnings,this,[&](const QList<QQmlError>&errors){for(const auto &error:errors)warnings.append(error.toString());});engine.rootContext()->setContextProperty("PaintClient",&client);engine.rootContext()->setContextProperty("Workspace",&workspace);engine.setInitialProperties({{"createInitialDocument",true}});engine.load(QUrl("qrc:/qml/app/Main.qml"));QVERIFY2(!engine.rootObjects().isEmpty(),qPrintable(warnings.join('\n')));auto *window=qobject_cast<QQuickWindow*>(engine.rootObjects().first());QVERIFY(window);QTRY_VERIFY(client.ready());workspace.setActive(workspace.groupForPanel("brush"),"brush");auto *library=client.brushLibrary();QVERIFY(library);
         const auto rows=library->presets();QVERIFY(rows.size()>=3);QQuickItem *first=nullptr,*second=nullptr,*third=nullptr;QTRY_VERIFY((first=findVisualItem(window->contentItem(),"brushPreset:"+rows[0].toMap().value("id").toString())) && (second=findVisualItem(window->contentItem(),"brushPreset:"+rows[1].toMap().value("id").toString())) && (third=findVisualItem(window->contentItem(),"brushPreset:"+rows[2].toMap().value("id").toString())));
+        // Restoring preferences already selects the first preset. Verify toggle-off
+        // before testing two additive Ctrl clicks from an empty selection.
+        QTRY_COMPARE(library->selectedBrushItems().size(), 1);
+        QCOMPARE(library->selectedBrushItems().first().toMap().value("id"), rows.first().toMap().value("id"));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ControlModifier, first->mapToScene({20,20}).toPoint());
+        QTRY_VERIFY(library->selectedBrushItems().isEmpty());
         QTest::mouseClick(window,Qt::LeftButton,Qt::ControlModifier,first->mapToScene({20,20}).toPoint());QTest::mouseClick(window,Qt::LeftButton,Qt::ControlModifier,second->mapToScene({20,20}).toPoint());QTRY_COMPARE(library->selectedBrushItems().size(),2);QVERIFY(client.brushSelectionBlocksPainting());
         QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,first->mapToScene({20,20}).toPoint());QTRY_COMPARE(library->selectedBrushItems().size(),1);QVERIFY(!client.brushSelectionBlocksPainting());QTest::mouseClick(window,Qt::LeftButton,Qt::ShiftModifier,third->mapToScene({20,20}).toPoint());QTRY_COMPARE(library->selectedBrushItems().size(),3);QTest::mouseClick(window,Qt::RightButton,Qt::NoModifier,first->mapToScene({20,20}).toPoint());QObject *presetMenu=nullptr;QTRY_VERIFY((presetMenu=window->findChild<QObject*>("brushPresetContextMenu")) && presetMenu->property("visible").toBool());auto *menuContent=qvariant_cast<QQuickItem*>(presetMenu->property("contentItem"));QVERIFY(menuContent);QQuickItem *exportItem=nullptr;QTRY_VERIFY((exportItem=findVisualItem(menuContent,"glassMenuItem:导出选中笔刷")));QVERIFY(exportItem->height()<30);QObject *moveToGroup=presetMenu->findChild<QObject*>("brushPresetMoveToGroup");QVERIFY(moveToGroup);QVERIFY(!moveToGroup->property("enabled").toBool());QVERIFY(QMetaObject::invokeMethod(presetMenu,"close"));
         const auto target=rows[2].toMap().value("id").toString();QVERIFY(library->movePresetToGroupAt(target,"",0));QCOMPARE(library->presets().first().toMap().value("id").toString(),target);const auto sourceId=rows[3].toMap().value("id").toString();auto *targetRow=findVisualItem(window->contentItem(),"brushPreset:"+target),*sourceRow=findVisualItem(window->contentItem(),"brushPreset:"+sourceId);QVERIFY(targetRow && sourceRow);const auto at=targetRow->mapToScene({targetRow->width()*.5,3}).toPoint();QMimeData mime;mime.setData("application/x-drawverse-brush",("preset:"+sourceId).toUtf8());QDragEnterEvent enter(at,Qt::MoveAction,&mime,Qt::LeftButton,Qt::NoModifier);QCoreApplication::sendEvent(window,&enter);QDragMoveEvent dragMove(at,Qt::MoveAction,&mime,Qt::LeftButton,Qt::NoModifier);QCoreApplication::sendEvent(window,&dragMove);QDropEvent drop(at,Qt::MoveAction,&mime,Qt::LeftButton,Qt::NoModifier);QCoreApplication::sendEvent(window,&drop);QVERIFY(drop.isAccepted());QTRY_COMPARE(library->presets().first().toMap().value("id").toString(),sourceId);QVERIFY(!findVisualItem(window->contentItem(),"brushRootDrop"));auto *rootDrop=findVisualItem(window->contentItem(),"brushEmptyDrop");QVERIFY(rootDrop);QTRY_VERIFY(rootDrop->height()>0);const auto rootAt=rootDrop->mapToScene({rootDrop->width()*.5,rootDrop->height()*.5}).toPoint();QDragEnterEvent rootEnter(rootAt,Qt::MoveAction,&mime,Qt::LeftButton,Qt::NoModifier);QCoreApplication::sendEvent(window,&rootEnter);QDragMoveEvent rootMove(rootAt,Qt::MoveAction,&mime,Qt::LeftButton,Qt::NoModifier);QCoreApplication::sendEvent(window,&rootMove);QDropEvent rootEvent(rootAt,Qt::MoveAction,&mime,Qt::LeftButton,Qt::NoModifier);QCoreApplication::sendEvent(window,&rootEvent);QVERIFY(rootEvent.isAccepted());
@@ -4249,6 +4267,12 @@ private slots:
         auto *search=item("layerSearch");QVERIFY(search);QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,search->mapToScene({search->width()/2,search->height()/2}).toPoint());QTRY_VERIFY(search->hasActiveFocus());QTRY_VERIFY(!client.layerShortcutsAllowed());QVERIFY(search->setProperty("text","abc"));QVERIFY(search->setProperty("cursorPosition",0));const auto count=client.layers().size();QTest::keyClick(window,Qt::Key_Delete);QCOMPARE(search->property("text").toString(),QStringLiteral("bc"));QCOMPARE(client.layers().size(),count);
         auto *list=item("layerList");QVERIFY(list);QTRY_COMPARE(list->property("count").toInt(),0);QVERIFY(item("layerSearchEmpty")->isVisible());
         search->setProperty("text"," TOP ");QTRY_COMPARE(list->property("count").toInt(),2);QVERIFY(!item("layerSearchEmpty")->isVisible());
+        QCOMPARE(search->property("rowCount").toInt(), 2);
+        auto *clearLayers = item("layerSearchClear");
+        QVERIFY(clearLayers && clearLayers->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, clearLayers->mapToScene({10,9}).toPoint());
+        QTRY_COMPARE(search->property("text").toString(), QString());
+        QTRY_VERIFY(search->hasActiveFocus());
         client.activateEraser();search->setProperty("text","");QTest::keyClick(window,Qt::Key_B);QCOMPARE(search->property("text").toString(),QStringLiteral("b"));QVERIFY(client.eraser());QTest::keyClick(window,Qt::Key_Escape);QCOMPARE(search->property("text").toString(),QString());QTRY_VERIFY(client.layerShortcutsAllowed());QTest::keyClick(window,Qt::Key_B);QVERIFY(!client.eraser());
         search->forceActiveFocus();search->setProperty("text","top");QTest::keyClick(window,Qt::Key_Return);QTRY_VERIFY(client.layerShortcutsAllowed());QCOMPARE(search->property("text").toString(),QStringLiteral("top"));
         search->forceActiveFocus();auto *eraser=item("eraserTool");QVERIFY(eraser);QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,eraser->mapToScene({13,13}).toPoint());QVERIFY(client.eraser());QTRY_VERIFY(client.layerShortcutsAllowed());QTest::keyClick(window,Qt::Key_B);QVERIFY(!client.eraser());
@@ -5095,8 +5119,18 @@ ParameterSlider {width:360;x:20;y:20;sliderName:"deferredSpacing";from:1;to:100;
         client.setBrushColor(QColor("#2ea99d"));point.position={96.5,48.5};QVERIFY(client.beginStroke(point));client.endStroke();QTRY_COMPARE(client.undoDepth(),4);
         auto *list=findVisualItem(window->contentItem(),"layerList");QVERIFY(list);QTRY_COMPARE(list->property("count").toInt(),3);
         auto *expand=findVisualItem(window->contentItem(),"groupExpand:"+QString::number(group));QVERIFY(expand);QVERIFY(QMetaObject::invokeMethod(expand,"clicked"));QTRY_COMPARE(list->property("count").toInt(),1);QCOMPARE(client.undoDepth(),4);
-        const auto dock=workspace.rightGroups().last().toMap().value("id").toString();workspace.detachPanel(dock,"layers");QTRY_COMPARE(applicationWindows().size(),2);
-        QQuickWindow *floating=nullptr;for(auto *candidate:applicationWindows()) if(candidate!=window) floating=qobject_cast<QQuickWindow*>(candidate);QVERIFY(floating);
+        // Both editing dialogs are created hidden at startup. Count every other
+        // window, including unexpected hidden docks and either dialog if shown.
+        const auto workspaceWindows = [] {
+            auto windows = applicationWindows();
+            windows.removeIf([](QWindow *w) {
+                return !w->isVisible() && (w->objectName() == "selectionEditWindow"
+                                           || w->objectName() == "adjustmentWindow");
+            });
+            return windows;
+        };
+        const auto dock=workspace.rightGroups().last().toMap().value("id").toString();workspace.detachPanel(dock,"layers");QTRY_COMPARE(workspaceWindows().size(),2);
+        QQuickWindow *floating=nullptr;for(auto *candidate:workspaceWindows()) if(candidate!=window) floating=qobject_cast<QQuickWindow*>(candidate);QVERIFY(floating);
         QTRY_VERIFY((list=findVisualItem(floating->contentItem(),"layerList")));QTRY_COMPARE(list->property("count").toInt(),1);QTRY_VERIFY((expand=findVisualItem(floating->contentItem(),"groupExpand:"+QString::number(group))));QVERIFY(QMetaObject::invokeMethod(expand,"clicked"));QTRY_COMPARE(list->property("count").toInt(),3);
         client.selectLayer(group);QTRY_COMPARE(client.activeLayer(),group);QTRY_VERIFY(!client.layerEditBusy());client.setLayerProperties(group,true,.5);QTRY_VERIFY(!client.layerEditBusy());
         QVERIFY(client.moveLayer(group,4,2));QTRY_VERIFY(!client.layerEditBusy());QCOMPARE(layer(1).value("offsetX").toInt(),4);QCOMPARE(layer(child).value("offsetY").toInt(),2);
@@ -5113,7 +5147,7 @@ ParameterSlider {width:360;x:20;y:20;sliderName:"deferredSpacing";from:1;to:100;
         const auto url=QUrl::fromLocalFile(temp.filePath("groups.ora"));QSignalSpy files(&client,&PaintCoreClient::fileFinished);QVERIFY(client.saveDocument(url,4));QTRY_COMPARE_WITH_TIMEOUT(files.size(),1,10000);QVERIFY(files.first().first().toBool());
         client.newTransparentDocument(16,16);QTRY_COMPARE(client.documentWidth(),16);QVERIFY(client.openDocument(url));QTRY_COMPARE_WITH_TIMEOUT(files.size(),2,10000);QVERIFY(files.last().first().toBool());QTRY_COMPARE(client.layers().size(),3);
         const auto loadedGroup=client.activeLayer();QVERIFY(layer(loadedGroup).value("group").toBool());QCOMPARE(layer(loadedGroup).value("opacity").toFloat(),.5f);
-        workspace.returnGroup(workspace.floatingGroups().first().toMap().value("id").toString());QTRY_COMPARE(applicationWindows().size(),1);
+        workspace.returnGroup(workspace.floatingGroups().first().toMap().value("id").toString());QTRY_COMPARE(workspaceWindows().size(),1);
         const auto preview=qEnvironmentVariable("DRAWVERSE_GROUPS_PREVIEW");if(!preview.isEmpty()) {
             window->findChild<CanvasItem*>("mainCanvas")->fitToView();QTRY_VERIFY(client.frameRevision()>=client.revision());QTest::qWait(300);QVERIFY(window->grabWindow().save(preview));
         }

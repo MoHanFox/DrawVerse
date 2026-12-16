@@ -21,11 +21,9 @@ ColumnLayout {
         else root.forceActiveFocus()
     }
     property var selected: {
-        const layers=PaintClient.layers
-        for(let i=0;i<layers.length;i++) if(layers[i].id===PaintClient.activeLayer) return layers[i]
-        return {id:0,opacity:1,fill:1,locks:0,effectiveLocks:0,blendMode:0,group:false,mask:false,parent:0}
+        return layerIndex.byId[PaintClient.activeLayer] || {id:0,opacity:1,fill:1,locks:0,effectiveLocks:0,blendMode:0,group:false,mask:false,parent:0}
     }
-    property var control: selected.mask ? PaintClient.layers.find(function(l){return l.id===selected.parent}) || selected : selected
+    property var control: selected.mask ? layerIndex.byId[selected.parent] || selected : selected
     property bool editable: !PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy
     function loadThumbnailSelection(id, modifiers) {
         if(!(modifiers & Qt.ControlModifier))return false
@@ -39,32 +37,40 @@ ColumnLayout {
     property bool unlocked: editable && !(control.effectiveLocks & 4)
     property bool parentLocked: {
         let parent=control.parent
-        const all=PaintClient.layers
         while(parent!==0) {
-            const ancestor=all.find(function(layer) { return layer.id===parent })
+            const ancestor=layerIndex.byId[parent]
             if(!ancestor) return false
             if((ancestor.locks & 4)!==0) return true
             parent=ancestor.parent
         }
         return false
     }
-    property var masksByOwner: {
-        const map={};PaintClient.layers.forEach(function(l){if(l.mask)map[l.parent]=l});return map
+    // Build once per publication, independent of selection, search and scroll.
+    readonly property var layerIndex: {
+        const rows = [], byId = {}, masks = {}, bases = {}
+        const previous = {}, upper = {}, lower = {}
+        for (const layer of PaintClient.layers) {
+            byId[layer.id] = layer
+            if (layer.clipped && layer.clipBase) bases[layer.clipBase] = true
+            if (layer.mask) {
+                masks[layer.parent] = layer
+                continue
+            }
+            rows.push(layer)
+            const sibling = previous[layer.parent]
+            if (sibling) {
+                upper[layer.id] = sibling
+                lower[sibling.id] = layer
+            }
+            previous[layer.parent] = layer
+        }
+        return {rows, byId, masks, bases, upper, lower}
     }
-    property var clippingBases: {
-        const map={};PaintClient.layers.forEach(function(l){if(l.clipped && l.clipBase)map[l.clipBase]=true});return map
-    }
-    function lowerSibling(layer) {
-        const siblings=PaintClient.layers.filter(function(l){return !l.mask && l.parent===layer.parent})
-        const i=siblings.findIndex(function(l){return l.id===layer.id})
-        return i>=0 && i+1<siblings.length ? siblings[i+1] : null
-    }
+    readonly property var masksByOwner: layerIndex.masks
+    readonly property var clippingBases: layerIndex.bases
+    function lowerSibling(layer) { return layerIndex.lower[layer.id] || null }
     function canClip(layer) { return layer.clipped || lowerSibling(layer)!==null }
-    function upperSibling(layer) {
-        const siblings=PaintClient.layers.filter(function(l){return !l.mask && l.parent===layer.parent})
-        const i=siblings.findIndex(function(l){return l.id===layer.id})
-        return i>0 ? siblings[i-1] : null
-    }
+    function upperSibling(layer) { return layerIndex.upper[layer.id] || null }
     function openLayerContext(id, source, x, y, mask) {
         root.forceActiveFocus()
         if(mask)PaintClient.selectLayer(id)
@@ -86,11 +92,10 @@ ColumnLayout {
     function canMoveInto(group) {
         if((group.effectiveLocks & 4)!==0)return false
         const selection=PaintClient.selectedLayers
-        const all=PaintClient.layers
         let parent=group.id
         while(parent!==0) {
             if(selection.indexOf(parent)>=0)return false
-            const ancestor=all.find(layer=>layer.id===parent)
+            const ancestor=layerIndex.byId[parent]
             if(!ancestor)return false
             parent=ancestor.parent
         }
@@ -98,9 +103,8 @@ ColumnLayout {
     }
     property var selectedRoots: {
         const selection=PaintClient.selectedLayers
-        const all=PaintClient.layers
-        const byId={};all.forEach(layer=>{byId[layer.id]=layer})
-        return all.filter(layer=>{
+        const byId=layerIndex.byId
+        return layerIndex.rows.filter(layer=>{
             if(layer.mask || selection.indexOf(layer.id)<0)return false
             let parent=layer.parent
             while(parent!==0) {
@@ -112,17 +116,12 @@ ColumnLayout {
             return true
         })
     }
-    TextField {
+    PanelSearchField {
         id: search
         objectName: "layerSearch"
-        onPressed: {
-            forceActiveFocus(Qt.MouseFocusReason)
-            if(Window.window) Window.window.requestActivate()
-        }
-        Layout.fillWidth: true; implicitHeight: 20
-        placeholderText: "搜索图层名称"; placeholderTextColor: Theme.muted; selectByMouse: true
-        color: Theme.text; font.pixelSize: 9
-        background: Rectangle {color:Theme.input;border.color:Theme.line;radius:2}
+        Layout.fillWidth: true
+        placeholderText: "搜索图层名称"
+        rowCount: layerRows.count
         onAccepted: root.finishSearch(false)
         Keys.onEscapePressed: event=>{root.finishSearch(true);event.accepted=true}
     }
@@ -165,17 +164,17 @@ ColumnLayout {
         LayerPercent {objectName:"maskDensity";Layout.preferredWidth:73;fraction:root.selected.opacity;enabled:root.unlocked;onCommitted:fraction=>PaintClient.setLayerProperties(root.selected.id,root.selected.visible,fraction)}
     }
     Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
-    ListModel {id:layerRows;dynamicRoles:true}
+    PanelRowModel {id:layerRows}
     ListView {
         id: layerList
         objectName: "layerList"
         Layout.fillWidth: true; Layout.fillHeight: true; clip: true; spacing: 1; cacheBuffer: 34
         model: root.componentReady ? layerRows : null
         readonly property var visibleRows: {
-            const all=PaintClient.layers.filter(function(l){return !l.mask}); const query=search.text.trim().toLowerCase()
+            const all=root.layerIndex.rows; const query=search.text.trim().toLowerCase()
             if(query.length>0) {
-                const byId={}, matches={}, shown={}
-                all.forEach(function(layer){byId[layer.id]=layer;if(layer.name.toLowerCase().indexOf(query)>=0){matches[layer.id]=true;shown[layer.id]=true}})
+                const byId=root.layerIndex.byId, matches={}, shown={}
+                all.forEach(function(layer){if(layer.name.toLowerCase().indexOf(query)>=0){matches[layer.id]=true;shown[layer.id]=true}})
                 all.forEach(function(layer){
                     let parent=layer.parent
                     while(parent && byId[parent]) {
@@ -192,28 +191,17 @@ ColumnLayout {
             }
             const collapsed=PaintClient.collapsedGroups
             if(collapsed.length===0) return all
-            const parents={}
-            all.forEach(function(layer) { parents[layer.id]=layer.parent })
+            const hiddenParents=new Set()
+            for(const id of collapsed) hiddenParents.add(id)
             return all.filter(function(layer) {
                 let parent=layer.parent
-                while(parent!==0) { if(collapsed.indexOf(parent)>=0) return false; parent=parents[parent] || 0 }
+                while(parent!==0) { if(hiddenParents.has(parent)) return false; parent=root.layerIndex.byId[parent]?.parent || 0 }
                 return true
             })
         }
         function synchronizeRows() {
             if(!root.componentReady)return
-            const rows=visibleRows
-            for(let i=0;i<rows.length;i++) {
-                if(i>=layerRows.count)layerRows.append({entry:rows[i]})
-                else if(layerRows.get(i).entry.id!==rows[i].id) {
-                    let found=-1
-                    for(let j=i+1;j<layerRows.count;j++)if(layerRows.get(j).entry.id===rows[i].id){found=j;break}
-                    if(found>=0)layerRows.move(found,i,1)
-                    else layerRows.insert(i,{entry:rows[i]})
-                }
-                layerRows.setProperty(i,"entry",rows[i])
-            }
-            if(layerRows.count>rows.length)layerRows.remove(rows.length,layerRows.count-rows.length)
+            layerRows.synchronize(visibleRows)
         }
         onVisibleRowsChanged:synchronizeRows()
         Component.onCompleted:synchronizeRows()
@@ -407,7 +395,7 @@ ColumnLayout {
         onDropped:d=>{if(root.dropToRoot(d.getDataAsString("application/x-drawverse-layer")))d.acceptProposedAction()}
     }
     RowLayout {
-        Label { text: PaintClient.layers.filter(function(l){return !l.mask}).length+" 图层"; font.pixelSize: 9; color: Theme.muted; Layout.fillWidth: true }
+        Label { text: root.layerIndex.rows.length+" 图层"; font.pixelSize: 9; color: Theme.muted; Layout.fillWidth: true }
         IconButton { objectName:"addLayerMask";glyph:"mask";tooltip:"添加白色蒙版";implicitHeight:28;implicitWidth:28;enabled:root.unlocked && !root.selected.mask && !PaintClient.layers.some(function(l){return l.mask && l.parent===root.selected.id});onClicked:PaintClient.addMask(root.selected.id);ToolTip.delay:1000;ToolTip.visible:hovered;ToolTip.text:"添加白色蒙版（黑隐藏，白显示）" }
         IconButton { objectName: "groupLayer"; glyph: "folder"; tooltip: "新建图层组"; implicitHeight: 20; implicitWidth: 28; enabled: root.unlocked && !root.selected.mask; onClicked: PaintClient.groupSelectedLayers("组 "+(PaintClient.layers.filter(function(layer) { return layer.group }).length+1)); ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: "将所选图层或组放入新组" }
         IconButton { objectName: "layerGroupMenu"; glyph: "menu"; tooltip: "图层菜单"; implicitWidth: 28; implicitHeight: 20; enabled: root.unlocked; onClicked: groupMenu.popup() }
