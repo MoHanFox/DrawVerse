@@ -39,31 +39,42 @@ std::shared_ptr<ResidentPreviewTextures> ResidentPreviewTextures::acquire(QQuick
     if(!next->select(window,assets,geometry,density))return {};
     return next;
 }
+int ResidentPreviewTextures::movingMipLevel(const ResidentPreviewFrame &geometry, QSize sourceSize, qreal density) {
+    const auto &vertices=geometry.vertices;
+    const auto columns=geometry.columns, rows=geometry.rows;
+    if(!geometry.meshPreview || geometry.meshNearest || columns<2 || rows<2 ||
+       quint64(columns)*rows!=quint64(vertices.size()))return 0;
+    qreal maximum=0;
+    const auto stretch=[&](const auto &a,const auto &b){
+        const qreal du=qreal(b[2]-a[2])*sourceSize.width();
+        const qreal dv=qreal(b[3]-a[3])*sourceSize.height();
+        // Regular UV grids have axis-aligned edges. Preserve the general case.
+        const qreal texels=du==0 ? std::abs(dv) : dv==0 ? std::abs(du) : std::hypot(du,dv);
+        if(texels>1e-9)maximum=std::max(maximum,density*std::hypot(qreal(b[0]-a[0]),qreal(b[1]-a[1]))/texels);
+    };
+    for(quint32 y=0;y<rows;++y)for(quint32 x=0;x<columns;++x){
+        const auto at=y*columns+x;
+        if(x+1<columns)stretch(vertices[at],vertices[at+1]);
+        if(y+1<rows)stretch(vertices[at],vertices[at+columns]);
+        // A single edge at full resolution settles the maximum's mip choice.
+        if(maximum>=.5)return 0;
+    }
+    return mipLevel(maximum);
+}
 bool ResidentPreviewTextures::select(QQuickWindow *window,const ResidentPreviewAssets &assets,const ResidentPreviewFrame *geometry,qreal density) {
     // Estimate the greatest local source stretch, including perspective/Warp.
     // Static images use document density. Moving pixels also include transform
     // scale and their source UV span. Only the requested mip is uploaded.
-    qreal movingDensity=0;
-    if(geometry && geometry->meshPreview && geometry->columns>=2 && geometry->rows>=2 &&
-       quint64(geometry->columns)*geometry->rows==quint64(geometry->vertices.size())){
-        const auto &vertices=geometry->vertices;
-        const auto stretch=[&](const auto &a,const auto &b){
-            const qreal texels=std::hypot(qreal(b[2]-a[2])*assets.images[0].width(),qreal(b[3]-a[3])*assets.images[0].height());
-            if(texels>1e-9)movingDensity=std::max(movingDensity,density*std::hypot(qreal(b[0]-a[0]),qreal(b[1]-a[1]))/texels);
-        };
-        for(quint32 y=0;y<geometry->rows;++y)for(quint32 x=0;x<geometry->columns;++x){
-            const auto at=y*geometry->columns+x;
-            if(x+1<geometry->columns)stretch(vertices[at],vertices[at+1]);
-            if(y+1<geometry->rows)stretch(vertices[at],vertices[at+geometry->columns]);
-        }
-    }
     bool changed=false;
     for(size_t i=0;i<3;++i){
         const auto &base=m_levels[i].front();
         qreal screenDensity=density;
         if(geometry && i>0)screenDensity=density*std::max(qreal(geometry->documentSize.width())/base.width(),qreal(geometry->documentSize.height())/base.height());
-        if(i==0)screenDensity=movingDensity;
-        int level=assets.meshPreview?mipLevel(screenDensity,geometry && i==0 && geometry->meshNearest):0;
+        int level=0;
+        if(assets.meshPreview){
+            if(i>0)level=mipLevel(screenDensity);
+            else if(geometry)level=movingMipLevel(*geometry,base.size(),density);
+        }
         auto &levels=m_levels[i];
         while(int(levels.size())<=level && (levels.back().width()>1 || levels.back().height()>1)){
             const auto previous=levels.back();

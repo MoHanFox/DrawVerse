@@ -24,6 +24,7 @@ struct Queue<C> {
     state: WorkerState,
     retained: usize,
     executing: usize,
+    service_requested: bool,
 }
 struct Shared<C> {
     queue: Mutex<Queue<C>>,
@@ -75,6 +76,15 @@ impl<C> SerialSender<C> {
         queue.items.push_back(command);
         self.0.wake.notify_one();
         Ok(())
+    }
+    /// Coalesce out-of-band display work. Commands keep FIFO precedence and
+    /// the periodic deadline still bounds service under a full input queue.
+    pub fn request_service(&self) {
+        let mut queue = self.0.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.state == WorkerState::Running && !queue.service_requested {
+            queue.service_requested = true;
+            self.0.wake.notify_one();
+        }
     }
     pub fn pending(&self) -> usize {
         let queue = self.0.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -140,6 +150,7 @@ impl<C: Send + 'static> SerialWorker<C> {
                 state: WorkerState::Running,
                 retained: 0,
                 executing: 0,
+                service_requested: false,
             }),
             wake: Condvar::new(),
             capacity,
@@ -165,7 +176,7 @@ impl<C: Send + 'static> SerialWorker<C> {
                     } else if let Some(command) = queue.items.pop_front() {
                         queue.executing = usize::from(runtime.count_running);
                         Some(command)
-                    } else if ready {
+                    } else if ready || queue.service_requested {
                         None
                     } else {
                         let _ = runtime
@@ -177,8 +188,11 @@ impl<C: Send + 'static> SerialWorker<C> {
                             .unwrap_or_else(|e| e.into_inner());
                         continue;
                     };
-                    drop(queue);
                     let is_tick = command.is_none();
+                    if is_tick {
+                        queue.service_requested = false;
+                    }
+                    drop(queue);
                     last_was_tick = is_tick;
                     let result =
                         catch_unwind(AssertUnwindSafe(|| process(command, &runtime.token)));
@@ -257,5 +271,51 @@ impl<C> Drop for SerialWorker<C> {
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn display_service_coalesces_without_spending_command_credit() {
+        let (events, received) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let mut worker = SerialWorker::spawn(2, Duration::from_secs(60), move |item, _| {
+            events.send(item).unwrap();
+            if item.is_none() {
+                paused.recv_timeout(Duration::from_secs(3)).unwrap();
+            }
+        })
+        .unwrap();
+        let sender = worker.sender();
+        let next = || received.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(next(), None);
+        for _ in 0..128 {
+            sender.request_service();
+        }
+        assert_eq!(sender.pending(), 0);
+        sender.try_send(1).unwrap();
+        sender.try_send(2).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(next(), Some(1));
+        assert_eq!(next(), Some(2));
+        assert_eq!(next(), None);
+        resume.send(()).unwrap();
+        assert!(received.recv_timeout(Duration::from_millis(20)).is_err());
+        let pool = crate::TaskPool::new(1, 1).unwrap();
+        let ticket = pool
+            .submit_waking(crate::Priority::Interactive, Some(sender.clone()), |_| {
+                Ok(42)
+            })
+            .unwrap();
+        assert_eq!(next(), None);
+        assert_eq!(ticket.try_take(), Some(Ok(42)));
+        resume.send(()).unwrap();
+        worker.shutdown();
+        sender.request_service();
+        assert_eq!(sender.state(), WorkerState::Stopped);
     }
 }

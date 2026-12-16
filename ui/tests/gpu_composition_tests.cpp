@@ -3,6 +3,7 @@
 #include "canvas/CanvasPresentationObservation.h"
 #include "canvas/CompositionNode.h"
 #include "canvas/ResidentPreviewTextures.h"
+#include "canvas/LiquifyPreviewNode.h"
 #include <QtTest>
 #include <QtEndian>
 #include <QQuickWindow>
@@ -1118,6 +1119,70 @@ private slots:
         QCOMPARE(client.frame(),original);QVERIFY(client.lastError().isEmpty());
         save("transform-"+QString::fromLatin1(QTest::currentDataTag()),{{"passed",true},{"software_fallback",software},{"commit",commit},{"precise_capability",precise},{"side",side}});
     }
+    void transposedWarpRebuildsIndices() {
+        QQuickWindow window;
+        window.resize(128,128);
+        auto result=std::make_shared<std::atomic_int>(0);
+        connect(&window,&QQuickWindow::beforeRendering,&window,[&window,result]{
+            if(result->load())return;
+            LiquifyPreviewNode node;
+            ResidentPreviewFrame frame;
+            frame.sourceId=1;
+            frame.revision=1;
+            frame.documentSize={128,128};
+            frame.meshPreview=true;
+            for(auto &image:frame.images){
+                image=QImage(2,2,QImage::Format_RGBA8888_Premultiplied);
+                image.fill(Qt::white);
+            }
+            for(const quint32 columns:{3u,2u}){
+                frame.columns=columns;
+                frame.rows=6/columns;
+                ++frame.geometrySequence;
+                frame.vertices.clear();
+                for(quint32 y=0;y<frame.rows;++y)for(quint32 x=0;x<columns;++x)
+                    frame.vertices.append({float(x*32),float(y*32),float(x)*.5f,float(y)*.5f});
+                if(!node.sync(&window,frame,{0,0,128,128}) ||
+                   node.geometry()->indexCount()!=12 || node.geometry()->indexDataAsUInt()[2]!=columns+1){
+                    result->store(-1);
+                    return;
+                }
+            }
+            result->store(1);
+        },Qt::DirectConnection);
+        window.show();
+        QTRY_COMPARE(result->load(),1);
+    }
+    void warpMipMatchesFullScan() {
+        ResidentPreviewFrame frame;
+        frame.meshPreview=true;
+        frame.columns=145;
+        frame.rows=145;
+        const QSize source(2048,1024);
+        for(int y=0;y<145;++y)for(int x=0;x<145;++x)
+            frame.vertices.append({float(12*x),float(6*y),x/144.f,y/144.f});
+        const auto reference=[&](qreal density){
+            qreal maximum=0;
+            const auto edge=[&](const auto &a,const auto &b){
+                const auto texels=std::hypot(qreal(b[2]-a[2])*source.width(),qreal(b[3]-a[3])*source.height());
+                if(texels>1e-9)maximum=std::max(maximum,density*std::hypot(qreal(b[0]-a[0]),qreal(b[1]-a[1]))/texels);
+            };
+            const auto &v=std::as_const(frame.vertices);
+            for(int y=0;y<145;++y)for(int x=0;x<145;++x){
+                const int at=y*145+x;
+                if(x<144)edge(v[at],v[at+1]);
+                if(y<144)edge(v[at],v[at+145]);
+            }
+            return ResidentPreviewTextures::mipLevel(maximum,frame.meshNearest);
+        };
+        for(int variant=0;variant<4;++variant){
+            if(variant==1)frame.vertices.last()[0]+=180;
+            if(variant==2)frame.vertices[1][3]=.001f;
+            if(variant==3)frame.meshNearest=true;
+            for(double density:{.001,.01,.125,.25,.49,.5,.6,1.,2.})
+                QCOMPARE(ResidentPreviewTextures::movingMipLevel(frame,source,density),reference(density));
+        }
+    }
     void adaptiveMipSelection(){
         QCOMPARE(ResidentPreviewTextures::mipLevel(.1),3);
         QCOMPARE(ResidentPreviewTextures::mipLevel(.15),2);
@@ -1213,6 +1278,9 @@ private slots:
             if(warp)latest[5]=latest[5].toPointF()+QPointF(6,-4);
             QVERIFY(client.updateTransform(latest,warp,2));QTest::qWait(1);QCOMPARE(client.transformPoints(),latest);}
         QCOMPARE(client.revision(),revision);QCOMPARE(client.residentPreview()->images[0].cacheKey(),source->images[0].cacheKey());
+        const auto sameFrame=client.residentPreview();
+        QVERIFY(client.updateTransform(latest,warp,2));
+        QVERIFY(client.residentPreview()==sameFrame);
         auto invalid=latest;invalid[0]=invalid[3];QVERIFY(!client.updateTransform(invalid,false,2));QCOMPARE(client.transformPoints(),latest);
         if(close==2){
             QVERIFY(client.checkpointTransform());QTRY_VERIFY(!client.transformBusy());QVERIFY(client.revision()>revision);

@@ -56,7 +56,7 @@ add_dependencies(drawverse_ffi_static drawverse_header_check)
 if(WIN32)
     # Rust std and wgpu's Windows/COM support. Dynamic GPU entrypoints load at runtime.
     target_link_libraries(drawverse_ffi_static INTERFACE kernel32 ntdll userenv ws2_32 dbghelp
-        ole32 oleaut32 propsys runtimeobject)
+        ole32 oleaut32 propsys runtimeobject synchronization)
 else()
     target_link_libraries(drawverse_ffi_static INTERFACE Threads::Threads ${CMAKE_DL_LIBS} m)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

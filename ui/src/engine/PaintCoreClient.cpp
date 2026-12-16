@@ -497,23 +497,23 @@ public:
         emit metadata(info, layers,{{"dpi",canvasDpi},{"enabled",summary.enabled!=0},{"steps",steps},{"adjustmentHistogram",adjustmentHistogram}},history,{{"points",transformPoints},{"warp",transform.warp!=0},{"interpolation",transform.interpolation},{"skewH",transform.skew_h},{"skewV",transform.skew_v}},committedStrokes); m_publication = info.publication;m_strokeCommitCursor=info.completed_sequence;
         return true;
     }
-    void transformInputActivity(){
+    void interactiveActivity(quint64 sequence){
         if(m_stopped)return;
-        m_transformInputClock.start();
-        m_timer->setInterval(2);
+        m_interactionClock.start();
+        // Changing an active timer's interval restarts its deadline. A stream
+        // of faster pointer events must not postpone the next frame forever.
+        if(m_timer->interval()!=2)m_timer->setInterval(2);
+        if(sequence)pollEditAcknowledgement(++m_editAckWatch,sequence,256);
     }
-    void watchCompositionAcknowledgement(quint64 sequence){
-        pollCompositionAcknowledgement(++m_compositionAckWatch,sequence,256);
-    }
-    void pollCompositionAcknowledgement(quint64 watch,quint64 sequence,int remaining){
-        if(m_stopped || !m_session || watch!=m_compositionAckWatch)return;
+    void pollEditAcknowledgement(quint64 watch,quint64 sequence,int remaining){
+        if(m_stopped || !m_session || watch!=m_editAckWatch)return;
         auto info=dto<PaintSessionInfo>();
-        if(paint_session_info(m_core,m_session,&info)==PAINT_OK && info.completed_sequence>=sequence && publish(info)){
+        if(paint_session_info(m_core,m_session,&info)==PAINT_OK && info.completed_sequence>=sequence && (info.publication==m_publication || publish(info))){
             InteractionTrace::point("move.worker.compositionAcknowledgement",double(sequence));return;
         }
         // Bounded asynchronous acknowledgement observation only. It never reads
         // pixels, waits for the actor, or replaces the ordinary recovery poll.
-        if(remaining>0)QTimer::singleShot(1,this,[this,watch,sequence,remaining]{pollCompositionAcknowledgement(watch,sequence,remaining-1);});
+        if(remaining>0)QTimer::singleShot(1,this,[this,watch,sequence,remaining]{pollEditAcknowledgement(watch,sequence,remaining-1);});
     }
     void pollComposition(const PaintSessionInfo &info){
         CompositionViewRequest view;
@@ -598,9 +598,9 @@ public:
         pollMovePreparation();
         pollResidentPreview();
         pollComposition(info);
-        // Only actual legacy/CPU transform input opens a short response window.
+        // Input and fresh main-view requests open a bounded response window.
         // Return to the normal idle cadence without presenting unchanged pixels.
-        const int pollInterval=m_transformInputClock.isValid() && m_transformInputClock.elapsed()<48?2:(m_residentPreview?8:16);
+        const int pollInterval=m_interactionClock.isValid() && m_interactionClock.elapsed()<48?2:(m_residentPreview?8:16);
         if(m_timer->interval()!=pollInterval)m_timer->setInterval(pollInterval);
         for (uint32_t view = 0; view < 2; ++view) {
             // At most one queued QImage per view when the GUI is busy.
@@ -1028,8 +1028,8 @@ public:
     PaintSession *m_session = nullptr;
     QTimer *m_compositionTimer=nullptr;
     CompositionReader m_compositionReader;
-    quint64 m_compositionAckWatch=0;
-    QElapsedTimer m_transformInputClock;
+    quint64 m_editAckWatch=0;
+    QElapsedTimer m_interactionClock;
     QString m_compositionFallback;
     quint64 m_layerCopySequence=0;
     ResidentPreviewPtr m_residentPreview;
@@ -1491,6 +1491,12 @@ void PaintCoreClient::shutdown() {
     if(m_hoverPose)paint_brush_pose_destroy(&m_hoverPose);if(m_strokePose)paint_brush_pose_destroy(&m_strokePose);
     emit stateChanged(); QMetaObject::invokeMethod(m_worker, &BackendWorker::stop, Qt::QueuedConnection);
 }
+void PaintCoreClient::observeInteractiveEdit(quint64 sequence) {
+    if(!m_worker || m_closing)return;
+    QMetaObject::invokeMethod(m_worker,[worker=m_worker,sequence]{
+        worker->interactiveActivity(sequence);
+    },Qt::QueuedConnection);
+}
 bool PaintCoreClient::submit(int type, const InputSample &sample, quint64 id, const QString &text, qreal amount, bool flag) {
     if (m_closing || !m_ready || m_liquifyActive) return false;
     clearLayerBlendPreview();
@@ -1537,7 +1543,8 @@ bool PaintCoreClient::submit(int type, const InputSample &sample, quint64 id, co
         if ((type == Move || type == AirbrushTick || type == End) && (status == PAINT_LIMIT_EXCEEDED || status == PAINT_CANCELLED)) m_dropStroke = true;
         showError(error); return false;
     }
-    if(type==Properties)QMetaObject::invokeMethod(m_worker,[worker=m_worker]{worker->transformInputActivity();},Qt::QueuedConnection);
+    if(type==Properties)observeInteractiveEdit();
+    if(type==Undo || type==Redo)observeInteractiveEdit(sequence);
     if(type==End && m_strokeColor.isValid())m_pendingStrokeColors.insert(sequence,m_strokeColor);
     if (type == New || type == NewWhite) { m_pendingNew = sequence; m_ready = false; emit stateChanged(); }
     if(type==Select) { m_pendingLayer=sequence; emit stateChanged(); }
@@ -1976,6 +1983,7 @@ void PaintCoreClient::requestViewport(int view, QRectF region, QSize pixels, boo
         if (status != PAINT_OK && status != PAINT_BUSY) error = immediateError(status);
     }
     if (status == PAINT_OK) {
+        if(view==0 && viewport.enabled)observeInteractiveEdit();
         m_requests[view] = request; m_requestedRegions[view] = region; m_requestedPixels[view] = pixels; m_viewEnabled[view] = enabled;
         if (!enabled) { m_frames[view] = {}; m_regions[view] = {}; emit frameChanged(); }
         if(view==0 && enabled && m_compositionEditBase &&
@@ -2258,6 +2266,7 @@ bool PaintCoreClient::submitLiquifyControl(quint32 kind) {
     uint64_t sequence=0;PaintStatus status;QString error;
     {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;status=paint_session_liquify(m_connection->core,m_connection->session,kind,nullptr,&sequence);if(status!=PAINT_OK)error=immediateError(status);}
     if(status!=PAINT_OK){showError(error);return false;}
+    if(kind==PAINT_LIQUIFY_UNDO || kind==PAINT_LIQUIFY_REDO)observeInteractiveEdit(sequence);
     m_pendingLiquify=sequence;
     m_liquifyCommitting=kind==PAINT_LIQUIFY_COMMIT;
     if(kind==PAINT_LIQUIFY_BEGIN || kind==PAINT_LIQUIFY_BEGIN_DEFERRED){m_residentPreviewFloor=m_revision+1;m_residentPreview.reset();m_liquifyActive=true;m_liquifyFocus=false;emit liquifyOptionsChanged();}
@@ -2376,6 +2385,7 @@ bool PaintCoreClient::selectHistory(int depth) {
     uint64_t sequence=0;PaintStatus status;QString error;
     {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;status=paint_session_select_history(m_connection->core,m_connection->session,&request,&sequence);if(status!=PAINT_OK)error=immediateError(status);}
     if(status!=PAINT_OK){showError(error);return false;}
+    observeInteractiveEdit(sequence);
     m_pendingLayer=sequence;
     if(m_transformActive){m_lastTransform=sequence;m_pendingTransform=sequence;m_residentPreviewFloor=m_revision+1;}
     else if(m_liquifyActive){m_pendingLiquify=sequence;m_residentPreviewFloor=m_revision+1;}
@@ -2548,16 +2558,18 @@ bool PaintCoreClient::beginLayerMove(QPointF position,bool pick) {
     m_layerMoveActive=true;m_layerMoveStarting=true;m_layerMoveClosing=false;
     m_layerMoveGpuPresentation=deferred;m_layerMoveSource=prepared?m_movePreparation->sourceId:0;m_layerMoveAnchor.reset();
     m_residentPreviewFloor=m_revision+1;m_residentPreview.reset();m_layerMoveTimer->start();
-    if(composition)QMetaObject::invokeMethod(m_worker,[worker=m_worker,sequence]{worker->watchCompositionAcknowledgement(sequence);},Qt::QueuedConnection);
+    observeInteractiveEdit(sequence);
     emit stateChanged();return true;
 }
 void PaintCoreClient::updateLayerMove(QPoint delta) {
     if(!m_layerMoveActive || m_layerMoveClosing || m_layerMoveFinish)return;
     if(delta==m_layerMoveDelta)return;
     InteractionTrace::point("move.changedDelta.x",delta.x());
+    const bool firstCpuUpdate=m_layerMoveSubmittedKind!=PAINT_LAYER_MOVE_UPDATE && !m_layerMoveGpuPresentation && !m_compositionEditBase;
     m_layerMoveDelta=delta;m_layerMoveDirty=true;
     refreshCompositionMove();
     refreshLayerMovePresentation();
+    if(firstCpuUpdate)flushLayerMove();
 }
 void PaintCoreClient::refreshLayerMovePresentation() {
     if(!m_layerMoveGpuPresentation || !m_layerMoveAnchor || !m_residentPreview ||
@@ -2584,7 +2596,11 @@ void PaintCoreClient::finishLayerMove(QPoint delta,bool commit) {
     refreshLayerMovePresentation();flushLayerMove();
 }
 void PaintCoreClient::flushLayerMove() {
-    if(!m_layerMoveActive || m_layerMoveStarting || m_layerMoveClosing || m_completedSequence<m_layerMoveSequence || (!m_layerMoveDirty && !m_layerMoveFinish))return;
+    if(!m_layerMoveActive || m_layerMoveStarting || m_layerMoveClosing || (!m_layerMoveDirty && !m_layerMoveFinish))return;
+    // COMMIT carries the last absolute delta. The actor queues it after UPDATE,
+    // so release need not wait for that preview to travel back through Qt.
+    if(m_completedSequence<m_layerMoveSequence &&
+       !(m_layerMoveFinish && m_layerMoveSubmittedKind==PAINT_LAYER_MOVE_UPDATE))return;
     // The first resident packet is the core-confirmed zero-delta baseline.
     // Closing never waits for a display asset, including a quick press/release.
     if(m_layerMoveGpuPresentation && !m_layerMoveAnchor && !m_layerMoveFinish)return;
@@ -2603,9 +2619,10 @@ void PaintCoreClient::flushLayerMove() {
     if(status!=PAINT_OK){showError(error);m_layerMoveFinish=true;m_layerMoveCommit=false;return;}
     m_layerMoveSubmittedKind=kind;
     m_layerMoveSequence=sequence;m_layerMoveDirty=false;
+    if(!m_layerMoveFinish && !m_compositionEditBase && !m_layerMoveGpuPresentation)observeInteractiveEdit();
     if(m_layerMoveFinish){
         m_layerMoveClosing=true;if(m_layerMoveCommit && !delta.isNull())m_pendingMutation=sequence;
-        if(m_compositionEditBase)QMetaObject::invokeMethod(m_worker,[worker=m_worker,sequence]{worker->watchCompositionAcknowledgement(sequence);},Qt::QueuedConnection);
+        observeInteractiveEdit(sequence);
     }
 }
 bool PaintCoreClient::moveLayer(quint64 id,int dx,int dy) {
@@ -2616,6 +2633,7 @@ bool PaintCoreClient::moveLayer(quint64 id,int dx,int dy) {
       if(status!=PAINT_OK) error=immediateError(status);
     }
     if(status!=PAINT_OK) { showError(error); return false; }
+    observeInteractiveEdit(sequence);
     m_pendingLayer=m_pendingMutation=sequence; m_modified=true; emit stateChanged(); return true;
 }
 bool PaintCoreClient::pickLayer(QPointF point,int dx,int dy) {
@@ -2627,6 +2645,7 @@ bool PaintCoreClient::pickLayer(QPointF point,int dx,int dy) {
      status=paint_session_pick_layer(m_connection->core,m_connection->session,
          uint32_t(std::floor(point.x())),uint32_t(std::floor(point.y())),dx,dy,&sequence);}
     if(status!=PAINT_OK)return false;
+    observeInteractiveEdit(sequence);
     m_pendingLayer=sequence;if(dx || dy)m_pendingMutation=sequence;emit stateChanged();return true;
 }
 QString PaintCoreClient::tabletInputMode() const {
@@ -3035,10 +3054,10 @@ bool PaintCoreClient::submitTransform(quint32 kind,const PaintTransform *geometr
     if(kind==PAINT_TRANSFORM_COMMIT || kind==PAINT_TRANSFORM_RASTERIZE || kind==PAINT_TRANSFORM_FLIP_IMAGE_HORIZONTAL || kind==PAINT_TRANSFORM_FLIP_IMAGE_VERTICAL || kind==PAINT_TRANSFORM_ROTATE_IMAGE_CW || kind==PAINT_TRANSFORM_ROTATE_IMAGE_CCW)m_pendingMutation=sequence;
     if(kind==PAINT_TRANSFORM_FLIP_IMAGE_HORIZONTAL || kind==PAINT_TRANSFORM_FLIP_IMAGE_VERTICAL || kind==PAINT_TRANSFORM_ROTATE_IMAGE_CW || kind==PAINT_TRANSFORM_ROTATE_IMAGE_CCW)m_pendingLayer=sequence;
     if(kind==PAINT_TRANSFORM_UPDATE && !m_compositionTransform)
-        QMetaObject::invokeMethod(m_worker,[worker=m_worker]{worker->transformInputActivity();},Qt::QueuedConnection);
-    if(m_compositionTransform && kind!=PAINT_TRANSFORM_UPDATE){
-        if(kind==PAINT_TRANSFORM_BEGIN)m_compositionBeginSequence=sequence;
-        QMetaObject::invokeMethod(m_worker,[worker=m_worker,sequence]{worker->watchCompositionAcknowledgement(sequence);},Qt::QueuedConnection);
+        observeInteractiveEdit();
+    if(kind!=PAINT_TRANSFORM_UPDATE){
+        if(m_compositionTransform && kind==PAINT_TRANSFORM_BEGIN)m_compositionBeginSequence=sequence;
+        observeInteractiveEdit(sequence);
     }
     // UPDATE changes geometry only; transformChanged is emitted by the caller.
     // Avoid invalidating every state-bound QML control on each pointer sample.
@@ -3075,6 +3094,16 @@ bool PaintCoreClient::updateTransform(const QVariantList &points,bool warp,int i
         !m_cpuSamplingRequired && !transformBusy() && m_residentPreview && m_residentPreview->forward && !m_residentPreview->vertices.isEmpty();
     // A cached session owns immutable pixels. Validate and display absolute input
     // locally; only history boundaries need another authoritative actor update.
+    if(local && m_transformMeshDirty && warp==m_transformWarp && interpolation==m_transformInterpolation &&
+       geometry.skew_h==m_transformSkewH && geometry.skew_v==m_transformSkewV && m_transformPoints.size()==16){
+        // QPointF equality can be fuzzy. Only skip identical absolute inputs.
+        bool same=true;
+        for(int i=0;i<16 && same;++i){
+            const auto p=m_transformPoints[i].toPointF();
+            same=geometry.points[i*2]==p.x() && geometry.points[i*2+1]==p.y();
+        }
+        if(same)return true;
+    }
     if(local){if(!refreshTransformMeshPreview(&geometry))return false;}
     else if(!submitTransform(PAINT_TRANSFORM_UPDATE,&geometry))return false;
     m_transformMeshDirty=local;

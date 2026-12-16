@@ -13,6 +13,7 @@ public:
     static std::shared_ptr<ResidentPreviewTextures> acquire(QQuickWindow *window,const ResidentPreviewAssets &assets,
         const ResidentPreviewFrame *geometry=nullptr,qreal pixelsPerDocumentPixel=1);
     static int mipLevel(qreal pixelsPerTexel,bool nearest=false);
+    static int movingMipLevel(const ResidentPreviewFrame &geometry, QSize sourceSize, qreal density);
     ~ResidentPreviewTextures();
     void commit(QSGMaterialShader::RenderState &state);
     quint64 sourceId=0,samplingRevision=0;

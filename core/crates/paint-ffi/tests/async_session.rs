@@ -1337,8 +1337,8 @@ fn run_deferred_transform_packets(selected: bool, nested: bool) {
         );
         assert_eq!(packet.focus, 2);
         assert!(packet.columns <= 145 && packet.rows <= 145);
-        // New packet is opt-in, rejects selections and stale generations, and
-        // the query/copy pair returns an immutable bounded source.
+        // Selected transforms also expose the bounded split source. Verify
+        // both variants and reject stale generations before reading any pixels.
         let read_full = |generation, buffer, capacity, required| {
             paint_session_read_transform_preview_assets(
                 h.core,
@@ -1369,14 +1369,10 @@ fn run_deferred_transform_packets(selected: bool, nested: bool) {
                 0,
                 &mut full_required
             ),
-            if selected {
-                PAINT_UNSUPPORTED
-            } else {
-                PAINT_BUFFER_TOO_SMALL
-            }
+            PAINT_BUFFER_TOO_SMALL
         );
-        if !selected {
-            assert!(full_required <= 128 * 1024 * 1024);
+        {
+            assert!((36..=128 * 1024 * 1024).contains(&full_required));
             let mut full = vec![0; full_required as usize];
             assert_eq!(
                 read_full(

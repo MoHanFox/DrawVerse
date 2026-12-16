@@ -565,6 +565,7 @@ signals:
     void fileFinished(bool success);
 private:
     void refreshCpuDisplayDemand();
+    void observeInteractiveEdit(quint64 sequence=0);
     bool m_adjustmentActive=false,m_adjustmentFailed=false;
     quint64 m_pendingAdjustment=0,m_adjustmentFinalRevision=0;
     bool m_adjustmentMaterialized=false,m_adjustmentCommitRequested=false;

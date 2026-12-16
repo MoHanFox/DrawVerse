@@ -124,6 +124,16 @@ impl TaskPool {
         priority: Priority,
         operation: impl FnOnce(CancellationToken) -> Result<T, TaskError> + Send + 'static,
     ) -> Result<TaskTicket<T>, TaskError> {
+        self.submit_waking::<T, ()>(priority, None, operation)
+    }
+    /// Notify the serial consumer only after the result is readable. A removed
+    /// queued task needs no wakeup: its owner already dropped the ticket.
+    pub fn submit_waking<T: Send + 'static, C: Send + 'static>(
+        &self,
+        priority: Priority,
+        consumer: Option<crate::SerialSender<C>>,
+        operation: impl FnOnce(CancellationToken) -> Result<T, TaskError> + Send + 'static,
+    ) -> Result<TaskTicket<T>, TaskError> {
         let token = CancellationToken::default();
         let result = Arc::new(Mutex::new(None));
         let id = self.shared.ids.fetch_add(1, AtomicOrdering::Relaxed);
@@ -147,6 +157,9 @@ impl TaskPool {
                     outcome
                 };
                 *run_result.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
+                if let Some(sender) = consumer {
+                    sender.request_service();
+                }
             })),
             cancel: Some(Box::new(move || {
                 *cancel_result.lock().unwrap_or_else(|e| e.into_inner()) =

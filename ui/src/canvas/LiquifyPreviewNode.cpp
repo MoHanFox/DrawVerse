@@ -94,7 +94,9 @@ bool LiquifyPreviewNode::sync(QQuickWindow *window,const LiquifyPreviewFrame &fr
     auto *vertices=static_cast<Vertex*>(g->vertexData());
     const auto width=float(frame.documentSize.width()),height=float(frame.documentSize.height());
     for(int i=0;i<count;++i){const auto &v=frame.vertices[i];vertices[i]={float(rect.x()+v[0]/width*rect.width()),float(rect.y()+v[1]/height*rect.height()),v[2],v[3],v[0]/width,v[1]/height};}
-    if(resize){
+    // Transposing a rectangular mesh preserves both counts but changes row stride.
+    if(resize || m_columns!=frame.columns){
+        m_columns=frame.columns;
         auto *index=g->indexDataAsUInt();
         for(quint32 y=0;y+1<frame.rows;++y)for(quint32 x=0;x+1<frame.columns;++x){
             const quint32 a=y*frame.columns+x,b=a+1,c=a+frame.columns,d=c+1;

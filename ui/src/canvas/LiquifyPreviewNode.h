@@ -11,6 +11,7 @@ public:
 private:
     quint64 m_source=0,m_revision=0;
     quint64 m_geometrySequence=0,m_samplingRevision=0;
+    quint32 m_columns=0;
     QPoint m_presentationDelta;
     QRectF m_rect;
 };

@@ -882,6 +882,59 @@ Flickable {objectName:"outer";width:300;height:380;contentWidth:width;contentHei
         QCOMPARE(warnings,QStringList());
     }
 
+    void interactiveEditRoundTrips() {
+        QTemporaryDir dir;
+        PaintCoreClient client(nullptr, dir.filePath("edits.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        client.newDocument(128,128);
+        QTRY_VERIFY(client.documentWidth()==128 && !client.layerEditBusy());
+        QMap<QString,QList<qint64>> samples;
+        auto measure = [&](const QString &name, auto start, auto complete) {
+            QElapsedTimer clock;
+            clock.start();
+            if (!start()) return false;
+            while (!complete()) {
+                if (clock.elapsed()>5000) return false;
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 1);
+                QThread::yieldCurrentThread();
+            }
+            samples[name].append(clock.nsecsElapsed()/1000);
+            return client.lastError().isEmpty();
+        };
+        for (int i=0; i<9; ++i) {
+            const auto depth=client.undoDepth();
+            const QPoint offset(i%2 ? -1 : 1,0);
+            QVERIFY(measure("move.begin", [&]{return client.beginLayerMove({64,64});},
+                [&]{return client.layerMoveActive() && !client.moveObservation().value("starting").toBool();}));
+            client.updateLayerMove(offset);
+            QVERIFY(measure("move.finish", [&]{client.finishLayerMove(offset,true);return true;},
+                [&]{return !client.layerEditBusy() && client.undoDepth()==depth+1;}));
+            QVERIFY(measure("undo", [&]{client.undo();return true;},
+                [&]{return !client.layerEditBusy() && client.undoDepth()==depth && client.redoDepth()==1;}));
+            QVERIFY(measure("redo", [&]{client.redo();return true;},
+                [&]{return !client.layerEditBusy() && client.undoDepth()==depth+1 && !client.redoDepth();}));
+            QVERIFY(measure("transform.begin", [&]{return client.beginTransform();},
+                [&]{return !client.transformBusy() && client.transformPoints().size()==16;}));
+            auto points=client.transformPoints();
+            points[5]=points[5].toPointF()+QPointF(3,2);
+            QVERIFY(measure("warp.checkpoint", [&]{return client.updateTransform(points,true,1) && client.checkpointTransform();},
+                [&]{return !client.transformBusy() && client.undoDepth()==1;}));
+            QVERIFY(measure("transform.cancel", [&]{return client.finishTransform(false);},
+                [&]{return !client.transformActive() && !client.transformBusy() && client.undoDepth()==depth+1;}));
+            const int edge=96+i;
+            QVERIFY(measure("sample.freshViewport", [&]{
+                client.requestViewport(0,{0,0,128,128},{edge,edge});
+                return true;
+            }, [&]{return client.frame().width()==edge && client.frameRevision()>=client.revision();}));
+            QCOMPARE(client.sampleDocumentPixel(64,64), QColor(Qt::white));
+        }
+        for (auto it=samples.begin(); it!=samples.end(); ++it) {
+            auto values=it.value();
+            std::sort(values.begin(),values.end());
+            qInfo()<<it.key()<<"median us"<<values[values.size()/2]<<"max us"<<values.last();
+        }
+    }
+
     void directHistorySelectionAcrossEditingScopes() {
         QTemporaryDir temp;PaintCoreClient client(nullptr,temp.filePath("history-select.ini"));
         QTRY_VERIFY(client.ready() && client.brushLibraryReady());

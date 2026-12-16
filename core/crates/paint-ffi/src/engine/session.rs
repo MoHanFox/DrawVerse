@@ -188,6 +188,7 @@ struct TransformAssetPacket {
     bytes: Arc<Vec<u8>>,
 }
 struct Shared {
+    display_sender: std::sync::OnceLock<SerialSender<Command>>,
     composition: super::composition::Service,
     task_progress: Mutex<Option<TaskProgressState>>,
     preview_selection: Mutex<Option<(u64, Arc<Vec<u8>>)>>,
@@ -285,6 +286,7 @@ impl Session {
             Document::with_storage(width, height, storage.options, storage.space.clone())?;
         let initial = publish(&document, 1, 1, 0, None, false);
         let shared = Arc::new(Shared {
+            display_sender: Default::default(),
             composition: super::composition::Service::default(),
             task_progress: Mutex::new(None),
             preview_selection: Mutex::new(None),
@@ -335,14 +337,25 @@ impl Session {
             failed_views: std::array::from_fn(|_| None),
         };
         engine.default_view();
+        let mut service_after_batch = false;
         let worker =
-            SerialWorker::spawn_resumable(4096, Duration::from_millis(8), move |command, token| {
+            SerialWorker::<Command>::spawn_resumable(4096, Duration::from_millis(8), move |command, token| {
                 if token.is_cancelled() {
                     return SerialProgress::default();
                 }
                 if let Some(command) = command {
+                    // Drain the FIFO before servicing a burst. Page continuations
+                    // retain their existing publication and cancellation guards.
+                    service_after_batch |= matches!(
+                        command.operation,
+                        Operation::Undo | Operation::Redo | Operation::HistorySelect { .. }
+                        | Operation::Translate(..) | Operation::PickLayer(..) | Operation::LayerMoves(..)
+                        | Operation::LayerMove(..) | Operation::TransformLayers(..)
+                        | Operation::Liquify(PAINT_LIQUIFY_UNDO | PAINT_LIQUIFY_REDO, _)
+                    ) || matches!(command.operation, Operation::Transform(kind, _) if kind != PAINT_TRANSFORM_UPDATE);
                     engine.receive(command);
                 } else {
+                    service_after_batch = false;
                     engine.resume_input();
                     if (engine.active_input.is_none() && engine.deferred.is_empty())
                         || Instant::now() >= engine.next_service
@@ -352,11 +365,12 @@ impl Session {
                     }
                 }
                 SerialProgress {
-                    ready: engine.active_input.is_some() || !engine.deferred.is_empty(),
+                    ready: service_after_batch || engine.active_input.is_some() || !engine.deferred.is_empty(),
                     retained: engine.deferred.len() + usize::from(engine.active_input.is_some()),
                 }
             })
             .map_err(|error| ApiError::new(PAINT_INTERNAL_ERROR, error.to_string()))?;
+        let _ = shared.display_sender.set(worker.sender());
         Ok(Self {
             file,
             file_pool,
@@ -545,6 +559,7 @@ impl Session {
         )?;
         // Display requests have their own bounded/coalescing mailbox. They
         // never occupy the real pen/history FIFO or consume command sequences.
+        self.sender.request_service();
         Ok(request.key.lease_id)
     }
     pub fn prepare_layer_move(
@@ -926,6 +941,9 @@ impl Session {
         let id = slot.request_id;
         drop(slots);
         drop(old);
+        if view.view_id == 0 && view.enabled == 1 {
+            self.sender.request_service();
+        }
         Ok(id)
     }
     /// One pixel of a rendered frame, for the eyedropper. Read-only: no history, no dirty tiles.
@@ -2401,7 +2419,13 @@ impl Engine {
                     move_trace::point("task.concurrent", trace, other.trace.task as i64);
                 }
             }
-            if let Ok(ticket) = self.pool.submit(priority, move |token| {
+            // Background thumbnails and continuous strokes retain their cadence.
+            let consumer = if index == 0 && !self.document.stroke_active() {
+                self.shared.display_sender.get().cloned()
+            } else {
+                None
+            };
+            if let Ok(ticket) = self.pool.submit_waking(priority, consumer, move |token| {
                 move_trace::point("task.start", trace, 0);
                 let frame = if interactive_move {
                     paint_render::render_interactive(&snapshot, request, &token)
