@@ -203,7 +203,7 @@ ColumnLayout {
         Layout.preferredHeight: 1
         Layout.leftMargin: -root.panelInset
         Layout.rightMargin: -root.panelInset
-        color: Theme.menuRule
+        color: "#000000"
     }
     PanelSearchField {
         id: search

@@ -421,7 +421,7 @@ ColumnLayout {
         Label {anchors.centerIn:parent;text:parent.containsDrag?"移出到顶层底部":"";color:Theme.text;font.pixelSize:10}
         onDropped:d=>{if(root.dropToRoot(d.getDataAsString("application/x-drawverse-layer")))d.acceptProposedAction()}
     }
-    PanelRule {}
+    PanelRule { color: "#000000" }
     RowLayout {
         Label { text: root.layerIndex.rows.length+" 图层"; font.pixelSize: 9; color: Theme.muted; Layout.fillWidth: true }
         IconButton { objectName:"addLayerMask";glyph:"mask";tooltip:"添加白色蒙版";implicitHeight:20;padding:2.5;implicitWidth:26;enabled:root.unlocked && !root.selected.mask && !PaintClient.layers.some(function(l){return l.mask && l.parent===root.selected.id});onClicked:PaintClient.addMask(root.selected.id);ToolTip.delay:1000;ToolTip.visible:hovered;ToolTip.text:"添加白色蒙版（黑隐藏，白显示）" }
