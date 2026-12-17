@@ -201,11 +201,10 @@ ColumnLayout {
     component SectionRule: Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 1
-        Layout.topMargin: 2
-        Layout.bottomMargin: 2
+        Layout.leftMargin: -root.panelInset
+        Layout.rightMargin: -root.panelInset
         color: Theme.menuRule
     }
-    SectionRule {}
     PanelSearchField {
         id: search
         objectName: "brushSearch"
@@ -223,7 +222,10 @@ ColumnLayout {
         onAccepted: root.finishSearch(false)
         Keys.onEscapePressed: event=>{root.finishSearch(true);event.accepted=true}
     }
+    SectionRule { Layout.topMargin: 2 }
     ListView {
+        Layout.topMargin: -root.spacing
+        Layout.bottomMargin: -root.spacing
         objectName:"brushPresetList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:0
         Layout.rightMargin: -root.panelInset
         id:presetList;interactive:!root.draggingBrush;model:visibleBrushRows
@@ -352,7 +354,7 @@ ColumnLayout {
         interval:60;repeat:true;running:root.draggingBrush && root.dragViewportY>=0
         onTriggered:{const delta=root.dragViewportY<20?-16:root.dragViewportY>presetList.height-20?16:0;if(delta)presetList.contentY=Math.max(0,Math.min(Math.max(0,presetList.contentHeight-presetList.height),presetList.contentY+delta))}
     }
-    SectionRule {}
+    SectionRule { Layout.bottomMargin: 2 }
     RowLayout {
         Item {Layout.fillWidth:true}
         IconButton {objectName:"importBrushPackage";glyph:"importBrush";tooltip:"导入 VBR / ABR 笔刷包";implicitHeight:22;enabled:!PaintClient.brushFileBusy;onClicked:importDialog.open()}
