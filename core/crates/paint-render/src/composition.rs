@@ -245,6 +245,24 @@ pub struct Operation {
     pub backdrop: u32,
 }
 
+impl Node {
+    // During compilation tile_count is the source count, before transport
+    // filters out unused tiles. Keep the public node tree and IDs unchanged.
+    fn empty_raster(&self) -> bool {
+        self.kind == NodeKind::Raster && self.tile_count == 0 && self.white_extent == (0, 0)
+    }
+
+    fn transparent_container(&self, nodes: &[Node]) -> bool {
+        self.kind == NodeKind::Group
+            && self.blend == BlendMode::PassThrough
+            && self.opacity == 1.
+            && self.fill == 1.
+            && self.mask.is_none_or(|i| {
+                !nodes[i].visible || (nodes[i].tile_count == 0 && nodes[i].white_extent == (0, 0))
+            })
+    }
+}
+
 fn compile_groups(nodes: &[Node]) -> Result<(Vec<Operation>, u32, u32), PlanError> {
     fn stack(
         nodes: &[Node],
@@ -261,7 +279,11 @@ fn compile_groups(nodes: &[Node]) -> Result<(Vec<Operation>, u32, u32), PlanErro
         let first = depth * 2;
         for &i in &children[parent] {
             let node = &nodes[i];
-            if !node.visible {
+            if !node.visible || node.empty_raster() {
+                continue;
+            }
+            if node.transparent_container(nodes) {
+                current = stack(nodes, children, i, depth, current, operations, surfaces)?;
                 continue;
             }
             let output = first + u32::from(current == first);
@@ -457,7 +479,7 @@ pub fn prepare(
             offset: (layer.appearance().offset_x, layer.appearance().offset_y),
             white_extent: layer.white_extent(),
             first_tile: 0,
-            tile_count: 0,
+            tile_count: layer.retained_tile_count(),
         });
     }
     for (i, layer) in layers.iter().enumerate().filter(|(_, l)| l.is_mask()) {

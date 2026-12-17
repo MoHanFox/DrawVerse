@@ -385,6 +385,7 @@ private slots:
     void largeRoundBrush_data(){
         QTest::addColumn<int>("width");QTest::addColumn<int>("height");
         QTest::newRow("8888")<<8888<<6666;
+        QTest::newRow("nested")<<8888<<6666;
         QTest::newRow("16000")<<16000<<12000;
     }
     void largeRoundBrush(){
@@ -396,10 +397,33 @@ private slots:
         client.initializeCanvasMetadata("large",300);client.newDocument(width,height);
         QTRY_VERIFY(client.documentWidth()==width && !client.layerEditBusy());
         QCOMPARE(client.documentDpi(),300);
+        const bool nested=QByteArray(QTest::currentDataTag())=="nested";
+        if(nested){
+            auto add=[&](QString name){
+                const auto depth=client.undoDepth();client.addLayer(name);QTRY_COMPARE(client.undoDepth(),depth+1);
+            };
+            add("target");const auto target=client.activeLayer();
+            add("upper");const auto upper=client.activeLayer();
+            client.setBrushRadius(1000);client.setBrushColor(Qt::yellow);
+            const auto depth=client.undoDepth();
+            InputSample dab;dab.position={width/2.+1500,height/2.+1500};dab.pressure=1;
+            QVERIFY(client.beginStroke(dab));client.endStroke();QTRY_COMPARE(client.undoDepth(),depth+1);
+            QVERIFY(client.addMask(upper));QTRY_VERIFY(!client.layerEditBusy() && client.activeLayer()!=upper);
+            client.selectLayer(upper);QTRY_VERIFY(client.activeLayer()==upper && !client.layerEditBusy());
+            for(int i=0;i<8;++i){
+                const auto old=client.activeLayer();
+                QVERIFY(client.groupLayer(old,"nested"));QTRY_VERIFY(!client.layerEditBusy() && client.activeLayer()!=old);
+            }
+            for(int i=0;i<6;++i){
+                add("empty");
+                if(i>=4){QVERIFY(client.setLayerClipping(client.activeLayer(),true));QTRY_VERIFY(!client.layerEditBusy());}
+            }
+            client.selectLayer(target);QTRY_VERIFY(client.activeLayer()==target && !client.layerEditBusy());
+        }
         QQuickWindow window;window.resize(1000,600);auto *canvas=new CanvasItem(window.contentItem());
         canvas->setSize({1000,600});canvas->setClient(&client);window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));
         if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Direct3D11)QSKIP("D3D11 required");
-        canvas->actualSize();canvas->zoomBy(.1/window.devicePixelRatio());
+        canvas->actualSize();canvas->zoomBy((nested?.09:.1)/window.devicePixelRatio());
         client.setBrushRadius(1000);client.setBrushSpacing(.14);client.setBrushOpacity(1);client.setBrushColor(Qt::red);
         QTRY_COMPARE(qRound(client.brushSpacing()*50),7);
         QCOMPARE(client.brushRadius()*2,2000.);QCOMPARE(client.brushOpacity(),1.);
@@ -420,8 +444,36 @@ private slots:
         qInfo()<<"large brush"<<width<<"updates"<<updates<<"drag ms"<<drag<<"max sampled gap"<<maxGap
                <<"settled ms"<<clock.elapsed()<<"uploads"<<canvas->compositionStatistics()["uploads"];
         QVERIFY(updates>1);QVERIFY2(client.lastError().isEmpty(),qPrintable(client.lastError()));
-        const auto shot=window.grabWindow();QVERIFY(!shot.isNull());
+        auto shot=window.grabWindow();QVERIFY(!shot.isNull());
         QVERIFY(shot.pixelColor(shot.width()/2,shot.height()/2).green()<128);
+        if(!nested)return;
+        qInfo()<<"ops"<<client.compositionPacket()->operations.size()<<"surfaces"<<client.compositionPacket()->surfaceCount;
+        const auto curveUploads=canvas->compositionStatistics()["uploads"].toULongLong();
+        QVERIFY(client.beginAdjustment(0));QTRY_VERIFY(!client.adjustmentBusy());QVERIFY(client.adjustmentGpuPreview());
+        QVariantList curve{QVariantList{0.,0.},QVariantList{1.,.8}},curves,modes;
+        for(int i=0;i<4;++i){curves.append(QVariant(curve));modes.append(QVariant(QVariantList{}));}
+        QVERIFY(client.updateAdjustmentControls(0,{{"neutral",false},{"curves",curves},{"modes",modes}}));QTRY_VERIFY(!client.adjustmentBusy());QVERIFY(client.adjustmentGpuPreview());
+        QTest::qWait(150);shot=window.grabWindow();QVERIFY(shot.pixelColor(shot.width()/2,shot.height()/2).red()<240);
+        qInfo()<<"paged curve source uploads"<<(canvas->compositionStatistics()["uploads"].toULongLong()-curveUploads);
+        const auto localized=[&]{
+            const auto area=canvas->compositionStatistics()["lastDirtyArea"].toULongLong();
+            return area>0 && area<quint64(width)*height/2;
+        };
+        qInfo()<<"curve area"<<canvas->compositionStatistics()["lastDirtyArea"];
+        QVERIFY(localized());
+        QVERIFY(client.finishAdjustment(false));QTRY_VERIFY(!client.adjustmentActive());QTRY_VERIFY_WITH_TIMEOUT(ready(),30000);
+        QVERIFY(client.beginTransform());QTRY_VERIFY_WITH_TIMEOUT(client.transformActive() && !client.transformBusy(),15000);
+        auto points=client.transformPoints();QCOMPARE(points.size(),16);
+        for(int step=0;step<2;++step){
+            for(auto &v:points)v=v.toPointF()+QPointF(100,0);
+            QVERIFY(client.updateTransform(points,false,2));
+            QTRY_VERIFY_WITH_TIMEOUT(client.compositionPacket() && client.compositionPacket()->transform &&
+                canvas->compositionStatistics()["nodeGeometry"].toULongLong()==client.compositionPacket()->geometrySequence,10000);
+            QTest::qWait(120);
+            qInfo()<<"transform area"<<canvas->compositionStatistics()["lastDirtyArea"];
+            if(step)QVERIFY(localized());
+        }
+        QVERIFY(client.finishTransform(false));QTRY_VERIFY(!client.transformActive());
     }
     void pagedLargeCanvas_data(){
         QTest::addColumn<int>("side");QTest::addColumn<bool>("dense");QTest::addColumn<int>("gpuMiB");

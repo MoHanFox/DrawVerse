@@ -105,13 +105,22 @@ impl Compiler<'_> {
             {
                 end += 1;
             }
-            if self.nodes[i].clipped || !self.nodes[i].visible {
+            if self.nodes[i].clipped || !self.nodes[i].visible || self.nodes[i].empty_raster() {
                 at = end;
                 continue;
             }
             let output = first + u32::from(current == first);
             let through = self.nodes[i].blend == BlendMode::PassThrough;
-            if end == at + 1 {
+            // Preserve chain boundaries even when a transparent clip is omitted.
+            let standalone = self.children[parent][at + 1..end]
+                .iter()
+                .all(|&child| !self.nodes[child].visible || self.nodes[child].empty_raster());
+            if standalone && self.nodes[i].transparent_container(self.nodes) {
+                current = self.stack(i, depth, current)?;
+                at = end;
+                continue;
+            }
+            if standalone {
                 if self.nodes[i].kind == NodeKind::Group {
                     let source =
                         self.group(i, depth, if through { Some(current) } else { None })?;
@@ -142,7 +151,7 @@ impl Compiler<'_> {
                 let mut source = extra + 1;
                 for n in at + 1..end {
                     let c = self.children[parent][n];
-                    if !self.nodes[c].visible {
+                    if !self.nodes[c].visible || self.nodes[c].empty_raster() {
                         continue;
                     }
                     let next = extra + if source == extra + 1 { 2 } else { 1 };

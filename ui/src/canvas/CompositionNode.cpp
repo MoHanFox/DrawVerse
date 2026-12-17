@@ -268,6 +268,10 @@ private:
         if(capacityPacket==p)return capacityValue;
         QSet<quint64> allSources;for(const auto &tile:p->tiles)allSources.insert(tile.content_id);
         capacityTotal=int(allSources.size());
+        // A resident atlas covering every source also covers any warped page.
+        if(paged(p) && atlasCapacity>=capacityTotal && atlasCapacity>0){
+            capacityPacket=p;capacityValue=atlasCapacity;return capacityValue;
+        }
         int count=0;
         if(paged(p)){
             const auto work=workSize(p);
@@ -343,7 +347,21 @@ private:
         const QSize doc(int(packet->info.document_width),int(packet->info.document_height));
         const auto pixels=packet->pixels;
         const auto work=workSize(packet);
-        const auto needed=requiredAtlasCapacity(packet)>atlasCapacity?historyAtlasCapacity(packet):atlasCapacity;
+        const int minimum=requiredAtlasCapacity(packet);
+        int needed=minimum>atlasCapacity?historyAtlasCapacity(packet):atlasCapacity;
+        // A stroke can grow across pages without increasing the peak of any
+        // one page. Avoid cycling the same sources on every preview update.
+        if(paged(packet) && capacityTotal>needed && capacityTotal<=CompositionBudget::maxTiles){
+            const int desired=historyAtlasCapacity(packet);
+            if(desired>=capacityTotal){
+                const int growth=std::min(CompositionBudget::maxTiles,std::max(desired,atlasCapacity*2));
+                const auto extent=atlasSize(growth);
+                const int limit=rhi->resourceLimit(QRhi::TextureSizeMax);
+                const auto charge=payloadCharge(packet,growth);
+                if(extent.width()<=limit && extent.height()<=limit &&
+                   charge<=CompositionBudget::gpuBytes.load() && reservation->grow(charge))needed=growth;
+            }
+        }
         if(needed>atlasCapacity){
             if(!reserveTargets(packet,needed))return false;
             passes.clear();completePasses=false;maps.clear();cache.clear();slotIds.assign(size_t(needed),0);slotUse.assign(size_t(needed),0);
@@ -383,6 +401,48 @@ private:
     }
     void updateDirty(const CompositionPacketPtr &next){
         const QRect full(0,0,int(next->info.document_width),int(next->info.document_height));
+        // Local preview packets share an immutable source request. A new
+        // request still goes through the normal topology and tile diff.
+        if(packet && paged(next) && next->region==packet->region && next->pixels==packet->pixels &&
+           next->lod==packet->lod && next->info.key.request_id==packet->info.key.request_id &&
+           next->info.key.document_generation==packet->info.key.document_generation &&
+           next->info.key.device_epoch==packet->info.key.device_epoch &&
+           next->info.key.revision==packet->info.key.revision){
+            if(next->adjustment && packet->adjustment && next->adjustment->node==packet->adjustment->node &&
+               !next->transform && !packet->transform){
+                const auto &n=next->nodes[next->adjustment->node];
+                QRectF bounds(n.offset_x,n.offset_y,n.white_width,n.white_height);
+                for(quint32 i=n.first_tile;i<n.first_tile+n.tile_count;++i){
+                    const auto &tile=next->tiles[int(i)];
+                    bounds=bounds.united(QRectF(tile.tile_x*64.+n.offset_x,tile.tile_y*64.+n.offset_y,64,64));
+                }
+                changed=bounds.intersected(QRectF(full)).toAlignedRect();
+                if(!changed.isEmpty())return;
+            }
+            if(next->transform && packet->transform && !next->adjustment && !packet->adjustment &&
+               next->transform->node==packet->transform->node && next->parts.keys()==packet->parts.keys()){
+                // Include the previous footprint to erase pixels left behind.
+                QRectF bounds;
+                auto include=[&](double x,double y){
+                    if(!std::isfinite(x)||!std::isfinite(y))bounds=QRectF(full);
+                    else bounds=bounds.united(QRectF(x-3,y-3,6,6));
+                };
+                auto add=[&](const CompositionTransform &t){
+                    if(t.geometry.warp){
+                        const auto *v=reinterpret_cast<const float*>(t.vertices.constData());
+                        for(qsizetype i=0;i<t.vertices.size()/16;++i)include(v[i*4],v[i*4+1]);
+                    }else{
+                        for(int i:{0,3,12,15})include(t.geometry.points[i*2],t.geometry.points[i*2+1]);
+                    }
+                };
+                for(const auto *p:{packet.get(),next.get()}){
+                    add(*p->transform);
+                    for(const auto &part:p->parts)add(*part);
+                }
+                changed=bounds.intersected(QRectF(full)).toAlignedRect();
+                if(!changed.isEmpty())return;
+            }
+        }
         if((paged(next) && packet && (next->region!=packet->region || next->pixels!=packet->pixels)) || !packet || next->info.key.document_generation!=packet->info.key.document_generation ||
            next->info.document_width!=packet->info.document_width || next->info.document_height!=packet->info.document_height ||
            next->nodes.size()!=packet->nodes.size() ||
@@ -644,14 +704,25 @@ private:
         QHash<quint64,int> locations;
         // Retain every source needed by this packet before choosing eviction slots.
         for(int i:needed){const auto &tile=packet->tiles[i];if(cache.contains(tile.content_id))locations.insert(tile.content_id,cache.value(tile.content_id));}
-        ++useClock;
-        QSet<int> occupied;for(auto slot:locations){occupied.insert(slot);slotUse[size_t(slot)]=useClock;}
-        std::vector<int> candidates;candidates.reserve(size_t(atlasCapacity));
-        for(int slot=0;slot<atlasCapacity;++slot)if(!occupied.contains(slot))candidates.push_back(slot);
-        // Empty slots first, then least recently used sources outside this plan.
-        // Starting at slot zero evicted the entire previous history state even
-        // when the atlas had unused space for both sides.
-        std::sort(candidates.begin(),candidates.end(),[&](int a,int b){return slotUse[size_t(a)]<slotUse[size_t(b)];});
+        // When all pages fit, protect later pages from eviction by earlier
+        // pages. Under memory pressure retain only the current working set.
+        const bool resident=paged(packet) && capacityTotal<=atlasCapacity;
+        if(!resident || !pageSourcesReady){
+            ++useClock;
+            if(resident)for(const auto &tile:packet->tiles){
+                const auto it=cache.constFind(tile.content_id);
+                if(it!=cache.cend())slotUse[size_t(it.value())]=useClock;
+            }
+        }
+        for(auto slot:locations)slotUse[size_t(slot)]=useClock;
+        std::vector<int> candidates;
+        if(std::any_of(needed.cbegin(),needed.cend(),[&](int i){return !locations.contains(packet->tiles[i].content_id);})){
+            candidates.reserve(size_t(atlasCapacity));
+            for(int slot=0;slot<atlasCapacity;++slot)
+                if(slotUse[size_t(slot)]!=useClock)candidates.push_back(slot);
+            // Empty slots first, then least recently used sources outside this page.
+            std::sort(candidates.begin(),candidates.end(),[&](int a,int b){return slotUse[size_t(a)]<slotUse[size_t(b)];});
+        }
         size_t candidate=0;quint64 bytes=0,uploads=0;
         const int frame=rhi->currentFrameSlot();
         if(frame<0 || frame>=staging.size())return fail("CPU: composition frame slot");
@@ -661,7 +732,7 @@ private:
             if(candidate>=candidates.size())return fail("CPU: composition cache full");
             const int next=candidates[candidate++];slotUse[size_t(next)]=useClock;
             const auto previous=slotIds[size_t(next)];if(previous)cache.remove(previous);
-            cache.insert(id,next);slotIds[size_t(next)]=id;locations.insert(id,next);occupied.insert(next);
+            cache.insert(id,next);slotIds[size_t(next)]=id;locations.insert(id,next);
             QRhiTextureSubresourceUploadDescription upload(packet->data[i]->bytes);upload.setDestinationTopLeft({(next%(atlas->pixelSize().width()/64))*64,(next/(atlas->pixelSize().width()/64))*64});upload.setSourceSize({64,64});
             batch->uploadTexture(atlas.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,upload)}));
             staging[frame].append(packet->data[i]);++uploads;bytes+=65536;

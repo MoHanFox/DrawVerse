@@ -698,6 +698,9 @@ fn nested_through_intrinsic_duplication_is_bounded_before_source_pins() {
         base = doc.group_layer(base, "through base").unwrap();
         let clip = doc.add_layer("clip").unwrap();
         doc.reparent_layer(clip, 0).unwrap();
+        // Empty clips no longer require intrinsic duplication.
+        doc.set_active_layer(clip).unwrap();
+        dab(&mut doc, (30., 24.), [0.2, 0.5, 0.8, 0.7]);
         doc.set_layer_clipping(clip, true).unwrap();
         base = doc.group_layers(&[base, clip], "outer").unwrap();
     }
