@@ -108,7 +108,7 @@ Item {
     }
     Component { id: brushLibrary; BrushLibraryPanel {canvasView:root.canvasView;panelInset:5} }
     Component { id: brushPanel; BrushSettingsPanel {} }
-    Component { id: layersPanel; LayersPanel {canvasView:root.canvasView} }
+    Component { id: layersPanel; LayersPanel {canvasView:root.canvasView;panelInset:content.anchors.margins} }
     Component {
         id: historyPanel
         ColumnLayout {

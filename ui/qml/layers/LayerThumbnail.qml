@@ -9,14 +9,14 @@ Rectangle {
     property bool selected: false
     signal clicked(int modifiers)
     signal contextRequested(real x, real y)
-    width: 34; height: 24
-    color: Theme.surface
+    implicitWidth: 30; implicitHeight: 20
+    color: Theme.input
     border.color: Theme.line
     border.width: 1
     Rectangle {
         objectName: "thumbnailFocus:"+(root.node?root.node.id:0)
-        anchors.fill: parent; anchors.margins: -2
-        color: "transparent"; border.color: "#ffffff"; border.width: 1; visible: root.selected
+        anchors.fill: parent; anchors.margins: -1
+        color: "transparent"; border.color: Theme.strongText; border.width: 1; visible: root.selected
     }
     // Checkerboard is restricted to the actual fitted image. An opaque image
     // must never show transparency in its border or aspect-ratio letterbox.
@@ -26,12 +26,12 @@ Rectangle {
         objectName: "thumbnailTransparency:" + (root.node ? root.node.id : 0)
         anchors.centerIn: parent
         width: preview.paintedWidth; height: preview.paintedHeight
-        TransparencyGrid { anchors.fill: parent }
+        TransparencyGrid { anchors.fill: parent; sourceSize: Qt.size(6,6) }
     }
     Image {
         id: preview
         objectName: "layerThumbnail:" + (root.node ? root.node.id : 0)
-        anchors.fill: parent; anchors.margins: 2
+        anchors.fill: parent; anchors.margins: 1
         source: root.node ? PaintClient.layerThumbnails[String(root.node.id)] || root.node.thumbnail || "" : ""
         fillMode: Image.PreserveAspectFit; asynchronous: true
     }

@@ -229,7 +229,7 @@ ColumnLayout {
         objectName:"brushPresetList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:0
         Layout.rightMargin: -root.panelInset
         Layout.leftMargin: -root.panelInset
-        readonly property color listBase: "#212224"
+        readonly property color listBase: Theme.listBase
         Rectangle {parent:presetList;anchors.fill:parent;z:-1;color:presetList.listBase}
         id:presetList;interactive:!root.draggingBrush;model:visibleBrushRows
         onContentYChanged:visiblePreviewDelay.start()

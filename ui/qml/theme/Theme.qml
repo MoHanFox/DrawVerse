@@ -21,6 +21,7 @@ QtObject {
     readonly property color input: "#18191b"
     readonly property color field: "#202123"
     readonly property color fieldEdge: "#393a3c"
+    readonly property color listBase: "#212224"
     readonly property color documentStrip: "#1e1f21"
     readonly property color toolDivider: "#484848"
     readonly property color strip: "#262729"

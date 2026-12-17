@@ -5,10 +5,19 @@ import "../theme"
 Item {
     id: root
     property string name: "brush"
+    readonly property bool solidLayerIcon: name==="layerEye" || name==="layerFolder" || name==="layerAlpha"
     property color color: Theme.text
     implicitWidth: 20; implicitHeight: 20
     // Code-native vectors use a fixed view box; no font glyphs or icon-font dependency.
     readonly property var paths: ({
+        layerEye: "M1 12Q12 -1 23 12Q12 25 1 12ZM7 12A5 5 0 1 0 17 12A5 5 0 1 0 7 12ZM10 12A2 2 0 1 0 14 12A2 2 0 1 0 10 12Z",
+        layerFolder: "M2 5H10L12 7H22V20H2ZM4 7V10H20V9H11L9 7Z",
+        layerLock: "M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10M12 14V17",
+        layerMove: "M2 12H22M12 2V22M5 9L2 12L5 15M19 9L22 12L19 15M9 5L12 2L15 5M9 19L12 22L15 19",
+        layerAlpha: "M3 3H21V21H3ZM4 4H20V20H4ZM4 4H9V9H4ZM15 4H20V9H15ZM9 9H15V15H9ZM4 15H9V20H4ZM15 15H20V20H15Z",
+        layerAdd: "M3 3H21V21H3ZM7 12H17M12 7V17",
+        layerClip: "M5 4V12Q5 16 9 16H19M15 12L19 16L15 20",
+        layerUnlink: "M9 5L6 8Q2 12 6 16L8 18M15 19L18 16Q22 12 18 8L16 6M3 3L21 21",
         saveFile: "M4 3H16L21 8V21H3V3ZM7 3V10H16V3M7 21V14H17V21",
         keyboard: "M2 5H22V19H2ZM5 9H6M9 9H10M13 9H14M17 9H18M5 12H6M9 12H10M13 12H14M17 12H18M8 15H16",
         newPage: "M2 5H8M5 2V8M9 5H16L22 11V21H5V9M16 5V11H22",
@@ -88,7 +97,7 @@ Item {
             anchors.fill: parent
             id: glyphShape
             Component.onCompleted: {
-                if (["imageImport","resetTip","removeTexture"].includes(root.name) && "preferredRendererType" in glyphShape)
+                if ((root.name.startsWith("layer") || ["imageImport","resetTip","removeTexture"].includes(root.name)) && "preferredRendererType" in glyphShape)
                     glyphShape.preferredRendererType = Shape.CurveRenderer
             }
             ShapePath {
@@ -97,9 +106,9 @@ Item {
                 PathSvg {path:"M3 3H16V9H9V16H3Z"}
             }
             ShapePath {
-                strokeColor: root.color; strokeWidth: ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : 1.6
+                strokeColor: root.solidLayerIcon ? "transparent" : root.color; strokeWidth: ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : 1.6
                 capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
-                fillColor: root.name==="selectionNew" || root.name==="selectionAdd" ? root.color : "transparent"
+                fillColor: root.solidLayerIcon || root.name==="selectionNew" || root.name==="selectionAdd" ? root.color : "transparent"
                 PathSvg { path: root.paths[root.name] || root.paths.page }
             }
         }

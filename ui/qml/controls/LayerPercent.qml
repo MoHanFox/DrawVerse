@@ -13,6 +13,11 @@ Control {
     function openSlider() { popup.open() }
     implicitWidth: 52
     implicitHeight: 20
+    background: Rectangle {
+        radius: 3
+        color: Theme.field
+        border.color: root.hovered || edit.activeFocus || popup.visible ? Theme.controlEdge : Theme.fieldEdge
+    }
     // Draft changes stay in this control; commit exactly once on release/edit.
     contentItem: RowLayout {
         spacing: 0
@@ -24,21 +29,27 @@ Control {
             horizontalAlignment: Text.AlignRight
             selectByMouse: true
             validator: RegularExpressionValidator { regularExpression: /(?:100|[0-9]{1,2})%?/ }
-            background: Rectangle { color: Theme.input; border.color: Theme.line; radius: 2 }
-            color: Theme.text; font.pixelSize: 9
+            background: null
+            font.family: Theme.numberFamily
+            color: root.enabled ? Theme.strongText : Theme.disabled; font.pixelSize: 9
             function commit() {
                 if(acceptableInput) root.committed(parseInt(text)/100)
                 text=Qt.binding(function() { return Math.round(root.fraction*100)+"%" })
             }
             onEditingFinished: commit()
         }
-        IconButton { glyph: "down"; padding: 3; implicitWidth: 12; implicitHeight: 20; onClicked: popup.open() }
+        Rectangle { implicitWidth: 1; implicitHeight: 12; color: Theme.fieldEdge }
+        IconButton {
+            glyph: "down"; implicitWidth: 15; implicitHeight: 18; padding: 2
+            contentItem: Icon { name: "down"; rotation: popup.visible ? 180 : 0; color: root.enabled ? Theme.text : Theme.disabled }
+            onClicked: popup.open()
+        }
     }
     Popup {
         id: popup
         objectName:root.objectName+"Popup"
-        y: root.height; x: root.width-width; width: 127.5; padding: 7.5
-        background:Rectangle {color:Theme.surface;border.color:Theme.line;radius:2}
+        y: root.height+3; x: root.width-width; width: 136; padding: 8
+        background:Rectangle {color:Theme.menuGlass;border.color:Theme.controlEdge;radius:5}
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         onOpened: slider.value=root.fraction*100
         contentItem: CompactSlider {
