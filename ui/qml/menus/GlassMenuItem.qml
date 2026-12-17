@@ -65,7 +65,6 @@ MenuItem {
         }
     }
     background: Rectangle {
-        radius: 4
         color: control.down ? Theme.selected : control.activeRow ? Theme.menuHighlight : "transparent"
     }
 }

@@ -295,12 +295,8 @@ ApplicationWindow {
             implicitHeight: 28; implicitWidth:contentItem.implicitWidth+16
             leftPadding:8;rightPadding:8;font.pixelSize:Theme.menuFontSize
             contentItem: Text { text: menuEntry.text; font: menuEntry.font; color: menuEntry.highlighted ? "#eeeeee" : Theme.text; verticalAlignment: Text.AlignVCenter }
-            background: Item {
-                Rectangle {
-                    anchors.fill: parent; anchors.margins: 2; anchors.topMargin: 3; anchors.bottomMargin: 3
-                    radius: 4
-                    color: menuEntry.highlighted || menuEntry.down ? Theme.menuHighlight : "transparent"
-                }
+            background: Rectangle {
+                color: menuEntry.highlighted || menuEntry.down ? Theme.menuHighlight : "transparent"
             }
         }
         GlassMenu {
