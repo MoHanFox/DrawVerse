@@ -14,7 +14,7 @@ Dialog {
     anchors.centerIn: parent
     width: Math.min(1010, parent ? parent.width-24 : 1010)
     height: Math.min(630, parent ? parent.height-24 : 630)
-    padding: 0
+    padding: 1
     font.pixelSize: 12
     background: Rectangle { color: Theme.surface; radius: 10; border.color: Theme.controlEdge }
     property int category: 0
@@ -136,7 +136,7 @@ Dialog {
         spacing: 0
         Rectangle {
             Layout.fillWidth: true; implicitHeight: 44; color: Theme.raised
-            topLeftRadius: 10; topRightRadius: 10
+            topLeftRadius: 9; topRightRadius: 9
             Rectangle {
                 anchors.bottom: parent.bottom
                 width: parent.width; height: 1
@@ -201,7 +201,7 @@ Dialog {
             }
             Rectangle {
                 Layout.preferredWidth: 286; Layout.fillHeight: true; color: Theme.raised
-                bottomRightRadius: 10
+                bottomRightRadius: 9
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 18; spacing: 12
                     ScrollView {
