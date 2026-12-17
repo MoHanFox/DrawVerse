@@ -129,8 +129,6 @@ ColumnLayout {
         objectName: "layerSearch"
         Layout.fillWidth: true
         placeholderText: "搜索图层名称"
-        leftPadding: 23
-        Icon {name:"search";width:12;height:12;x:6;anchors.verticalCenter:parent.verticalCenter;color:Theme.muted}
         rowCount: layerRows.count
         onAccepted: root.finishSearch(false)
         Keys.onEscapePressed: event=>{root.finishSearch(true);event.accepted=true}
@@ -426,11 +424,11 @@ ColumnLayout {
     PanelRule {}
     RowLayout {
         Label { text: root.layerIndex.rows.length+" 图层"; font.pixelSize: 9; color: Theme.muted; Layout.fillWidth: true }
-        IconButton { objectName:"addLayerMask";glyph:"mask";tooltip:"添加白色蒙版";implicitHeight:23;implicitWidth:26;enabled:root.unlocked && !root.selected.mask && !PaintClient.layers.some(function(l){return l.mask && l.parent===root.selected.id});onClicked:PaintClient.addMask(root.selected.id);ToolTip.delay:1000;ToolTip.visible:hovered;ToolTip.text:"添加白色蒙版（黑隐藏，白显示）" }
-        IconButton { objectName: "groupLayer"; glyph: "layerFolder"; tooltip: "新建图层组"; implicitHeight: 23; implicitWidth: 26; enabled: root.unlocked && !root.selected.mask; onClicked: PaintClient.groupSelectedLayers("组 "+(PaintClient.layers.filter(function(layer) { return layer.group }).length+1)); ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: "将所选图层或组放入新组" }
-        IconButton { objectName: "layerGroupMenu"; glyph: "menu"; tooltip: "图层菜单"; implicitWidth: 26; implicitHeight: 23; enabled: root.unlocked; onClicked: groupMenu.popup() }
-        IconButton { glyph: "layerAdd"; tooltip: "新建图层"; implicitWidth: 26; implicitHeight: 23; enabled: root.editable; objectName:"addDefaultLayer";onClicked: PaintClient.addDefaultLayer(); ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: "新建图层" }
-        IconButton { objectName: "deleteLayer"; glyph: "trash"; tooltip: "删除图层"; implicitHeight: 23; enabled: root.unlocked && PaintClient.layers.length>0; onClicked: PaintClient.requestSelectedLayerRemoval() }
+        IconButton { objectName:"addLayerMask";glyph:"mask";tooltip:"添加白色蒙版";implicitHeight:20;padding:2.5;implicitWidth:26;enabled:root.unlocked && !root.selected.mask && !PaintClient.layers.some(function(l){return l.mask && l.parent===root.selected.id});onClicked:PaintClient.addMask(root.selected.id);ToolTip.delay:1000;ToolTip.visible:hovered;ToolTip.text:"添加白色蒙版（黑隐藏，白显示）" }
+        IconButton { objectName: "groupLayer"; glyph: "layerFolder"; tooltip: "新建图层组"; implicitHeight: 20; padding: 2.5; implicitWidth: 26; enabled: root.unlocked && !root.selected.mask; onClicked: PaintClient.groupSelectedLayers("组 "+(PaintClient.layers.filter(function(layer) { return layer.group }).length+1)); ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: "将所选图层或组放入新组" }
+        IconButton { objectName: "layerGroupMenu"; glyph: "menu"; tooltip: "图层菜单"; implicitWidth: 26; implicitHeight: 20; padding: 2.5; enabled: root.unlocked; onClicked: groupMenu.popup() }
+        IconButton { glyph: "layerAdd"; tooltip: "新建图层"; implicitWidth: 26; implicitHeight: 20; padding: 2.5; enabled: root.editable; objectName:"addDefaultLayer";onClicked: PaintClient.addDefaultLayer(); ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: "新建图层" }
+        IconButton { objectName: "deleteLayer"; glyph: "trash"; tooltip: "删除图层"; implicitHeight: 20; padding: 2.5; enabled: root.unlocked && PaintClient.layers.length>0; onClicked: PaintClient.requestSelectedLayerRemoval() }
     }
     GlassMenu {
         id: layerContextMenu; objectName: "layerContextMenu"

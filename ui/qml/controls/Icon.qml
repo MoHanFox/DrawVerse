@@ -97,7 +97,7 @@ Item {
             anchors.fill: parent
             id: glyphShape
             Component.onCompleted: {
-                if ((root.name.startsWith("layer") || ["imageImport","resetTip","removeTexture"].includes(root.name)) && "preferredRendererType" in glyphShape)
+                if ((root.name.startsWith("layer") || ["search","imageImport","resetTip","removeTexture"].includes(root.name)) && "preferredRendererType" in glyphShape)
                     glyphShape.preferredRendererType = Shape.CurveRenderer
             }
             ShapePath {

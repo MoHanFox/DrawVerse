@@ -209,13 +209,6 @@ ColumnLayout {
         id: search
         objectName: "brushSearch"
         Layout.fillWidth: true
-        implicitHeight: 22
-        leftPadding: 23
-        Icon {
-            name: "search"; color: Theme.muted
-            width: 12; height: 12; x: 6
-            anchors.verticalCenter: parent.verticalCenter
-        }
         placeholderText: "搜索笔刷"
         rowCount: visibleBrushRows.count
         onTextChanged: root.refreshGroupedItems()
@@ -260,7 +253,7 @@ ColumnLayout {
                 } else dropPlacement=d.y<height/2?1:2
             }
             visible:modelData.kind==="group" || root.presetById(modelData.id).id!==undefined
-            Image {id:rowPreview;visible:modelData.kind!=="group";anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.leftMargin:4;anchors.rightMargin:4;anchors.topMargin:2;height:30;source:modelData.kind==="group"?"":root.presetById(modelData.id).preview;fillMode:Image.PreserveAspectFit;asynchronous:true}
+            Image {id:rowPreview;visible:modelData.kind!=="group";anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.leftMargin:4;anchors.rightMargin:4;anchors.topMargin:0;height:34;smooth:true;mipmap:true;source:modelData.kind==="group"?"":root.presetById(modelData.id).preview;fillMode:Image.PreserveAspectFit;asynchronous:true}
             Text {id:groupLabel;objectName:"brushGroupName:"+modelData.id;visible:modelData.kind==="group" && root.renameGroupId!==modelData.id;x:36;y:0;width:parent.width-x-8;height:25;textFormat:Text.PlainText;text:modelData.name||"";color:Theme.text;font.pixelSize:10;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}
             TextField {
                 id: folderEditor
@@ -357,13 +350,13 @@ ColumnLayout {
         interval:60;repeat:true;running:root.draggingBrush && root.dragViewportY>=0
         onTriggered:{const delta=root.dragViewportY<20?-16:root.dragViewportY>presetList.height-20?16:0;if(delta)presetList.contentY=Math.max(0,Math.min(Math.max(0,presetList.contentHeight-presetList.height),presetList.contentY+delta))}
     }
-    SectionRule { Layout.bottomMargin: 2 }
+    SectionRule {}
     RowLayout {
         Item {Layout.fillWidth:true}
-        IconButton {objectName:"importBrushPackage";glyph:"importBrush";tooltip:"导入 VBR / ABR 笔刷包";implicitHeight:22;enabled:!PaintClient.brushFileBusy;onClicked:importDialog.open()}
-        IconButton {glyph:"plus";tooltip:"保存当前设置为新画笔";implicitHeight:22;onClicked:saveDialog.open()}
-        IconButton {objectName:"createBrushGroup";glyph:"folder";tooltip:"创建组";implicitHeight:22;onClicked:root.createSelectedGroup()}
-        IconButton {glyph:"trash";tooltip:"删除自定义画笔";implicitHeight:22;enabled:!!root.presetById(root.library.selectedId).id && !root.presetById(root.library.selectedId).builtin;onClicked:root.library.remove(root.library.selectedId)}
+        IconButton {objectName:"importBrushPackage";glyph:"importBrush";tooltip:"导入 VBR / ABR 笔刷包";implicitHeight:20;implicitWidth:25;padding:2;enabled:!PaintClient.brushFileBusy;onClicked:importDialog.open()}
+        IconButton {glyph:"plus";tooltip:"保存当前设置为新画笔";implicitHeight:20;implicitWidth:25;padding:2;onClicked:saveDialog.open()}
+        IconButton {objectName:"createBrushGroup";glyph:"folder";tooltip:"创建组";implicitHeight:20;implicitWidth:25;padding:2;onClicked:root.createSelectedGroup()}
+        IconButton {glyph:"trash";tooltip:"删除自定义画笔";implicitHeight:20;implicitWidth:25;padding:2;enabled:!!root.presetById(root.library.selectedId).id && !root.presetById(root.library.selectedId).builtin;onClicked:root.library.remove(root.library.selectedId)}
     }
     GlassMenu {
         id:groupMenu

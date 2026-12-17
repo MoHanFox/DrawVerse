@@ -6,10 +6,14 @@ import "../theme"
 TextField {
     id: field
     property int rowCount: 0
-    implicitHeight: 20
+    implicitHeight: 21
+    leftPadding: 23
+    topPadding: 0; bottomPadding: 0
+    verticalAlignment: Text.AlignVCenter
+    hoverEnabled: true
     selectByMouse: true
     font.pixelSize: 9
-    color: Theme.text
+    color: activeFocus ? Theme.strongText : Theme.text
     placeholderTextColor: Theme.muted
     rightPadding: clearButton.visible ? clearButton.width + (countLabel.visible ? countLabel.width + 6 : 0) + 3 : 4
     onPressed: focusSearch()
@@ -18,9 +22,14 @@ TextField {
         if (Window.window) Window.window.requestActivate()
     }
     background: Rectangle {
-        color: Theme.input
-        border.color: field.activeFocus ? Theme.accent : Theme.line
-        radius: 2
+        color: field.activeFocus ? Theme.field : Theme.listBase
+        border.color: field.activeFocus ? Theme.windowOutline : field.hovered ? Theme.controlEdge : Theme.fieldEdge
+        radius: 4
+        Icon {
+            x: 6; anchors.verticalCenter: parent.verticalCenter
+            width: 12; height: 12; name: "search"
+            color: field.activeFocus ? Theme.text : Theme.muted
+        }
     }
     Label {
         id: countLabel
@@ -41,7 +50,7 @@ TextField {
         visible: field.length > 0
         width: 20
         height: field.height - 2
-        padding: 2
+        padding: 4
         focusPolicy: Qt.NoFocus
         glyph: "close"
         tooltip: "清空搜索"
