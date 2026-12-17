@@ -137,8 +137,14 @@ Rectangle {
                             required property string modelData
                             objectName: "panelTab:"+modelData
                             width: Math.max(38,label.implicitWidth+16); height: tabRow.height
-                            color:root.groupData.panels.length===1?"transparent":root.selected===modelData?Theme.surface:Theme.tabInactive
+                            color:root.groupData.panels.length===1?"transparent":root.selected===modelData?Theme.surface:tabHover.hovered?Theme.hover:Theme.tabInactive
                             radius:root.groupData.panels.length>1?Theme.panelTabRadius:0
+                            HoverHandler { id: tabHover }
+                            Rectangle {
+                                visible: root.selected===modelData && root.groupData.panels.length>1
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                width: parent.width-12; height: 1; color: Theme.accent
+                            }
                             // Only the top corners round; the active tab joins its content.
                             Rectangle {anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom;height:parent.radius;color:parent.color}
                             Text { id:label; anchors.centerIn: parent; text: Workspace.panelDefinition(modelData).title; color: root.selected===modelData ? "#eeeeee" : Theme.muted; font.pixelSize: 9 }

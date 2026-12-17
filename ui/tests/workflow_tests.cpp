@@ -436,6 +436,49 @@ Main {
         const auto exported=QJsonDocument::fromJson(library.exportPackage()).object().value("brushes").toArray();bool found=false;
         for(const auto &value:exported){const auto brush=value.toObject();if(!brush.contains("strokeOutline"))continue;found=true;QCOMPARE(brush.value("behaviorVersion").toInt(),37);QVERIFY(brush.value("requiredCapabilities").toArray().contains("stroke-outline-replay"));}QVERIFY(found);
     }
+    void brushPanelAdaptsWithoutLosingCategory() {
+        QTemporaryDir temp;
+        PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        WorkspaceManager workspace(temp.filePath("layout.ini"));
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("PaintClient",&client);
+        engine.rootContext()->setContextProperty("Workspace",&workspace);
+        QQmlComponent component(&engine,QUrl("qrc:/qml/brushes/BrushSettingsPanel.qml"));
+        QScopedPointer<QObject> object(component.create());
+        QVERIFY2(object,qPrintable(component.errorString()));
+        auto *panel=qobject_cast<QQuickItem*>(object.data());QVERIFY(panel);
+        QQuickWindow window;
+        window.resize(440,620);
+        panel->setParentItem(window.contentItem());
+        panel->setSize({170,350});
+        window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto *rail=findVisual(panel,"brushCategoryRail");
+        auto *menu=findVisual(panel,"brushCategoryMenu");
+        auto *dial=findVisual(panel,"settingsBrushTipDial");
+        auto *button=findVisual(panel,"brushCategory:4");
+        QVERIFY(rail && menu && dial && button);
+        QVERIFY(rail->isVisible() && menu->isVisible());
+        QTRY_VERIFY(dial->mapToScene({0,0}).x()>=rail->width() && dial->mapToScene({dial->width(),0}).x()<=170);
+        auto *scroll=findVisual(panel,"brushParameterScroll");QVERIFY(scroll);
+        auto *view=scroll->property("contentItem").value<QQuickItem*>();QVERIFY(view);
+        QTRY_VERIFY(view->property("contentHeight").toReal()>view->height()+60);
+        view->setProperty("contentY",60);
+        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,button->mapToScene(button->boundingRect().center()).toPoint());
+        QTRY_COMPARE(panel->property("category").toInt(),4);
+        QTRY_COMPARE(view->property("contentY").toReal(),0.);
+        panel->setWidth(320);
+        QTRY_VERIFY(rail->isVisible() && !menu->isVisible() && rail->width()>60);
+        QCOMPARE(panel->property("category").toInt(),4);
+        panel->setWidth(135);
+        QTRY_VERIFY(!rail->isVisible() && menu->isVisible());
+        QCOMPARE(menu->property("currentIndex").toInt(),4);
+        menu->forceActiveFocus();
+        QTest::keyClick(&window,Qt::Key_Home);
+        QTRY_COMPARE(panel->property("category").toInt(),0);
+        QTRY_COMPARE(view->property("contentY").toReal(),60.);
+        QTRY_VERIFY((dial=findVisual(panel,"settingsBrushTipDial")) && dial->isVisible() && dial->mapToScene({dial->width(),0}).x()<=135);
+    }
     void pixelSlidersMapSignedRangesAndKeepExactEdits() {
         QQmlEngine engine;QQmlComponent component(&engine);
         component.setData(R"(
@@ -469,10 +512,19 @@ Main {
         QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,QPoint(200,15));
         QVERIFY(root->property("amount").toDouble()>50 && root->property("amount").toDouble()<80);
         const auto before=root->property("amount").toDouble();QTest::keyClick(&window,Qt::Key_Right);QCOMPARE(root->property("amount").toDouble(),before+1);
+        QTest::keyClick(&window,Qt::Key_Right,Qt::ShiftModifier);
+        QCOMPARE(root->property("amount").toDouble(),before+11);
         QTest::keyClick(&window,Qt::Key_End);QCOMPARE(root->property("amount").toDouble(),2000.);
         QTest::keyClick(&window,Qt::Key_Home);QCOMPARE(root->property("amount").toDouble(),1.);
         root->setProperty("amount",321);QCOMPARE(mapped->property("value").toDouble(),321.);
         auto *input=pixels->findChild<QQuickItem*>("pixelsInput");auto *text=pixels->findChild<QQuickItem*>("pixelsInputText");QVERIFY(input && text);text->forceActiveFocus();
+        const auto original=text->property("text").toString();
+        QTest::keyClick(&window,Qt::Key_A,Qt::ControlModifier);
+        QTest::keyClick(&window,Qt::Key_7);
+        QCOMPARE(text->property("text").toString(),QString("7"));
+        QTest::keyClick(&window,Qt::Key_Escape);
+        QCOMPARE(text->property("text").toString(),original);
+        QCOMPARE(root->property("amount").toDouble(),321.);
         QTest::keyClick(&window,Qt::Key_A,Qt::ControlModifier);QTest::keyClick(&window,Qt::Key_Minus);QTest::keyClick(&window,Qt::Key_5);QTest::keyClick(&window,Qt::Key_0);QTest::keyClick(&window,Qt::Key_0);QTest::keyClick(&window,Qt::Key_Return);QCOMPARE(root->property("amount").toDouble(),-500.);
         QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,input->mapToScene(QPointF(input->width()-10,input->height()/2)).toPoint());QCOMPARE(root->property("amount").toDouble(),-499.);
         QCOMPARE(mapped->property("value").toDouble(),-499.); // External updates still reach the bound track after pointer/key edits.

@@ -24,6 +24,7 @@ GridLayout {
     Item {
         id: dial
         objectName: root.namePrefix+"TipDial"
+        Layout.alignment: Qt.AlignHCenter
         Layout.preferredWidth: 96
         Layout.preferredHeight: 96
         Layout.minimumWidth: 96

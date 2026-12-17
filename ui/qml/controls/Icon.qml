@@ -9,6 +9,10 @@ Item {
     implicitWidth: 20; implicitHeight: 20
     // Code-native vectors use a fixed view box; no font glyphs or icon-font dependency.
     readonly property var paths: ({
+        scatter:"M3 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M11 5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M14 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M5 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",
+        texture:"M4 4H20V20H4ZM4 12H20M12 4V20M4 9L9 4M15 20L20 15M4 15L7 12M12 7L15 4",
+        taper:"M3 19Q8 4 21 5Q12 9 11 16Q8 22 3 19Z",
+        strokeOutline:"M3 15L15 3L21 9L9 21H3ZM7 16L16 7",
         transform:"M4 4H20V20H4ZM4 4H7V7H4ZM17 4H20V7H17ZM4 17H7V20H4ZM17 17H20V20H17",
         warp:"M3 6Q12 1 21 6L19 18Q12 14 5 18ZM9 4L10 16M15 4L14 16M4 10Q12 6 20 10M5 14Q12 10 19 14M3 22Q12 17 21 22",
         link:"M9 8L6 8Q2 8 2 12Q2 16 6 16H9M15 8H18Q22 8 22 12Q22 16 18 16H15M7 12H17",

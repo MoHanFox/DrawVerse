@@ -132,12 +132,35 @@ Item {
                     property int depth:modelData.depth
                     width:ListView.view.width;height:24
                     objectName:"historyEntry:"+depth
-                    color:depth===PaintClient.undoDepth?Theme.selected:"transparent"
-                    Row {anchors.verticalCenter:parent.verticalCenter;x:5;spacing:7
-                        Icon {objectName:"historyIcon:"+depth;name:modelData.icon;width:12;height:12;color:depth>PaintClient.undoDepth?Theme.disabled:Theme.text}
-                        Text {objectName:"historyTitle:"+depth;text:modelData.title;color:depth>PaintClient.undoDepth?Theme.disabled:Theme.text;font.pixelSize:9}
+                    readonly property int steps: depth - PaintClient.undoDepth
+                    color: steps === 0 ? Theme.accentSurface : jump.containsMouse ? Theme.hover : "transparent"
+                    Rectangle { width: 2; height: parent.height; visible: steps === 0; color: Theme.accent }
+                    Icon {
+                        objectName: "historyIcon:"+depth
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 7; width: 12; height: 12
+                        name: modelData.icon
+                        color: steps === 0 ? Theme.accent : steps > 0 ? Theme.muted : Theme.text
                     }
-                    MouseArea {anchors.fill:parent;enabled:PaintClient.ready&&!PaintClient.drawing&&!PaintClient.fileBusy&&!PaintClient.layerEditBusy&&!PaintClient.liquifyBusy&&!PaintClient.transformBusy;onClicked:PaintClient.selectHistory(parent.depth)}
+                    Text {
+                        objectName: "historyTitle:"+depth
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 26; width: Math.max(0, parent.width-x-10)
+                        text: modelData.title; elide: Text.ElideRight
+                        color: steps === 0 ? Theme.strongText : steps > 0 ? Theme.muted : Theme.text
+                        font.pixelSize: 10
+                    }
+                    MouseArea {
+                        id: jump
+                        anchors.fill: parent
+                        enabled: PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy && !PaintClient.layerEditBusy && !PaintClient.liquifyBusy && !PaintClient.transformBusy
+                        hoverEnabled: true
+                        cursorShape: steps === 0 ? Qt.ArrowCursor : Qt.PointingHandCursor
+                        ToolTip.delay: 450
+                        ToolTip.visible: containsMouse && !pressed
+                        ToolTip.text: modelData.title+" · "+(steps === 0 ? "当前状态" : (steps < 0 ? "回退 " : "恢复 ")+Math.abs(steps)+" 步")
+                        onClicked: if (steps !== 0) PaintClient.selectHistory(parent.depth)
+                    }
                 }
                 ScrollBar.vertical:ScrollBar {}
             }

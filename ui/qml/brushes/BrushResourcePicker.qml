@@ -31,7 +31,15 @@ ColumnLayout {
             resource: root.resource
             Layout.preferredWidth: 64
             Layout.preferredHeight: 64
-            MouseArea {anchors.fill:parent;onClicked:root.expanded=!root.expanded}
+            emptyLabel: root.resourceRole === 0 ? "程序笔尖" : "选择资源"
+            border.color: thumbnailHit.containsMouse || root.expanded ? Theme.accent : Theme.line
+            MouseArea {
+                id: thumbnailHit
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.expanded=!root.expanded
+            }
         }
         IconButton {objectName:root.objectName+"Expand";glyph:"down";rotation:root.expanded?180:0;implicitWidth:18;implicitHeight:64;tooltip:root.expanded?"收起资源":"展开资源";onClicked:root.expanded=!root.expanded}
         Item {Layout.fillWidth:true}

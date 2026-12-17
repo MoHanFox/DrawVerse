@@ -120,35 +120,129 @@ ColumnLayout {
     readonly property var dynamicsSources:["all","speed","tangent","distance","tilt","rotation","direction"]
     function dynamicsSourceIndex(value){const index=root.dynamicsSources.indexOf(value);return index<0?0:index}
     function setDynamicsSource(target,index){return root.library.setDynamicsSource(target,root.dynamicsSources[index])}
-    onCategoryChanged:if(category===8)inspectSource()
+    readonly property var categories: ["笔尖形状","形状动态","散布","纹理","双重笔刷","颜色动态","传递","光标与预览","来源与兼容","平滑","湿混与载色","起收笔","整笔描边"]
+    readonly property var categoryIcons: ["brush","pressure","scatter","texture","layers","color","settings","eye","page","liquify","smudge","taper","strokeOutline"]
+    readonly property bool compact: width < 258
+    readonly property bool railVisible: width >= 162
+    property var scrollOffsets: ({})
+    function chooseCategory(next) {
+        if (category === next) return
+        scrollOffsets[category] = parameterScroll.contentItem.contentY
+        category = next
+    }
+    function restorePage() {
+        const view = parameterScroll.contentItem
+        view.contentY = Math.max(0, Math.min(scrollOffsets[category] || 0, view.contentHeight - view.height))
+        view.contentX = 0
+        const button = categoryButtons.itemAt(category)
+        if (button && railVisible) {
+            if (button.y < rail.contentY) rail.contentY = button.y
+            else if (button.y + button.height > rail.contentY + rail.height)
+                rail.contentY = button.y + button.height - rail.height
+        }
+    }
+    onCategoryChanged: {
+        if (category===8) inspectSource()
+        Qt.callLater(restorePage)
+    }
     readonly property real contentHeight:360
     implicitHeight:contentHeight
     spacing:6
-    Label {objectName:"selectedBrushName";textFormat:Text.PlainText;text:root.library.selectedName;color:Theme.text;font.pixelSize:10;elide:Text.ElideRight;Layout.fillWidth:true}
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: 5
+        Label {
+            objectName:"selectedBrushName"
+            textFormat:Text.PlainText
+            text:root.library.selectedName
+            color:Theme.strongText
+            font.pixelSize:10
+            elide:Text.ElideRight
+            Layout.fillWidth:true
+            Layout.minimumWidth:0
+            visible:root.width>=136
+        }
+        CompactComboBox {
+            objectName: "brushCategoryMenu"
+            visible: root.compact
+            Layout.fillWidth: root.width<136
+            Layout.preferredWidth: 88
+            model: root.categories
+            currentIndex: root.category
+            onActivated: index => root.chooseCategory(index)
+            tooltip: "切换画笔设置分类"
+        }
+    }
     Label {visible:root.wetError.length>0;text:root.wetError;Layout.fillWidth:true;wrapMode:Text.WordWrap;color:Theme.muted;font.pixelSize:9}
     RowLayout {
-        Layout.fillWidth:true;Layout.fillHeight:true;spacing:6
-        ColumnLayout {
-            Layout.preferredWidth:76;Layout.minimumWidth:76;Layout.maximumWidth:76;Layout.alignment:Qt.AlignTop;spacing:2
-            Repeater {
-                model:["笔尖形状","形状动态","散布","纹理","双重笔刷","颜色动态","传递","光标与预览","来源与兼容","平滑","湿混与载色","起收笔","整笔描边"]
-                Rectangle {
-                    required property string modelData
-                    required property int index
-                    objectName:"brushCategory:"+index
-                    Layout.fillWidth:true;implicitHeight:26
-                    color:root.category===index?Theme.selected:"transparent"
-                    Label {anchors.fill:parent;anchors.leftMargin:4;text:parent.modelData;color:Theme.text;font.pixelSize:10;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}
-                    MouseArea {anchors.fill:parent;onClicked:root.category=parent.index}
+        Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumHeight:0;spacing:5
+        Flickable {
+            id: rail
+            objectName: "brushCategoryRail"
+            visible: root.railVisible
+            Layout.preferredWidth: root.compact ? 26 : 88
+            Layout.fillHeight: true
+            Layout.minimumHeight: 0
+            contentHeight: categoryColumn.height
+            contentWidth: width
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            ScrollIndicator.vertical: ScrollIndicator {}
+            Column {
+                id: categoryColumn
+                width: rail.width
+                spacing: 2
+                Repeater {
+                    id: categoryButtons
+                    model: root.categories
+                    ToolButton {
+                        id: categoryButton
+                        required property string modelData
+                        required property int index
+                        objectName: "brushCategory:"+index
+                        readonly property bool current: root.category===index
+                        width: categoryColumn.width
+                        height: 26
+                        hoverEnabled: true
+                        Accessible.name: modelData
+                        Accessible.selected: current
+                        onClicked: root.chooseCategory(index)
+                        ToolTip.visible: hovered && root.compact && !down
+                        ToolTip.text: modelData
+                        ToolTip.delay: 250
+                        padding: 0
+                        background: Rectangle {
+                            radius: 4
+                            color: categoryButton.current ? Theme.accentSurface : categoryButton.hovered ? Theme.hover : "transparent"
+                            border.color: categoryButton.visualFocus ? Theme.accent : "transparent"
+                        }
+                        contentItem: Row {
+                            leftPadding: 6
+                            spacing: 6
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width:14; height:14
+                                name: root.categoryIcons[categoryButton.index]
+                                color: categoryButton.current ? Theme.accent : categoryButton.hovered ? Theme.strongText : Theme.muted
+                            }
+                            Label {
+                                visible: !root.compact
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: categoryButton.modelData
+                                color: categoryButton.current ? Theme.strongText : Theme.text
+                                font.pixelSize: 10
+                            }
+                        }
+                    }
                 }
             }
         }
-        Rectangle {Layout.fillHeight:true;width:1;color:Theme.line}
+        Rectangle {visible:root.railVisible;Layout.fillHeight:true;width:1;color:Theme.hover}
         ScrollView {
             id:parameterScroll;objectName:"brushParameterScroll"
             implicitWidth:0
             Layout.fillWidth:true;Layout.fillHeight:true;Layout.minimumWidth:0;clip:true
-            contentWidth:root.category===11?Math.max(200,availableWidth):availableWidth
+            contentWidth:Math.max(root.category===11 ? 200 : 122, availableWidth)
             ColumnLayout {
                 width:parameterScroll.contentWidth;spacing:5
                 Loader {objectName:"brushSettingsCategory:0";Layout.fillWidth:true;Layout.minimumWidth:0;active:root.category===0;visible:active
@@ -583,7 +677,7 @@ CompactComboBox {objectName:"settingsDualMode";Layout.fillWidth:true;readonly pr
         }
     }
     Rectangle {
-        objectName:"brushStrokePreview";Layout.fillWidth:true;Layout.preferredHeight:60;color:Theme.selected
+        objectName:"brushStrokePreview";Layout.fillWidth:true;Layout.preferredHeight:60;radius:4;color:Theme.input;border.color:hover.containsMouse ? Theme.controlEdge : Theme.hover
         Image {objectName:"brushStrokePreviewImage";anchors.fill:parent;anchors.margins:4;source:root.library.selectedPreview;fillMode:Image.PreserveAspectFit;asynchronous:true}
         Text {anchors.centerIn:parent;text:root.library.previewMessage;font.pixelSize:9;color:Theme.muted;visible:!root.library.selectedPreview.length}
         ToolTip.delay:1000;ToolTip.visible:hover.containsMouse;ToolTip.text:"实际引擎压感笔触 · 预览固定白色及正常模式 · 双击重新生成"

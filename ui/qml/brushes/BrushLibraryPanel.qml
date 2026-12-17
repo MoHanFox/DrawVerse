@@ -213,7 +213,11 @@ ColumnLayout {
             property var panel:root
             objectName:modelData.kind==="group"?"brushGroup:"+modelData.id:"brushPreset:"+modelData.id
             width:ListView.view.width;height:modelData.kind==="group"?30:58
-            color:root.isBrushItemSelected(modelData.kind,modelData.id)?Theme.selected:modelData.kind==="group"?Theme.strip:Theme.surface
+            readonly property bool selectedRow: root.isBrushItemSelected(modelData.kind,modelData.id)
+            HoverHandler { id: brushHover }
+            radius: 3
+            color: selectedRow ? Theme.selected : brushHover.hovered ? Theme.hover : modelData.kind==="group" ? Theme.strip : Theme.surface
+            Rectangle {visible:brushRow.selectedRow; width:2; height:parent.height-8; anchors.verticalCenter:parent.verticalCenter; color:Theme.accent; radius:1}
             border.color:Theme.line
             property int dropPlacement:0
             property point dropPoint

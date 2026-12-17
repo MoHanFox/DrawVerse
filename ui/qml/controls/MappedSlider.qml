@@ -44,10 +44,11 @@ FocusScope {
         value: root.position
         onEditCommitted: root.moveTo(root.valueAt(value))
         Keys.onPressed: event => {
+            const step = root.stepSize * ((event.modifiers & Qt.ShiftModifier) ? 10 : 1)
             if (event.key === Qt.Key_Left || event.key === Qt.Key_Down)
-                root.moveTo(root.value-root.stepSize)
+                root.moveTo(root.value-step)
             else if (event.key === Qt.Key_Right || event.key === Qt.Key_Up)
-                root.moveTo(root.value+root.stepSize)
+                root.moveTo(root.value+step)
             else if (event.key === Qt.Key_Home) root.moveTo(root.from)
             else if (event.key === Qt.Key_End) root.moveTo(root.to)
             else return
