@@ -22,7 +22,7 @@ ToolButton {
             const c=getContext("2d"); c.reset()
             const scale=Math.min(width,height)/18
             c.translate((width-18*scale)/2,(height-18*scale)/2); c.scale(scale,scale)
-            c.strokeStyle=root.selected ? Theme.accent : Theme.muted; c.fillStyle=c.strokeStyle; c.lineWidth=1.6
+            c.strokeStyle=root.selected ? Theme.strongText : Theme.muted; c.fillStyle=c.strokeStyle; c.lineWidth=1.6
             if(root.kind===1) {
                 c.strokeRect(2,2,14,14)
                 for(let y=0;y<3;y++) for(let x=0;x<3;x++) if((x+y)%2===0) c.fillRect(3+x*4,3+y*4,4,4)

@@ -223,7 +223,7 @@ ApplicationWindow {
     }
     ResizeFrame {targetWindow:root}
     StoragePreferences { id: storagePreferences; objectName: "storagePreferences" }
-    PreferencesPanel { id: preferencesDialog; objectName: "preferencesDialog" }
+    PreferencesPanel { id: preferencesDialog; objectName: "preferencesDialog"; onShortcutsRequested: shortcutsDialog.open() }
     KeyboardShortcutsDialog { id: shortcutsDialog; objectName: "keyboardShortcuts" }
     menuBar: MenuBar {
         objectName: "mainMenuBar"
