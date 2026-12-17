@@ -40,17 +40,20 @@ Control {
         }
         Rectangle { implicitWidth: 1; implicitHeight: 12; color: Theme.fieldEdge }
         IconButton {
+            id: toggleButton
             glyph: "down"; implicitWidth: 15; implicitHeight: 18; padding: 2
             contentItem: Icon { name: "down"; rotation: popup.visible ? 180 : 0; color: root.enabled ? Theme.text : Theme.disabled }
-            onClicked: popup.open()
+            onClicked: popup.visible ? popup.close() : popup.open()
         }
     }
     Popup {
         id: popup
         objectName:root.objectName+"Popup"
-        y: root.height+3; x: root.width-width; width: 136; padding: 8
+        // The trigger is excluded from outside presses so its release toggles only once.
+        parent: toggleButton
+        y: toggleButton.height+4; x: toggleButton.width-width; width: 136; padding: 8
         background:Rectangle {color:Theme.menuGlass;border.color:Theme.controlEdge;radius:5}
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
         onOpened: slider.value=root.fraction*100
         contentItem: CompactSlider {
             id: slider

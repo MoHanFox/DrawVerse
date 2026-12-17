@@ -585,12 +585,59 @@ ApplicationWindow {
     }
     Dialog {
         id: closeDialog;objectName:"unsavedDocumentDialog"
-        title: "保存当前绘画？"; modal: true; anchors.centerIn: parent; width: 390
-        standardButtons: Dialog.Save | Dialog.Discard | Dialog.Cancel
+        title: "保存更改？"
+        modal: true; focus: true; anchors.centerIn: parent; width: 354
+        padding: 18; spacing: 0
+        closePolicy: Popup.CloseOnEscape
+        Overlay.modal: Rectangle { color: "#38000000" }
+        background: Rectangle { color: Theme.surface; radius: 9; border.color: Theme.controlEdge }
+        header: null
         onAccepted: { root.savingBeforeAction=true; root.saveCurrent() }
         onDiscarded: root.executePending()
         onRejected: { root.pendingAction=""; root.savingBeforeAction=false;root.exiting=false }
-        Label { text: "当前绘画尚未保存。OpenRaster 保存图层，工作区布局会保留。"; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted }
+        onOpened: saveChangesButton.forceActiveFocus()
+        contentItem: ColumnLayout {
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true; spacing: 10
+                Rectangle {
+                    implicitWidth: 32; implicitHeight: 32; radius: 6; color: Theme.hover
+                    Icon { anchors.centerIn: parent; name: "saveFile"; width: 19; height: 19; color: Theme.strongText }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true; spacing: 2
+                    Label { text: closeDialog.title; font.pixelSize: 14; font.weight: Font.DemiBold; color: Theme.strongText }
+                    Label {
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        text: PaintClient.documentName || "未命名绘画"
+                        textFormat: Text.PlainText; elide: Text.ElideMiddle
+                        font.pixelSize: 10; color: Theme.text
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true; Layout.topMargin: 3
+                text: "关闭后，未保存的更改将丢失。"
+                font.pixelSize: 10; color: Theme.muted; wrapMode: Text.Wrap
+            }
+            Rectangle { Layout.fillWidth: true; Layout.topMargin: 6; Layout.bottomMargin: 4; implicitHeight: 1; color: Theme.menuRule }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                SettingsButton {
+                    text: "不保存"; flatAction: true
+                    onClicked: { closeDialog.close(); closeDialog.discarded() }
+                }
+                Item { Layout.fillWidth: true }
+                SettingsButton { text: "取消"; Layout.preferredWidth: 66; onClicked: closeDialog.reject() }
+                SettingsButton {
+                    id: saveChangesButton
+                    text: "保存"; primary: true; Layout.preferredWidth: 66
+                    onClicked: closeDialog.accept()
+                    Keys.onReturnPressed: closeDialog.accept()
+                    Keys.onEnterPressed: closeDialog.accept()
+                }
+            }
+        }
     }
     Dialog {
         id: busyCloseDialog;objectName:"busyDocumentDialog"
