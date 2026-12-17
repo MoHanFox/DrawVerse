@@ -167,7 +167,22 @@ ModalWindow {
             ColumnLayout {
                 Layout.fillWidth: true; Layout.fillHeight: true; Layout.margins: 18
                 spacing: 12
-                Caption { text: root.tabs[root.category]+"  ("+grid.count+")" }
+                RowLayout {
+                    spacing: 5
+                    Caption { text: root.tabs[root.category]+"  ("+grid.count+")" }
+                    IconButton {
+                        objectName: "clearRecentCanvasPresets"
+                        visible: root.category===0
+                        enabled: root.recent.length>0
+                        implicitWidth: 20; implicitHeight: 20; padding: 3
+                        glyph: "trash"; tooltip: "清空最近使用的画布预设"
+                        onClicked: {
+                            if (!root.store(root.saved, [])) return
+                            if (root.selected>=root.clipboard.length) root.selected=-1
+                            grid.positionViewAtBeginning()
+                        }
+                    }
+                }
                 GridView {
                     id: grid
                     Layout.fillWidth: true; Layout.fillHeight: true
