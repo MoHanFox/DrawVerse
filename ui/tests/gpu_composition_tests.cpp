@@ -382,6 +382,47 @@ private slots:
         save("dense-sustained",{{"updates",updates},{"elapsed_ms",double(clock.elapsed())},{"max_gap_ms",double(maxGap)}});
         QVERIFY(client.lastError().isEmpty());
     }
+    void largeRoundBrush_data(){
+        QTest::addColumn<int>("width");QTest::addColumn<int>("height");
+        QTest::newRow("8888")<<8888<<6666;
+        QTest::newRow("16000")<<16000<<12000;
+    }
+    void largeRoundBrush(){
+        QFETCH(int,width);QFETCH(int,height);
+        qputenv("DRAWVERSE_GPU_COMPOSITION","1");qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","0");
+        const auto restore=qScopeGuard([]{qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");});
+        QTemporaryDir temp;PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        client.initializeCanvasMetadata("large",300);client.newDocument(width,height);
+        QTRY_VERIFY(client.documentWidth()==width && !client.layerEditBusy());
+        QCOMPARE(client.documentDpi(),300);
+        QQuickWindow window;window.resize(1000,600);auto *canvas=new CanvasItem(window.contentItem());
+        canvas->setSize({1000,600});canvas->setClient(&client);window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));
+        if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Direct3D11)QSKIP("D3D11 required");
+        canvas->actualSize();canvas->zoomBy(.1/window.devicePixelRatio());
+        client.setBrushRadius(1000);client.setBrushSpacing(.14);client.setBrushOpacity(1);client.setBrushColor(Qt::red);
+        QTRY_COMPARE(qRound(client.brushSpacing()*50),7);
+        QCOMPARE(client.brushRadius()*2,2000.);QCOMPARE(client.brushOpacity(),1.);
+        const auto ready=[&]{return client.compositionPacket() && canvas->compositionStatistics()["nodeRevision"].toULongLong()==client.revision() && canvas->compositionStatistics()["nodeRequest"].toULongLong()>0;};
+        QTRY_VERIFY_WITH_TIMEOUT(ready(),15000);QTest::qWait(250);
+        const auto undo=client.undoDepth();
+        InputSample input;input.position={width/2.-1120,height/2.};input.pressure=1.;
+        QElapsedTimer clock;clock.start();quint64 seen=client.revision();int updates=0;qint64 last=0,maxGap=0;
+        QVERIFY(client.beginStroke(input));
+        for(int i=1;i<=64;++i){
+            input.position.rx()+=35.;input.timestamp+=8000000;client.strokeTo(input);QTest::qWait(8);
+            const auto revision=canvas->compositionStatistics()["nodeRevision"].toULongLong();
+            if(revision!=seen){const auto now=clock.elapsed();maxGap=std::max(maxGap,now-last);last=now;seen=revision;++updates;}
+        }
+        const auto drag=clock.elapsed();client.endStroke();
+        QTRY_COMPARE_WITH_TIMEOUT(client.undoDepth(),undo+1,15000);
+        QTRY_VERIFY2_WITH_TIMEOUT(ready(),qPrintable(canvas->compositionStatistics()["fallback"].toString()),15000);
+        qInfo()<<"large brush"<<width<<"updates"<<updates<<"drag ms"<<drag<<"max sampled gap"<<maxGap
+               <<"settled ms"<<clock.elapsed()<<"uploads"<<canvas->compositionStatistics()["uploads"];
+        QVERIFY(updates>1);QVERIFY2(client.lastError().isEmpty(),qPrintable(client.lastError()));
+        const auto shot=window.grabWindow();QVERIFY(!shot.isNull());
+        QVERIFY(shot.pixelColor(shot.width()/2,shot.height()/2).green()<128);
+    }
     void pagedLargeCanvas_data(){
         QTest::addColumn<int>("side");QTest::addColumn<bool>("dense");QTest::addColumn<int>("gpuMiB");
         QTest::newRow("wide-8888")<<8888<<false<<0;

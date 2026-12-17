@@ -527,6 +527,7 @@ struct Stroke {
     coverage: BTreeMap<TileCoord, Arc<Tile>>,
     mask_paint: Option<(f32, f32)>,
     first_dab: bool,
+    solid_tiles: Vec<(Pixel, Arc<Tile>)>,
     coverage_erase: bool,
     coverage_tool_stable: bool,
     taper: Option<taper::TailReplay>,
@@ -552,6 +553,8 @@ pub struct Document {
     stroke: Option<Stroke>,
     pending_input: Option<input_paging::PendingInput>,
     random_serial: u64,
+    #[cfg(test)]
+    reference_round_path: bool,
     #[cfg(test)]
     reference_mix_path: bool,
     #[cfg(test)]
@@ -814,6 +817,8 @@ impl Document {
             stroke: None,
             pending_input: None,
             random_serial: 0,
+            #[cfg(test)]
+            reference_round_path: false,
             #[cfg(test)]
             reference_mix_path: false,
             #[cfg(test)]
@@ -1483,6 +1488,7 @@ impl Document {
             before: BTreeMap::new(),
             coverage: BTreeMap::new(),
             first_dab: true,
+            solid_tiles: Vec::new(),
             coverage_erase: brush.mode == BrushMode::Erase || first.tool == Tool::Eraser,
             coverage_tool_stable: true,
             taper: None,
@@ -2438,6 +2444,71 @@ impl Document {
         }
     }
 
+    // Interior tiles are immutable and share a content ID across the stroke.
+    // The ordinary private-edit guard copies them on a subsequent partial edit.
+    #[allow(clippy::too_many_arguments)]
+    fn write_solid_round_tile(
+        &mut self,
+        before: &mut BTreeMap<TileCoord, Option<Arc<Tile>>>,
+        coverage: &mut BTreeMap<TileCoord, Arc<Tile>>,
+        solid_tiles: &mut Vec<(Pixel, Arc<Tile>)>,
+        paint: Pixel,
+        index: usize,
+        coord: TileCoord,
+        position: (i64, i64),
+    ) -> Result<Option<bool>> {
+        let layer = &self.layers[index];
+        let current = layer.tiles.get(&coord);
+        let original = before.get(&coord).map_or(current, Option::as_ref);
+        let (tx, ty) = position;
+        let base = layer.default_pixel(tx * 64, ty * 64);
+        let uniform =
+            base == layer.default_pixel(tx * 64 + 63, ty * 64 + 63) && !(tx < 0 || ty < 0);
+        if paint.alpha() != 1. && (original.is_some() || !uniform) {
+            return Ok(None);
+        }
+        let result = paint.over(base);
+        let same = if let Some(tile) = current {
+            tile.try_pixels()?.iter().all(|p| *p == result)
+        } else {
+            uniform && base == result
+        };
+        if !coverage.contains_key(&coord) && coverage.len() >= self.options.max_document_tiles {
+            return Err(Error::ResourceLimit(
+                "stroke coverage tile limit; entire stroke rolled back",
+            ));
+        }
+        if !same && current.is_none() && self.tile_count() >= self.options.max_document_tiles {
+            return Err(Error::ResourceLimit(
+                "logical document tile limit; entire stroke rolled back",
+            ));
+        }
+        let mut shared = |pixel: Pixel| -> Result<Arc<Tile>> {
+            if let Some((_, tile)) = solid_tiles.iter().find(|(p, _)| *p == pixel) {
+                return Ok(tile.clone());
+            }
+            let tile = Arc::new(Tile::from_pixels(vec![pixel; 4096])?);
+            self.pool.attach(&tile)?;
+            solid_tiles.push((pixel, tile.clone()));
+            Ok(tile)
+        };
+        coverage.insert(coord, shared(Pixel::from_straight([0., 0., 0., 1.])?)?);
+        if !same {
+            let tile = shared(result)?;
+            before.entry(coord).or_insert_with(|| current.cloned());
+            let appearance = layer.appearance;
+            self.layers[index].tiles.insert(coord, tile);
+            if appearance.offset_x == 0 && appearance.offset_y == 0 {
+                self.dirty_tile(coord);
+            } else {
+                self.dirty.all = true;
+                self.dirty.tiles.clear();
+            }
+        }
+        self.pool.trim()?;
+        Ok(Some(!same))
+    }
+
     fn dab_with_selection<
         const SELECTED: bool,
         const IMAGED: bool,
@@ -2748,9 +2819,81 @@ impl Document {
             point.x - f64::from(appearance.offset_x),
             point.y - f64::from(appearance.offset_y),
         );
+        let round = if !IMAGED
+            && !TEXTURED
+            && !DUAL
+            && !SELECTED
+            && radius >= 64.
+            && stroke.wet.is_none()
+            && smudge.is_none()
+            && stroke.taper.is_none()
+            && stroke.outline.is_none()
+            && !stroke.program.airbrush.enabled()
+        {
+            stroke.program.round_profile(radius, geometry)
+        } else {
+            None
+        };
+        #[cfg(test)]
+        let round = if self.reference_round_path {
+            None
+        } else {
+            round
+        };
+        let solid = skip_saturated
+            && round.is_some()
+            && !mask
+            && !alpha_locked
+            && !erase
+            && stroke.coverage_tool_stable
+            && !stroke.program.color.active()
+            && write_blend == crate::BlendMode::Normal
+            && flow == 1.
+            && pressure_opacity.unwrap_or(1.) == 1.
+            && (opaque_repeat || capped);
         for ty in y0.div_euclid(64)..=(y1 - 1).div_euclid(64) {
             for tx in x0.div_euclid(64)..=(x1 - 1).div_euclid(64) {
                 let coord = TileCoord::from_signed(tx as i32, ty as i32);
+                if let Some((core, width)) = round {
+                    let dx = (tx as f64 * 64. + 32. - px).abs();
+                    let dy = (ty as f64 * 64. + 32. - py).abs();
+                    if (dx - 31.5).max(0.).hypot((dy - 31.5).max(0.))
+                        > core + 8. * width.max(0.25) + 1e-7
+                    {
+                        continue;
+                    }
+                    if solid {
+                        // A shared full-coverage tile is also a constant-time
+                        // saturation test for later, partially overlapping dabs.
+                        if stroke.coverage.get(&coord).is_some_and(|tile| {
+                            stroke
+                                .solid_tiles
+                                .iter()
+                                .any(|(p, t)| p.alpha() == 1. && Arc::ptr_eq(t, tile))
+                        }) {
+                            continue;
+                        }
+                        if tx * 64 >= x0
+                            && (tx + 1) * 64 <= x1
+                            && ty * 64 >= y0
+                            && (ty + 1) * 64 <= y1
+                            && (dx + 31.5).hypot(dy + 31.5) < core - 1e-7
+                        {
+                            if let Some(written) = self.write_solid_round_tile(
+                                &mut stroke.before,
+                                &mut stroke.coverage,
+                                &mut stroke.solid_tiles,
+                                stroke.color_sample.scaled(stroke.brush.opacity),
+                                index,
+                                coord,
+                                (tx, ty),
+                            )? {
+                                changed |= written;
+                                continue;
+                            }
+                        }
+                    }
+                }
                 self.capture_taper_tile(
                     stroke.layer,
                     &mut stroke.taper,
@@ -2854,6 +2997,23 @@ impl Document {
                                 .as_ref()
                                 .expect("compiled image dab")
                                 .coverage(x as f64 + 0.5 - px, y as f64 + 0.5 - py)
+                        } else if let Some((core, width)) = round {
+                            // Use exact falloff only in the shoulder. Leave a margin for
+                            // the original hypot rounding at both boundaries.
+                            let dx = x as f64 + 0.5 - px;
+                            let dy = y as f64 + 0.5 - py;
+                            let d2 = dx * dx + dy * dy;
+                            let outer = core + 8. * width.max(0.25);
+                            if d2 > outer * outer + 1e-6 {
+                                continue;
+                            }
+                            if d2 < core * core - 1e-6 {
+                                1.
+                            } else {
+                                stroke
+                                    .program
+                                    .procedural_coverage_with_geometry(dx, dy, radius, geometry)
+                            }
                         } else {
                             stroke.program.procedural_coverage_with_geometry(
                                 x as f64 + 0.5 - px,
@@ -3903,3 +4063,126 @@ mod tip_direction_stability_tests {
 
 #[cfg(test)]
 mod shared_stroke_history_tests;
+
+#[cfg(test)]
+#[test]
+#[ignore = "large brush release timing"]
+fn large_round_brush_timing() {
+    use std::time::Instant;
+    for (w, h) in [(8888, 6666), (16000, 12000)] {
+        let mut baseline = None;
+        for reference in [true, false] {
+            let mut doc = Document::new(w, h).unwrap();
+            doc.reference_round_path = reference;
+            let start = Instant::now();
+            doc.begin_stroke(
+                Brush {
+                    radius: 1000.,
+                    spacing: 0.14, // 7% of diameter
+                    opacity: 1.,
+                    ..Default::default()
+                },
+                InputPoint::new(2000., 2000., 1.),
+            )
+            .unwrap();
+            let first = start.elapsed();
+            let drag = Instant::now();
+            for i in 1..=8 {
+                doc.begin_stroke_input(InputPoint::new(2000. + 140. * i as f64, 2000., 1.))
+                    .unwrap();
+                while doc.stroke_input_pending() {
+                    doc.continue_stroke_page(crate::InputScheduleBudget::default())
+                        .unwrap();
+                }
+            }
+            let time = drag.elapsed();
+            let end = Instant::now();
+            doc.begin_stroke_finish().unwrap();
+            while doc.stroke_input_pending() {
+                doc.continue_stroke_page(crate::InputScheduleBudget::default())
+                    .unwrap();
+            }
+            eprintln!(
+                "{w}x{h} reference={reference} first={first:?} drag={time:?} end={:?}",
+                end.elapsed()
+            );
+            let layer = &doc.layers[0];
+            let mut hash = 0u64;
+            for tile in layer.tiles.values() {
+                for pixel in tile.try_pixels().unwrap().iter() {
+                    for c in pixel.components() {
+                        hash = hash.wrapping_mul(31).wrapping_add(c.to_bits() as u64);
+                    }
+                }
+            }
+            eprintln!("tiles {} hash {hash}", layer.tiles.len());
+            if reference {
+                baseline = Some(hash);
+            } else {
+                assert_eq!(baseline, Some(hash));
+            }
+            assert!(doc.undo().unwrap());
+            assert!(doc.redo().unwrap());
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn large_round_tiles_match_scalar_and_survive_partial_edits() {
+    for (opacity, hardness) in [(1., 1.), (0.07, 1.), (0.65, 0.9)] {
+        let mut fast = Document::new(520, 490).unwrap();
+        let mut slow = Document::new(520, 490).unwrap();
+        slow.reference_round_path = true;
+        for doc in [&mut fast, &mut slow] {
+            let tip = crate::BrushTip {
+                hardness,
+                ..Default::default()
+            };
+            doc.begin_brush_stroke(
+                BrushDefinition {
+                    tip,
+                    brush: Brush {
+                        radius: 210.,
+                        spacing: 0.4,
+                        opacity,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                InputPoint::new(218.25, 230.5, 1.),
+            )
+            .unwrap();
+            doc.stroke_to(InputPoint::new(373.5, 260., 1.)).unwrap();
+            assert!(doc.end_stroke().unwrap());
+            doc.begin_stroke(
+                Brush {
+                    mode: BrushMode::Erase,
+                    ..Default::default()
+                },
+                InputPoint::new(159., 159., 1.),
+            )
+            .unwrap();
+            assert!(doc.end_stroke().unwrap());
+        }
+        for step in 0..5 {
+            if step > 0 {
+                for doc in [&mut fast, &mut slow] {
+                    assert!(if step <= 2 { doc.undo() } else { doc.redo() }.unwrap());
+                }
+            }
+            assert_eq!(fast.history_depth(), slow.history_depth());
+            let tiles = &fast.layers[0].tiles;
+            let reference = &slow.layers[0].tiles;
+            assert_eq!(tiles.len(), reference.len());
+            for (key, tile) in tiles {
+                let a = tile.try_pixels().unwrap();
+                let b = reference[key].try_pixels().unwrap();
+                assert!(
+                    a == b,
+                    "opacity {opacity}, hardness {hardness}, step {step}, {key:?}"
+                );
+            }
+        }
+    }
+}

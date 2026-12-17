@@ -574,6 +574,10 @@ impl BrushProgram {
     fn procedural_coverage(&self, dx: f64, dy: f64, radius: f64) -> f32 {
         self.procedural_coverage_with_geometry(dx, dy, radius, self.base_geometry())
     }
+    pub(crate) fn round_profile(&self, radius: f64, geometry: TipGeometry) -> Option<(f64, f64)> {
+        (geometry.roundness == 1.).then(|| self.procedural_shape(radius))
+    }
+
     fn procedural_shape(&self, radius: f64) -> (f64, f64) {
         const SHAPE: [(f64, f64); 11] = [
             (0.00, 0.664),
