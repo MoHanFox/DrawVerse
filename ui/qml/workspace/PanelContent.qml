@@ -68,19 +68,19 @@ Item {
                             required property string modelData
                             required property int index
                             Layout.fillWidth: true; spacing: 3
-                            Label {text:modelData;color:Theme.muted;font.pixelSize:8;Layout.preferredWidth:7}
+                            Label {id:valueCaption; text:modelData;color:Theme.muted;font.pixelSize:8;Layout.preferredWidth:7}
                             HsvSlider {
                                 Layout.fillWidth: true; Layout.minimumWidth: 24
                                 axis:index;hue:wheel.hue;saturation:wheel.saturation;brightness:wheel.value
                                 value:index===0?wheel.hue:index===1?wheel.saturation:wheel.value
                                 onMoved:wheel.pickHsv(index===0?value:wheel.hue,index===1?value:wheel.saturation,index===2?value:wheel.value)
                             }
-                            CompactSpinBox {
+                            CompactSpinBox {scrubLabel: valueCaption;
                                 objectName:"hsvValue:"+modelData
                                 Layout.preferredWidth:30;implicitHeight:16;leftPadding:2;rightPadding:2;topPadding:0;bottomPadding:0;font.pixelSize:8
                                 from:0;to:index===0?360:100;editable:true
                                 value:Math.round((index===0?wheel.hue:index===1?wheel.saturation:wheel.value)*to)
-                                up.indicator.visible:false;down.indicator.visible:false
+
                                 onValueModified:wheel.pickHsv(index===0?value/360:wheel.hue,index===1?value/100:wheel.saturation,index===2?value/100:wheel.value)
                             }
                         }

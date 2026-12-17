@@ -11,8 +11,8 @@ RowLayout {
     spacing:8
     Icon {name:"smudge";Layout.preferredWidth:20;Layout.preferredHeight:20}
     Rectangle {objectName:"smudgeOptionsSeparator";Layout.preferredWidth:1;Layout.preferredHeight:22;color:Theme.line}
-    Label {text:"大小";color:Theme.muted}
-    CompactSpinBox {objectName:"smudgeBrushSize";from:1;to:2000;editable:true;value:Math.round(root.client.brushRadius*2);Layout.preferredWidth:76;Layout.preferredHeight:24;onValueModified:root.client.brushRadius=value/2}
+    Label {id:valueCaption; text:"大小";color:Theme.muted}
+    CompactSpinBox {scrubLabel: valueCaption; objectName:"smudgeBrushSize";from:1;to:2000;editable:true;value:Math.round(root.client.brushRadius*2);Layout.preferredWidth:76;Layout.preferredHeight:24;onValueModified:root.client.brushRadius=value/2}
     Label {text:"px";color:Theme.muted}
     Label {text:"强度：";color:Theme.muted}
     CompactSlider {

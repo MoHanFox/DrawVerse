@@ -20,7 +20,7 @@ impl Engine {
                 .all(|c| matches!(c.operation, Operation::Move(_)));
         let reset = matches!(
             command.operation,
-            Operation::New(..) | Operation::NewWhite(..)
+            Operation::New(..) | Operation::NewWhite(..) | Operation::NewCanvas(..)
         ) && self.deferred.iter().all(|c| {
             matches!(
                 c.operation,

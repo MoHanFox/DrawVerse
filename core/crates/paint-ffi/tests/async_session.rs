@@ -5717,6 +5717,28 @@ fn move_preparation_cleanup_is_allowed_during_resident_edits_without_changing_th
 }
 
 #[test]
+fn new_canvas_sets_initial_resolution_without_history() {
+    let h = Harness::new(64, 64);
+    for visible in [0, 1] {
+        let state = h.wait(h.submit(PaintCommand {
+            kind: PAINT_COMMAND_NEW_CANVAS,
+            width: 396,
+            height: 165,
+            visible,
+            reserved: [300, 0],
+            ..dto!(PaintCommand)
+        }));
+        assert_eq!(state.undo_depth, 0);
+        let mut dpi = 0;
+        // SAFETY: the harness owns the live session and dpi is writable.
+        let status =
+            unsafe { paint_session_canvas_dpi(h.core, h.session, state.publication, &mut dpi) };
+        assert_eq!(status, PAINT_OK);
+        assert_eq!(dpi, 300);
+    }
+}
+
+#[test]
 fn canvas_resize_publication_dpi_history_and_rejected_input() {
     let h = Harness::new(70, 65);
     unsafe {

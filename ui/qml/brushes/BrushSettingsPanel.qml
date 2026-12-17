@@ -254,8 +254,8 @@ ColumnLayout {
                     Label {visible:PaintClient.brushImportMessage.length>0;text:PaintClient.brushImportMessage;color:Theme.muted;font.pixelSize:9;Layout.fillWidth:true;wrapMode:Text.WordWrap}
                     RowLayout {
                         Layout.fillWidth:true
-                        Label {text:"大小";font.pixelSize:10;color:Theme.text;Layout.fillWidth:true}
-                        CompactSpinBox {objectName:"settingsBrushSize";implicitWidth:68;implicitHeight:20;editable:true;from:1;to:2000;value:Math.round(brushSizeSlider.pressed?brushSizeSlider.editedValue:root.library.radius*2);onValueModified:root.library.radius=value/2}
+                        Label {id:sizeCaption; text:"大小";font.pixelSize:10;color:Theme.text;Layout.fillWidth:true}
+                        CompactSpinBox {scrubLabel: sizeCaption; objectName:"settingsBrushSize";implicitWidth:68;implicitHeight:20;editable:true;from:1;to:2000;value:Math.round(brushSizeSlider.pressed?brushSizeSlider.editedValue:root.library.radius*2);onValueModified:root.library.radius=value/2}
                         Label {text:"px";font.pixelSize:9;color:Theme.muted}
                     }
                     MappedSlider {id: brushSizeSlider;objectName:"settingsBrushSizeSlider";Layout.fillWidth:true;from:1;to:2000;exponential:true;value:root.library.radius*2;onMoved:root.library.radius=editedValue/2}
@@ -290,8 +290,8 @@ ColumnLayout {
                     CompactCheckBox {objectName:"settingsTiltRoundness";text:"倾斜控制圆度";checked:root.library.tiltRoundness;font.pixelSize:10;onToggled:root.library.tiltRoundness=checked;tooltip:"按笔倾斜缩短短轴；没有倾斜能力时保留基础圆度。关闭后保留最低比例。"}
                     RowLayout {
                         Layout.fillWidth:true
-                        Label {text:"最低圆度比例";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
-                        CompactSpinBox {objectName:"settingsMinimumRoundness";from:1;to:100;editable:true;implicitWidth:66;implicitHeight:20;value:Math.round(root.library.minimumRoundness*100);onValueModified:root.library.minimumRoundness=value/100;tooltip:"倾斜圆度相对于基础圆度的最低比例；最终圆度不会低于1%。"}
+                        Label {id:minimumRoundnessCaption; text:"最低圆度比例";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
+                        CompactSpinBox {scrubLabel: minimumRoundnessCaption; objectName:"settingsMinimumRoundness";from:1;to:100;editable:true;implicitWidth:66;implicitHeight:20;value:Math.round(root.library.minimumRoundness*100);onValueModified:root.library.minimumRoundness=value/100;tooltip:"倾斜圆度相对于基础圆度的最低比例；最终圆度不会低于1%。"}
                         Label {text:"%";color:Theme.muted;font.pixelSize:9}
                     }
                     CompactCheckBox {objectName:"settingsPressureSize";text:"大小压感";checked:root.library.pressureSize;font.pixelSize:10;onToggled:root.library.pressureSize=checked;tooltip:"按压力曲线和最低比例控制笔尖大小；关闭后保留曲线。"}
@@ -321,12 +321,16 @@ ColumnLayout {
                         TipField {title:"数量抖动";field:"scatterCountJitter";from:0;to:100;factor:100;unit:"%";help:"在最大数量和降低后的数量之间随机变化，每次至少一个印章。";sliderName:"settingsScatterCountJitter"}
                         Label {text:"幅度控制";color:Theme.muted;font.pixelSize:9}
                         CompactComboBox {objectName:"settingsScatterAmountControl";Layout.fillWidth:true;readonly property var modes:["off","fade","pressure","tilt","direction","rotation"];model:["无","渐隐","笔压","倾斜","方向","笔旋转"];currentIndex:Math.max(0,modes.indexOf(root.scatterControl("amountControl").source));onActivated:root.setScatterControl("amountControl",modes[currentIndex]);tooltip:"控制散布幅度；渐隐按印章步数下降，其他来源使用设备输入。"}
-                        CompactSpinBox {objectName:"settingsScatterAmountMinimum";visible:root.scatterControl("amountControl").source!=="off";Layout.fillWidth:true;from:0;to:100;value:Math.round(root.scatterControl("amountControl").minimum*100);onValueModified:root.setScatterControlField("amountControl","minimum",value/100);tooltip:"控制输入为零时的幅度最低比例"}
-                        CompactSpinBox {objectName:"settingsScatterAmountFade";visible:root.scatterControl("amountControl").source==="fade";Layout.fillWidth:true;from:1;to:1000;value:root.scatterControl("amountControl").fadeSteps||25;onValueModified:root.setScatterControlField("amountControl","fadeSteps",value);tooltip:"渐隐达到最低比例所用的印章步数"}
+                        Label { id: scatterMinCaption; text: "最小值"; color: Theme.muted; font.pixelSize: 9; visible: root.scatterControl("amountControl").source!=="off" }
+                        CompactSpinBox {scrubLabel: scatterMinCaption; objectName:"settingsScatterAmountMinimum";visible:root.scatterControl("amountControl").source!=="off";Layout.fillWidth:true;from:0;to:100;value:Math.round(root.scatterControl("amountControl").minimum*100);onValueModified:root.setScatterControlField("amountControl","minimum",value/100);tooltip:"控制输入为零时的幅度最低比例"}
+                        Label { id: scatterFadeCaption; text: "渐隐步数"; color: Theme.muted; font.pixelSize: 9; visible: root.scatterControl("amountControl").source==="fade" }
+                        CompactSpinBox {scrubLabel: scatterFadeCaption; objectName:"settingsScatterAmountFade";visible:root.scatterControl("amountControl").source==="fade";Layout.fillWidth:true;from:1;to:1000;value:root.scatterControl("amountControl").fadeSteps||25;onValueModified:root.setScatterControlField("amountControl","fadeSteps",value);tooltip:"渐隐达到最低比例所用的印章步数"}
                         Label {text:"数量控制";color:Theme.muted;font.pixelSize:9}
                         CompactComboBox {objectName:"settingsScatterCountControl";Layout.fillWidth:true;readonly property var modes:["off","fade","pressure","tilt","direction","rotation"];model:["无","渐隐","笔压","倾斜","方向","笔旋转"];currentIndex:Math.max(0,modes.indexOf(root.scatterControl("countControl").source));onActivated:root.setScatterControl("countControl",modes[currentIndex]);tooltip:"控制每个路径印章的子印章数量；最低比例不会低于一个印章。"}
-                        CompactSpinBox {objectName:"settingsScatterCountMinimum";visible:root.scatterControl("countControl").source!=="off";Layout.fillWidth:true;from:0;to:100;value:Math.round(root.scatterControl("countControl").minimum*100);onValueModified:root.setScatterControlField("countControl","minimum",value/100);tooltip:"控制输入为零时的数量最低比例"}
-                        CompactSpinBox {objectName:"settingsScatterCountFade";visible:root.scatterControl("countControl").source==="fade";Layout.fillWidth:true;from:1;to:1000;value:root.scatterControl("countControl").fadeSteps||25;onValueModified:root.setScatterControlField("countControl","fadeSteps",value);tooltip:"渐隐达到最低数量比例所用的印章步数"}
+                        Label { id: countMinCaption; text: "最小值"; color: Theme.muted; font.pixelSize: 9; visible: root.scatterControl("countControl").source!=="off" }
+                        CompactSpinBox {scrubLabel: countMinCaption; objectName:"settingsScatterCountMinimum";visible:root.scatterControl("countControl").source!=="off";Layout.fillWidth:true;from:0;to:100;value:Math.round(root.scatterControl("countControl").minimum*100);onValueModified:root.setScatterControlField("countControl","minimum",value/100);tooltip:"控制输入为零时的数量最低比例"}
+                        Label { id: countFadeCaption; text: "渐隐步数"; color: Theme.muted; font.pixelSize: 9; visible: root.scatterControl("countControl").source==="fade" }
+                        CompactSpinBox {scrubLabel: countFadeCaption; objectName:"settingsScatterCountFade";visible:root.scatterControl("countControl").source==="fade";Layout.fillWidth:true;from:1;to:1000;value:root.scatterControl("countControl").fadeSteps||25;onValueModified:root.setScatterControlField("countControl","fadeSteps",value);tooltip:"渐隐达到最低数量比例所用的印章步数"}
                     }
                 }
                 }
@@ -430,12 +434,16 @@ CompactComboBox {objectName:"settingsDualMode";Layout.fillWidth:true;readonly pr
                         DualField {title:"数量抖动";field:"countJitter";module:"scatterDynamics"}
                         Label {text:"幅度控制";color:Theme.muted;font.pixelSize:9}
                         CompactComboBox {objectName:"settingsDualScatterAmountControl";Layout.fillWidth:true;readonly property var modes:["off","fade","pressure","tilt","direction","rotation"];model:["无","渐隐","笔压","倾斜","方向","笔旋转"];currentIndex:Math.max(0,modes.indexOf(root.dualScatterControl("amountControl").source));onActivated:root.setDualScatterControl("amountControl",modes[currentIndex]);tooltip:"控制第二笔尖的散布幅度；渐隐按主逻辑印章步数下降。"}
-                        CompactSpinBox {objectName:"settingsDualScatterAmountMinimum";visible:root.dualScatterControl("amountControl").source!=="off";Layout.fillWidth:true;from:0;to:100;value:Math.round(root.dualScatterControl("amountControl").minimum*100);onValueModified:root.setDualScatterControlField("amountControl","minimum",value/100);tooltip:"第二笔尖幅度控制的最低比例"}
-                        CompactSpinBox {objectName:"settingsDualScatterAmountFade";visible:root.dualScatterControl("amountControl").source==="fade";Layout.fillWidth:true;from:1;to:1000;value:root.dualScatterControl("amountControl").fadeSteps||25;onValueModified:root.setDualScatterControlField("amountControl","fadeSteps",value);tooltip:"第二笔尖幅度渐隐步数"}
+                        Label { id: dualScatterMinCaption; text: "最小值"; color: Theme.muted; font.pixelSize: 9; visible: root.dualScatterControl("amountControl").source!=="off" }
+                        CompactSpinBox {scrubLabel: dualScatterMinCaption; objectName:"settingsDualScatterAmountMinimum";visible:root.dualScatterControl("amountControl").source!=="off";Layout.fillWidth:true;from:0;to:100;value:Math.round(root.dualScatterControl("amountControl").minimum*100);onValueModified:root.setDualScatterControlField("amountControl","minimum",value/100);tooltip:"第二笔尖幅度控制的最低比例"}
+                        Label { id: dualScatterFadeCaption; text: "渐隐步数"; color: Theme.muted; font.pixelSize: 9; visible: root.dualScatterControl("amountControl").source==="fade" }
+                        CompactSpinBox {scrubLabel: dualScatterFadeCaption; objectName:"settingsDualScatterAmountFade";visible:root.dualScatterControl("amountControl").source==="fade";Layout.fillWidth:true;from:1;to:1000;value:root.dualScatterControl("amountControl").fadeSteps||25;onValueModified:root.setDualScatterControlField("amountControl","fadeSteps",value);tooltip:"第二笔尖幅度渐隐步数"}
                         Label {text:"数量控制";color:Theme.muted;font.pixelSize:9}
                         CompactComboBox {objectName:"settingsDualScatterCountControl";Layout.fillWidth:true;readonly property var modes:["off","fade","pressure","tilt","direction","rotation"];model:["无","渐隐","笔压","倾斜","方向","笔旋转"];currentIndex:Math.max(0,modes.indexOf(root.dualScatterControl("countControl").source));onActivated:root.setDualScatterControl("countControl",modes[currentIndex]);tooltip:"控制第二笔尖每个路径印章的子印章数量。"}
-                        CompactSpinBox {objectName:"settingsDualScatterCountMinimum";visible:root.dualScatterControl("countControl").source!=="off";Layout.fillWidth:true;from:0;to:100;value:Math.round(root.dualScatterControl("countControl").minimum*100);onValueModified:root.setDualScatterControlField("countControl","minimum",value/100);tooltip:"第二笔尖数量控制的最低比例"}
-                        CompactSpinBox {objectName:"settingsDualScatterCountFade";visible:root.dualScatterControl("countControl").source==="fade";Layout.fillWidth:true;from:1;to:1000;value:root.dualScatterControl("countControl").fadeSteps||25;onValueModified:root.setDualScatterControlField("countControl","fadeSteps",value);tooltip:"第二笔尖数量渐隐步数"}
+                        Label { id: dualCountMinCaption; text: "最小值"; color: Theme.muted; font.pixelSize: 9; visible: root.dualScatterControl("countControl").source!=="off" }
+                        CompactSpinBox {scrubLabel: dualCountMinCaption; objectName:"settingsDualScatterCountMinimum";visible:root.dualScatterControl("countControl").source!=="off";Layout.fillWidth:true;from:0;to:100;value:Math.round(root.dualScatterControl("countControl").minimum*100);onValueModified:root.setDualScatterControlField("countControl","minimum",value/100);tooltip:"第二笔尖数量控制的最低比例"}
+                        Label { id: dualCountFadeCaption; text: "渐隐步数"; color: Theme.muted; font.pixelSize: 9; visible: root.dualScatterControl("countControl").source==="fade" }
+                        CompactSpinBox {scrubLabel: dualCountFadeCaption; objectName:"settingsDualScatterCountFade";visible:root.dualScatterControl("countControl").source==="fade";Layout.fillWidth:true;from:1;to:1000;value:root.dualScatterControl("countControl").fadeSteps||25;onValueModified:root.setDualScatterControlField("countControl","fadeSteps",value);tooltip:"第二笔尖数量渐隐步数"}
                     }
                     ColumnLayout {Layout.minimumWidth:0;visible:!root.library.dualExisting && root.dualPage===3;Layout.fillWidth:true;spacing:5
                         CompactCheckBox {objectName:"settingsDualShapeEnabled";text:"启用形状抖动";checked:root.dualModule("shapeJitter").enabled;onToggled:root.setDualField("enabled",checked,"shapeJitter");tooltip:"独立随机改变第二笔尖形状；关闭后保留参数。"}
@@ -489,8 +497,8 @@ CompactComboBox {objectName:"settingsDualMode";Layout.fillWidth:true;readonly pr
                     Label {text:"涂抹使用此流量曲线，由涂抹工具的强度压感开关控制。";Layout.fillWidth:true;wrapMode:Text.WordWrap;color:Theme.muted;font.pixelSize:9}
                     CompactCheckBox {objectName:"settingsSpeedEnabled";text:"启用速度动态";checked:root.library.speedDynamicsEnabled;font.pixelSize:10;onToggled:root.setSpeedDynamicsEnabled(checked);tooltip:"根据文档像素/秒控制尺寸、流量和整笔不透明度；下方曲线的横轴为速度比例。"}
                     RowLayout {Layout.fillWidth:true;visible:root.library.speedDynamicsEnabled
-                        Label {text:"速度上限";color:Theme.text;Layout.fillWidth:true}
-                        CompactSpinBox {objectName:"settingsSpeedMax";from:1;to:100000;editable:true;implicitWidth:86;implicitHeight:20;value:Math.round(root.library.speedDynamicsMaxSpeed);onValueModified:root.setSpeedDynamicsMax(value);tooltip:"速度达到此值后使用曲线右端；单位像素/秒。"}
+                        Label {id:speedCaption; text:"速度上限";color:Theme.text;Layout.fillWidth:true}
+                        CompactSpinBox {scrubLabel: speedCaption; objectName:"settingsSpeedMax";from:1;to:100000;editable:true;implicitWidth:86;implicitHeight:20;value:Math.round(root.library.speedDynamicsMaxSpeed);onValueModified:root.setSpeedDynamicsMax(value);tooltip:"速度达到此值后使用曲线右端；单位像素/秒。"}
                         Label {text:"px/s";color:Theme.muted;font.pixelSize:9}
                     }
                     SpeedCurveEditor {library:root.library;target:"size";prefix:"speedSize";caption:"尺寸随速度变化";curveHelp:"横轴为归一化速度，纵轴为尺寸比例；Ctrl点击节点切换直线/曲线。";minimumHelp:"最低尺寸比例；不启用时保持原尺寸。";nodeModes:root.library.speedDynamics.size.nodeModes || [];smooth:root.library.speedDynamics.size.interpolation==="smooth-pchip-v1";curve:root.library.speedSizeCurve;minimum:root.library.speedSizeMinimum}
@@ -502,8 +510,8 @@ CompactComboBox {objectName:"settingsDualMode";Layout.fillWidth:true;readonly pr
                     SpeedCurveEditor {library:root.library;target:"opacity";prefix:"tangentOpacity";caption:"不透明度随切向压力变化";curveHelp:"横轴为切向压力归一化值，纵轴为整笔不透明度比例；独立于流量曲线。";minimumHelp:"最低不透明度比例。";nodeModes:root.library.tangentDynamics.opacity.nodeModes || [];smooth:root.library.tangentDynamics.opacity.interpolation==="smooth-pchip-v1";curve:root.library.tangentOpacityCurve;minimum:root.library.tangentOpacityMinimum;setControl:function(points,minimum,modes){return root.setTangentControl("opacity",points,minimum,modes)};resetControl:function(){return root.resetTangentControl("opacity")}}
                     CompactCheckBox {objectName:"settingsDistanceEnabled";text:"启用距离动态";checked:root.library.distanceDynamicsEnabled;font.pixelSize:10;onToggled:root.setDistanceDynamicsEnabled(checked);tooltip:"按当前笔触累计文档距离控制尺寸、流量和整笔不透明度。"}
                     RowLayout {Layout.fillWidth:true;visible:root.library.distanceDynamicsEnabled
-                        Label {text:"距离上限";color:Theme.text;Layout.fillWidth:true}
-                        CompactSpinBox {objectName:"settingsDistanceMax";from:1;to:100000;editable:true;implicitWidth:86;implicitHeight:20;value:Math.round(root.library.distanceDynamicsMaxDistance);onValueModified:root.setDistanceDynamicsMax(value);tooltip:"笔触距离达到此值后使用曲线右端；单位文档像素。"}
+                        Label {id:distanceCaption; text:"距离上限";color:Theme.text;Layout.fillWidth:true}
+                        CompactSpinBox {scrubLabel: distanceCaption; objectName:"settingsDistanceMax";from:1;to:100000;editable:true;implicitWidth:86;implicitHeight:20;value:Math.round(root.library.distanceDynamicsMaxDistance);onValueModified:root.setDistanceDynamicsMax(value);tooltip:"笔触距离达到此值后使用曲线右端；单位文档像素。"}
                         Label {text:"px";color:Theme.muted;font.pixelSize:9}
                     }
                     SpeedCurveEditor {library:root.library;target:"size";prefix:"distanceSize";caption:"尺寸随笔触距离变化";curveHelp:"横轴为归一化笔触距离，纵轴为尺寸比例；Ctrl点击节点切换直线/曲线。";minimumHelp:"最低尺寸比例。";nodeModes:root.library.distanceDynamics.size.nodeModes || [];smooth:root.library.distanceDynamics.size.interpolation==="smooth-pchip-v1";curve:root.library.distanceSizeCurve;minimum:root.library.distanceSizeMinimum;setControl:function(points,minimum,modes){return root.setDistanceControl("size",points,minimum,modes)};resetControl:function(){return root.resetDistanceControl("size")}}
@@ -523,16 +531,16 @@ CompactComboBox {objectName:"settingsDualMode";Layout.fillWidth:true;readonly pr
                     SpeedCurveEditor {library:root.library;target:"opacity";prefix:"directionOpacity";caption:"不透明度随笔触方向变化";curveHelp:"横轴为笔触方向整圈归一化值，纵轴为整笔不透明度比例；独立于流量曲线。";minimumHelp:"最低不透明度比例。";nodeModes:root.library.directionDynamics.opacity.nodeModes || [];smooth:root.library.directionDynamics.opacity.interpolation==="smooth-pchip-v1";curve:root.library.directionOpacityCurve;minimum:root.library.directionOpacityMinimum;setControl:function(points,minimum,modes){return root.setDirectionControl("opacity",points,minimum,modes)};resetControl:function(){return root.resetDirectionControl("opacity")}}
                     CompactCheckBox {objectName:"settingsFadeEnabled";text:"启用渐隐动态";checked:root.library.fadeDynamicsEnabled;font.pixelSize:10;onToggled:root.setFadeDynamicsEnabled(checked);tooltip:"按印章步数从完整响应渐隐到最低比例；适用于 ABR 渐隐控制。"}
                     RowLayout {Layout.fillWidth:true;visible:root.library.fadeDynamicsEnabled
-                        Label {text:"步数";color:Theme.text;Layout.fillWidth:true}
-                        CompactSpinBox {objectName:"settingsFadeSteps";from:1;to:10000;editable:true;implicitWidth:86;implicitHeight:20;value:root.library.fadeSteps;onValueModified:root.setFadeSteps(value);tooltip:"渐隐达到最低比例所需的印章数量。"}
+                        Label {id:stepsCaption; text:"步数";color:Theme.text;Layout.fillWidth:true}
+                        CompactSpinBox {scrubLabel: stepsCaption; objectName:"settingsFadeSteps";from:1;to:10000;editable:true;implicitWidth:86;implicitHeight:20;value:root.library.fadeSteps;onValueModified:root.setFadeSteps(value);tooltip:"渐隐达到最低比例所需的印章数量。"}
                     }
                     SpeedCurveEditor {library:root.library;target:"size";prefix:"fadeSize";caption:"尺寸渐隐曲线";curveHelp:"横轴为渐隐进度，纵轴为尺寸比例；Ctrl点击节点切换直线/曲线。";minimumHelp:"最低尺寸比例。";nodeModes:root.library.fadeDynamics.size.nodeModes || [];smooth:root.library.fadeDynamics.size.interpolation==="smooth-pchip-v1";curve:root.library.fadeSizeCurve;minimum:root.library.fadeSizeMinimum;setControl:function(points,minimum,modes){return root.setFadeControl("size",points,minimum,modes)};resetControl:function(){return root.resetFadeControl("size")}}
                     SpeedCurveEditor {library:root.library;target:"flow";prefix:"fadeFlow";caption:"流量渐隐曲线";curveHelp:"横轴为渐隐进度，纵轴为流量比例；Ctrl点击节点切换直线/曲线。";minimumHelp:"最低流量比例。";nodeModes:root.library.fadeDynamics.flow.nodeModes || [];smooth:root.library.fadeDynamics.flow.interpolation==="smooth-pchip-v1";curve:root.library.fadeFlowCurve;minimum:root.library.fadeFlowMinimum;setControl:function(points,minimum,modes){return root.setFadeControl("flow",points,minimum,modes)};resetControl:function(){return root.resetFadeControl("flow")}}
                     SpeedCurveEditor {library:root.library;target:"opacity";prefix:"fadeOpacity";caption:"不透明度渐隐曲线";curveHelp:"横轴为渐隐进度，纵轴为整笔不透明度比例；Ctrl点击节点切换直线/曲线。";minimumHelp:"最低不透明度比例。";nodeModes:root.library.fadeDynamics.opacity.nodeModes || [];smooth:root.library.fadeDynamics.opacity.interpolation==="smooth-pchip-v1";curve:root.library.fadeOpacityCurve;minimum:root.library.fadeOpacityMinimum;setControl:function(points,minimum,modes){return root.setFadeControl("opacity",points,minimum,modes)};resetControl:function(){return root.resetFadeControl("opacity")}}
                     CompactCheckBox {objectName:"settingsAirbrushEnabled";text:"喷枪";checked:root.library.airbrush.enabled;font.pixelSize:10;onToggled:root.setAirbrushField("enabled",checked);tooltip:"按住不动时按固定时间间隔持续沉积颜色；用于画笔和橡皮，涂抹与湿混不启用。"}
                     RowLayout {Layout.fillWidth:true;visible:root.library.airbrush.enabled
-                        Label {text:"间隔";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
-                        CompactSpinBox {objectName:"settingsAirbrushInterval";from:1;to:1000;editable:true;implicitWidth:70;implicitHeight:20;value:Math.round(root.library.airbrush.intervalMs);onValueModified:root.setAirbrushField("intervalMs",value);tooltip:"同一位置两次自动沉积之间的时间，单位毫秒。"}
+                        Label {id:intervalCaption; text:"间隔";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
+                        CompactSpinBox {scrubLabel: intervalCaption; objectName:"settingsAirbrushInterval";from:1;to:1000;editable:true;implicitWidth:70;implicitHeight:20;value:Math.round(root.library.airbrush.intervalMs);onValueModified:root.setAirbrushField("intervalMs",value);tooltip:"同一位置两次自动沉积之间的时间，单位毫秒。"}
                         Label {text:"ms";color:Theme.muted;font.pixelSize:9}
                     }
                 }
@@ -545,10 +553,10 @@ CompactComboBox {objectName:"settingsDualMode";Layout.fillWidth:true;readonly pr
                     CompactCheckBox {objectName:"brushCursorImageEnabled";text:"半透明图片";checked:root.library.cursorImage;font.pixelSize:10;onToggled:root.library.cursorImage=checked;tooltip:"用白色显示实际图片笔尖覆盖，不影响绘画；简化圆形模式下隐藏。"}
                     ColumnLayout {
                         Layout.fillWidth:true;spacing:2
-                        Label {text:"图片不透明度";color:Theme.text;font.pixelSize:10}
+                        Label {id:cursorOpacityCaption; text:"图片不透明度";color:Theme.text;font.pixelSize:10}
                         CompactSlider {objectName:"brushCursorImageOpacitySlider";Layout.fillWidth:true;Layout.minimumWidth:0;from:1;to:100;stepSize:1;value:root.library.cursorImageOpacity;enabled:root.library.cursorImage;onEditCommitted:root.library.cursorImageOpacity=Math.round(value);ToolTip.delay:1000;ToolTip.visible:hovered;ToolTip.text:"仅调整光标图片的显示透明度，不影响实际笔触。"}
                         RowLayout {
-                            CompactSpinBox {objectName:"brushCursorImageOpacity";from:1;to:100;editable:true;implicitWidth:66;implicitHeight:20;value:root.library.cursorImageOpacity;enabled:root.library.cursorImage;onValueModified:root.library.cursorImageOpacity=value;tooltip:"光标图片显示不透明度（%）。"}
+                            CompactSpinBox {scrubLabel: cursorOpacityCaption; objectName:"brushCursorImageOpacity";from:1;to:100;editable:true;implicitWidth:66;implicitHeight:20;value:root.library.cursorImageOpacity;enabled:root.library.cursorImage;onValueModified:root.library.cursorImageOpacity=value;tooltip:"光标图片显示不透明度（%）。"}
                             Label {text:"%";color:Theme.text;font.pixelSize:10}
                         }
                     }
@@ -558,8 +566,8 @@ CompactComboBox {objectName:"settingsDualMode";Layout.fillWidth:true;readonly pr
                     CompactCheckBox {objectName:"brushCursorCenter";text:"中心十字";checked:root.library.cursorCenter;font.pixelSize:10;onToggled:root.library.cursorCenter=checked;tooltip:"在笔尖中心显示精确定位十字。"}
                     CompactCheckBox {objectName:"brushCursorHoverOnly";text:"仅悬停时显示";checked:root.library.cursorHoverOnly;font.pixelSize:10;onToggled:root.library.cursorHoverOnly=checked;tooltip:"开始绘画时隐藏笔尖预览，结束后恢复。"}
                     RowLayout {
-                        Label {text:"线宽";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
-                        CompactSpinBox {objectName:"brushCursorWidth";from:0;to:3;editable:true;implicitWidth:66;implicitHeight:20;value:root.library.cursorWidth;onValueModified:root.library.cursorWidth=value;tooltip:"0为单条细线；1–3为双线轮廓宽度，单位为界面像素。"}
+                        Label {id:cursorWidthCaption; text:"线宽";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
+                        CompactSpinBox {scrubLabel: cursorWidthCaption; objectName:"brushCursorWidth";from:0;to:3;editable:true;implicitWidth:66;implicitHeight:20;value:root.library.cursorWidth;onValueModified:root.library.cursorWidth=value;tooltip:"0为单条细线；1–3为双线轮廓宽度，单位为界面像素。"}
                     }
                     Label {text:"全局绘画偏好；不随笔刷包导出。CapsLock 切换精确光标。";Layout.fillWidth:true;wrapMode:Text.WordWrap;color:Theme.muted;font.pixelSize:9}
                     Label {text:PaintClient.brushOutlineMessage;visible:text.length>0;Layout.fillWidth:true;wrapMode:Text.WordWrap;color:Theme.muted;font.pixelSize:9}

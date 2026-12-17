@@ -16,7 +16,7 @@
 
 #define PAINT_ABI_MAJOR 1
 
-#define PAINT_ABI_MINOR 96
+#define PAINT_ABI_MINOR 97
 
 #define PAINT_ABI_PATCH 0
 
@@ -57,6 +57,12 @@
 #define PAINT_COMMAND_END_STROKE 4
 
 #define PAINT_COMMAND_LAYER_PROPERTIES 11
+
+/**
+ * New canvas. width/height in pixels, visible=1 for white or 0 for transparent,
+ * reserved[0] is the initial DPI (1..=12000), reserved[1] must be zero.
+ */
+#define PAINT_COMMAND_NEW_CANVAS 15
 
 #define PAINT_COMMAND_NEW_DOCUMENT 1
 

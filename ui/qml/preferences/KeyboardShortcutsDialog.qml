@@ -82,7 +82,7 @@ SettingsDialog {
         }
         Rectangle {
             Layout.fillWidth: true; Layout.fillHeight: true
-            color: Theme.background; radius: 8
+            color: Theme.background; radius: 5
             ColumnLayout {
                 anchors.fill: parent; anchors.margins: 6
                 spacing: 2
@@ -126,6 +126,7 @@ SettingsDialog {
                             Label { text: entry.modelData.label; color: Theme.strongText; Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight }
                             SettingsButton {
                                 id: capture
+                                actionStyle: false
                                 objectName: "shortcutKey:" + entry.modelData.id
                                 Layout.preferredWidth: 168; implicitHeight: 25
                                 text: entry.recording ? "按下新组合…" : entry.modelData.key || "未设置"

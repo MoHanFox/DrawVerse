@@ -34,6 +34,7 @@ pub(crate) enum Operation {
     PanicForTest,
     New(u32, u32),
     NewWhite(u32, u32),
+    NewCanvas(u32, u32, u32, bool),
     Mask(u64),
     Clipping(u64, bool),
     MaskLink(u64, bool),
@@ -1383,6 +1384,7 @@ impl Engine {
                 command.operation,
                 Operation::New(..)
                     | Operation::NewWhite(..)
+                    | Operation::NewCanvas(..)
                     | Operation::Mask(_)
                     | Operation::Clipping(..)
                     | Operation::MaskLink(..)
@@ -1877,6 +1879,13 @@ impl Engine {
             }
             Operation::HistoryLimit(max_commands) => {
                 self.document.set_max_history_commands(max_commands)?;
+            }
+            Operation::NewCanvas(w, h, dpi, white) => {
+                self.apply(Operation::New(w, h), sequence)?;
+                self.document.initialize_dpi(dpi)?;
+                if white {
+                    self.document.initialize_white_background()?;
+                }
             }
             Operation::NewWhite(w, h) => {
                 self.apply(Operation::New(w, h), sequence)?;

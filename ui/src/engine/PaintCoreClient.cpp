@@ -1479,8 +1479,10 @@ PaintCoreClient::~PaintCoreClient() {
     m_brushLibrary->flushPersistence();
     // Window close uses asynchronous shutdown; this is a lifetime safety net.
     if (m_thread.isRunning()) {
-        QMetaObject::invokeMethod(m_worker, &BackendWorker::stop, Qt::BlockingQueuedConnection);
-        m_thread.quit(); m_thread.wait();
+        // shutdown() already queued stop. A second blocking invocation can
+        // wait forever once the first stop has quit the worker event loop.
+        if (!m_closing) QMetaObject::invokeMethod(m_worker, &BackendWorker::stop, Qt::QueuedConnection);
+        m_thread.wait();
     }
 }
 void PaintCoreClient::shutdown() {
@@ -1503,7 +1505,15 @@ bool PaintCoreClient::submit(int type, const InputSample &sample, quint64 id, co
     auto command = dto<PaintCommand>(); command.kind = static_cast<uint32_t>(type); command.layer_id = id;
     const auto utf8 = text.toUtf8(); command.text = reinterpret_cast<const uint8_t *>(utf8.constData());
     command.text_length = static_cast<uint64_t>(utf8.size());
-    if (type == New || type == NewWhite) { command.width = static_cast<uint32_t>(id); command.height = static_cast<uint32_t>(amount); }
+    if (type == New || type == NewWhite) {
+        command.width = static_cast<uint32_t>(id);
+        command.height = static_cast<uint32_t>(amount);
+        if(m_initialDpi!=72) {
+            command.kind=PAINT_COMMAND_NEW_CANVAS;
+            command.visible=type==NewWhite;
+            command.reserved[0]=static_cast<uint32_t>(m_initialDpi);
+        }
+    }
     if (type == Properties) { command.visible = flag ? 1 : 0; command.opacity = static_cast<float>(amount); }
     if (type == Move || type == AirbrushTick || type == Begin) command.point = point(sample);
     if (type == Begin) {
@@ -1546,7 +1556,7 @@ bool PaintCoreClient::submit(int type, const InputSample &sample, quint64 id, co
     if(type==Properties)observeInteractiveEdit();
     if(type==Undo || type==Redo)observeInteractiveEdit(sequence);
     if(type==End && m_strokeColor.isValid())m_pendingStrokeColors.insert(sequence,m_strokeColor);
-    if (type == New || type == NewWhite) { m_pendingNew = sequence; m_ready = false; emit stateChanged(); }
+    if (type == New || type == NewWhite) { m_initialDpi=72; m_pendingNew = sequence; m_ready = false; emit stateChanged(); }
     if(type==Select) { m_pendingLayer=sequence; emit stateChanged(); }
     if (type == End || type == Undo || type == Redo || type == Add || type == Remove || type == Properties || type == AddMask) {
         // Accepted edits must protect against an immediate New/Open/Close before
@@ -2859,7 +2869,7 @@ void PaintCoreClient::newDocument(int w, int h) {
     }
 }
 QString PaintCoreClient::documentName() const {
-    return m_sourceUrl.isEmpty() ? QStringLiteral("未命名") : QFileInfo(m_sourceUrl.toLocalFile()).fileName();
+    return m_sourceUrl.isEmpty() ? (m_untitledName.isEmpty()?QStringLiteral("未命名"):m_untitledName) : QFileInfo(m_sourceUrl.toLocalFile()).fileName();
 }
 bool PaintCoreClient::openDocument(const QUrl &path) { return submitFile(path, PAINT_FILE_OPEN, PAINT_FILE_AUTO); }
 bool PaintCoreClient::inspectBrushSource() {

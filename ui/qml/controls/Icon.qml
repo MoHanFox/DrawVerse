@@ -9,6 +9,10 @@ Item {
     implicitWidth: 20; implicitHeight: 20
     // Code-native vectors use a fixed view box; no font glyphs or icon-font dependency.
     readonly property var paths: ({
+        newPage: "M2 5H8M5 2V8M9 5H16L22 11V21H5V9M16 5V11H22",
+        clipboard: "M8 5H4V22H20V5H16M8 4H10Q12 0 14 4H16V7H8Z",
+        photo: "M2 4H22V20H2ZM2 16L8 10L17 19M13 15L17 11L22 16M16 8a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0",
+        savePreset: "M12 2V15M7 10L12 15L17 10M6 8H3V21H21V8H18",
         scatter:"M3 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M11 5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M14 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M5 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",
         texture:"M4 4H20V20H4ZM4 12H20M12 4V20M4 9L9 4M15 20L20 15M4 15L7 12M12 7L15 4",
         taper:"M3 19Q8 4 21 5Q12 9 11 16Q8 22 3 19Z",
@@ -82,7 +86,7 @@ Item {
                 PathSvg {path:"M3 3H16V9H9V16H3Z"}
             }
             ShapePath {
-                strokeColor: root.color; strokeWidth: 1.6
+                strokeColor: root.color; strokeWidth: ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : 1.6
                 capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
                 fillColor: root.name==="selectionNew" || root.name==="selectionAdd" ? root.color : "transparent"
                 PathSvg { path: root.paths[root.name] || root.paths.page }

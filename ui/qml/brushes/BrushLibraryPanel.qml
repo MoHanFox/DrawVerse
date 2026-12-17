@@ -182,8 +182,8 @@ ColumnLayout {
     PanelRowModel {id:visibleBrushRows}
     RowLayout {
         Layout.fillWidth:true
-        Label {text:"大小";color:Theme.text;font.pixelSize:9;Layout.fillWidth:true}
-        CompactSpinBox {objectName:"libraryBrushSize";from:1;to:2000;editable:true;implicitWidth:76;implicitHeight:20;value:Math.round(root.library.radius*2);onValueModified:root.library.radius=value/2}
+        Label {id:valueCaption; text:"大小";color:Theme.text;font.pixelSize:9;Layout.fillWidth:true}
+        CompactSpinBox {scrubLabel: valueCaption; objectName:"libraryBrushSize";from:1;to:2000;editable:true;implicitWidth:76;implicitHeight:20;value:Math.round(root.library.radius*2);onValueModified:root.library.radius=value/2}
         Label {text:"px";color:Theme.muted;font.pixelSize:8}
     }
     MappedSlider {objectName:"brushLibrarySizeSlider";Layout.fillWidth:true;from:1;to:2000;exponential:true;value:root.library.radius*2;onMoved:root.library.radius=editedValue/2}

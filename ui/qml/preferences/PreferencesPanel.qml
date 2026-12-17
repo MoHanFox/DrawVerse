@@ -73,8 +73,8 @@ SettingsDialog {
         required property string unit
         Layout.fillWidth: true
         spacing: 10
-        Label { text: parent.label; color: Theme.text; Layout.fillWidth: true }
-        CompactSpinBox {
+        Label {id:valueCaption; text: parent.label; color: Theme.text; Layout.fillWidth: true }
+        CompactSpinBox {scrubLabel: valueCaption;
             id: box
             Accessible.name: parent.label
             editable: true
@@ -131,7 +131,7 @@ SettingsDialog {
             }
             Rectangle {
                 Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 500
-                color: Theme.background; radius: 9
+                color: Theme.background; radius: 5
                 Flickable {
                     id: viewport
                     objectName: "preferencesViewport"

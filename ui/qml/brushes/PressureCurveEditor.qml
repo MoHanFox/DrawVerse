@@ -84,8 +84,8 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth:true
-        Label {text:"最低比例";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
-        CompactSpinBox {objectName:root.prefix+"Minimum";from:0;to:100;editable:true;implicitWidth:66;implicitHeight:20;value:Math.round(root.control.minimum*100);onValueModified:root.library.setPressureControl(root.target,root.points,value/100,root.copyModes());tooltip:root.minimumHelp}
+        Label {id:valueCaption; text:"最低比例";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
+        CompactSpinBox {scrubLabel: valueCaption; objectName:root.prefix+"Minimum";from:0;to:100;editable:true;implicitWidth:66;implicitHeight:20;value:Math.round(root.control.minimum*100);onValueModified:root.library.setPressureControl(root.target,root.points,value/100,root.copyModes());tooltip:root.minimumHelp}
         Label {text:"%";color:Theme.muted;font.pixelSize:9}
     }
     Connections {target:root.library;function onSettingsChanged(){root.selected=Math.min(root.selected,root.points.length-1);graph.requestPaint()}}

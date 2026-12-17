@@ -56,8 +56,8 @@ PanelWindow {
     ColumnLayout {
         x:12;y:40;width:parent.width-24;spacing:10;enabled:!root.waiting
         RowLayout {visible:root.kind!==3;Layout.fillWidth:true
-            Label {text:root.kind===0?"羽化半径":"宽度";Layout.fillWidth:true}
-            SpinBox {id:amount;objectName:"selectionEditAmount";from:1;to:1000;value:5;editable:true;implicitWidth:128;implicitHeight:28}
+            Label {id:amountCaption; text:root.kind===0?"羽化半径":"宽度";Layout.fillWidth:true}
+            CompactSpinBox {scrubLabel: amountCaption; id:amount;objectName:"selectionEditAmount";from:1;to:1000;value:5;editable:true;implicitWidth:128;implicitHeight:28}
             Label {text:"像素"}
         }
         RowLayout {visible:root.kind!==0;Layout.fillWidth:true
@@ -65,8 +65,8 @@ PanelWindow {
             CompactComboBox {id:colors;objectName:"selectionEditColor";model:["前景色","白色","黑色"];Layout.preferredWidth:168}
         }
         RowLayout {visible:root.kind!==0;Layout.fillWidth:true
-            Label {text:"不透明度";Layout.fillWidth:true}
-            SpinBox {id:opacity;objectName:"selectionEditOpacity";from:0;to:100;value:100;editable:true;implicitWidth:128;implicitHeight:28}
+            Label {id:opacityCaption; text:"不透明度";Layout.fillWidth:true}
+            CompactSpinBox {scrubLabel: opacityCaption; id:opacity;objectName:"selectionEditOpacity";from:0;to:100;value:100;editable:true;implicitWidth:128;implicitHeight:28}
             Label {text:"%"}
         }
         RowLayout {visible:root.kind===4;Layout.fillWidth:true

@@ -7,8 +7,8 @@ SpinBox {
     ToolTip.delay:1000;ToolTip.visible:hovered && tooltip.length>0;ToolTip.text:tooltip
     id: control
     implicitWidth: 90; implicitHeight: 26
-    readonly property real buttonSize: width < 80 ? 16 : 21
-    leftPadding: buttonSize+1; rightPadding: buttonSize+1; topPadding: 1; bottomPadding: 1
+    property Item scrubLabel
+    leftPadding: 4; rightPadding: 4; topPadding: 1; bottomPadding: 1
     font.family: Theme.numberFamily
     font.pixelSize: 10
     background: Rectangle { color: Theme.input; border.color: control.hovered ? Theme.controlEdge : Theme.line; radius: 3 }
@@ -30,14 +30,42 @@ SpinBox {
         readOnly: !control.editable; selectByMouse: true
         validator: control.validator; inputMethodHints: Qt.ImhFormattedNumbersOnly
     }
-    up.indicator: Rectangle {
-        x: control.width-width; width: control.buttonSize; height: control.height; radius: 3
-        color: control.up.pressed ? Theme.selected : control.up.hovered ? Theme.hover : Theme.raised
-        Icon { anchors.centerIn: parent; width: 12; height: 12; name: "plus"; color: !control.enabled ? Theme.disabled : control.up.hovered ? Theme.strongText : Theme.text }
+    up.indicator: Item { visible: false }
+    down.indicator: Item { visible: false }
+    Binding {
+        target: control; property: "value"
+        when: scrub.adjusting
+        value: scrub.pending
+        restoreMode: Binding.RestoreBinding
     }
-    down.indicator: Rectangle {
-        width: control.buttonSize; height: control.height; radius: 3
-        color: control.down.pressed ? Theme.selected : control.down.hovered ? Theme.hover : Theme.raised
-        Rectangle { anchors.centerIn: parent; width: 8; height: 1; color: !control.enabled ? Theme.disabled : control.down.hovered ? Theme.strongText : Theme.text }
+    MouseArea {
+        id: scrub
+        parent: control.scrubLabel || control
+        anchors.fill: parent
+        enabled: !!control.scrubLabel && control.enabled && control.visible
+        cursorShape: Qt.SizeHorCursor
+        preventStealing: true
+        property real origin
+        property int initial
+        property int pending
+        property bool adjusting: false
+        onPressed: mouse => {
+            control.forceActiveFocus()
+            initial = control.value
+            pending = initial
+            origin = mapToItem(null,mouse.x,mouse.y).x
+        }
+        onPositionChanged: mouse => {
+            if (!pressed) return
+            const distance = mapToItem(null,mouse.x,mouse.y).x - origin
+            const scale = mouse.modifiers & Qt.ShiftModifier ? 10 : 1
+            pending = Math.max(control.from, Math.min(control.to, initial + Math.trunc(distance / 3) * control.stepSize * scale))
+            adjusting = true
+        }
+        onReleased: {
+            if (adjusting && initial !== pending) control.valueModified()
+            adjusting = false
+        }
+        onCanceled: { pending = initial; adjusting = false }
     }
 }

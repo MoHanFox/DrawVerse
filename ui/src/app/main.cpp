@@ -146,6 +146,10 @@ Window {
         return 1;
 #endif
     }
+    // Once every document worker has stopped, hidden auxiliary windows
+    // must not veto the second close pass performed by QApplication::quit.
+    if(auto *manager=engine.rootObjects().first()->findChild<DocumentManager*>("documentManager"))
+        QObject::connect(manager,&DocumentManager::stopped,&app,[]{QCoreApplication::exit(0);},Qt::QueuedConnection);
     if(!testPath.isEmpty())QObject::connect(&client,&PaintCoreClient::stopped,&app,&QCoreApplication::quit);
     if(!benchmarkPath.isEmpty()) {
         startPaintingBenchmark(client,*qobject_cast<QQuickWindow*>(engine.rootObjects().first()),benchmarkPath);

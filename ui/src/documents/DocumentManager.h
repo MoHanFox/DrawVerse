@@ -1,4 +1,5 @@
 #pragma once
+#include <QSize>
 #include "engine/PaintCoreClient.h"
 #include "platform/WindowDrag.h"
 #include <QPointer>
@@ -27,6 +28,10 @@ public:
     Q_INVOKABLE QVariantMap group(const QString &host) const;
     Q_INVOKABLE PaintCoreClient *client(const QString &id) const;
     Q_INVOKABLE bool activate(const QString &id);
+    Q_INVOKABLE QSize clipboardPixels() const;
+    Q_INVOKABLE QString presetData() const;
+    Q_INVOKABLE bool storePresetData(const QString &data);
+    Q_INVOKABLE QString newCanvas(int width,int height,bool transparent,const QString &name,int dpi);
     Q_INVOKABLE QString newDocument(int width,int height,bool transparent=false);
     Q_INVOKABLE QString openDocument(const QUrl &url);
     Q_INVOKABLE bool moveDocument(const QString &id,const QString &host);

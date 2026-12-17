@@ -251,6 +251,7 @@ public:
     bool modified() const { return m_modified || (m_drawing && !m_liquifyActive); }
     bool fileBusy() const { return m_fileBusy; }
     QString documentName() const;
+    void initializeCanvasMetadata(const QString &name,int dpi) { m_untitledName=name; m_initialDpi=dpi; emit stateChanged(); }
     QUrl documentUrl() const { return m_documentUrl; }
     int documentWidth() const { return m_width; }
     int documentHeight() const { return m_height; }
@@ -650,6 +651,8 @@ private:
     bool synchronizeBrushCatalog(const QByteArray &state);
     bool m_ready = false, m_drawing = false, m_closing = false, m_modified = false, m_dropStroke = false;
     bool m_fileBusy = false, m_fileOpening = false, m_backendFailed = false;
+    QString m_untitledName;
+    int m_initialDpi=72;
     QUrl m_documentUrl, m_sourceUrl, m_fileUrl;
     quint64 m_fileId = 0;
     int m_width = 960, m_height = 640, m_undo = 0, m_redo = 0;

@@ -26,8 +26,8 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         spacing: 3
-        Label {objectName:root.sliderName+"Label";text:root.title;color:Theme.text;font.pixelSize:10;Layout.fillWidth:true;Layout.minimumWidth:0;elide:Text.ElideRight}
-        CompactSpinBox {
+        Label {id:valueCaption; objectName:root.sliderName+"Label";text:root.title;color:Theme.text;font.pixelSize:10;Layout.fillWidth:true;Layout.minimumWidth:0;elide:Text.ElideRight}
+        CompactSpinBox {scrubLabel: valueCaption;
             objectName: root.inputName
             Layout.preferredWidth: 66
             Layout.minimumWidth: 66

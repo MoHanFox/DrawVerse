@@ -4,6 +4,9 @@
 #include <QQuickWindow>
 #include <QGuiApplication>
 #include <QCursor>
+#include <QClipboard>
+#include <QSettings>
+#include <QImage>
 #include <QTimer>
 #include <QUuid>
 #include <QScreen>
@@ -117,6 +120,29 @@ QString DocumentManager::create(int width,int height,bool transparent,const QUrl
         });
     }
     activate(id);return id;
+}
+QSize DocumentManager::clipboardPixels() const {
+    return QGuiApplication::clipboard()->image().size();
+}
+static std::unique_ptr<QSettings> canvasSettings(const PaintCoreClient *client) {
+    if(client && !client->settingsFile().isEmpty())
+        return std::make_unique<QSettings>(client->settingsFile(),QSettings::IniFormat);
+    return std::make_unique<QSettings>(QSettings::NativeFormat,QSettings::UserScope,"DrawVerse","DrawVerse");
+}
+QString DocumentManager::presetData() const {
+    return canvasSettings(m_initial)->value("canvas/presetsV1").toString();
+}
+bool DocumentManager::storePresetData(const QString &data) {
+    auto settings=canvasSettings(m_initial);
+    settings->setValue("canvas/presetsV1",data);
+    settings->sync();
+    return settings->status()==QSettings::NoError;
+}
+QString DocumentManager::newCanvas(int width,int height,bool transparent,const QString &name,int dpi) {
+    if(dpi<1 || dpi>12000)return {};
+    const auto id=newDocument(width,height,transparent);
+    if(!id.isEmpty())client(id)->initializeCanvasMetadata(name.trimmed(),dpi);
+    return id;
 }
 QString DocumentManager::newDocument(int width,int height,bool transparent){return create(width,height,transparent,{});}
 QString DocumentManager::openDocument(const QUrl &url){if(url.isEmpty())return {};return create(960,640,false,url);}

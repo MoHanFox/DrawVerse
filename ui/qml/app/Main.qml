@@ -196,7 +196,7 @@ ApplicationWindow {
         if (action === "close") {exiting=true;nextExit()}
         else if(action==="closeDocument") {documents.closeDocument(pendingDocument,true);pendingDocument="";if(exiting)Qt.callLater(nextExit)}
         else if (action === "open") documents.openDocument(pendingOpen)
-        else if (action === "new") documents.newDocument(newWidth.value,newHeight.value,transparentBackground.checked)
+        else if (action === "new") newDialog.createDocument()
     }
     function requestAction(action) {
         if(editing){fileNotice=canvasAdjusting?"请先确定或取消调整画布":PaintClient.transformActive?"请先确定或取消自由变换":"请先确定或取消液化";return}
@@ -215,9 +215,9 @@ ApplicationWindow {
     }
     function quitApp() { Workspace.saveLayout(); quitting=true; documents.shutdown() }
     onClosing: event => {
-        if (quitting || (documents.documents.length<=1 && PaintClient.closing)) { event.accepted=true; return }
+        if (quitting) { event.accepted=true; return }
         event.accepted=false
-        if (quitting) return
+        if (exiting) return
         if (PaintClient.drawing) PaintClient.endStroke()
         requestAction("close")
     }
@@ -447,8 +447,8 @@ ApplicationWindow {
             Rectangle { width: 1; height: 22; color: Theme.line }
             Label {visible:!PaintClient.moveTool && !PaintClient.eraser;text:"模式";color:Theme.muted}
             CompactComboBox {highPriorityMenu:true;objectName:"brushWriteBlend";visible:!PaintClient.moveTool && !PaintClient.eraser;implicitWidth:126;Layout.preferredWidth:126;model:["正常","溶解","变暗","正片叠底","颜色加深","线性加深","深色","变亮","滤色","颜色减淡","线性减淡（添加）","浅色","叠加","柔光","强光","亮光","线性光","点光","实色混合","差值","排除","减去","划分","色相","饱和度","颜色","明度"];currentIndex:PaintClient.brushWriteBlend;onActivated:PaintClient.brushWriteBlend=currentIndex;tooltip:"笔触颜色直接按此模式与目标层像素混合；不改变图层模式。"}
-            Label { text: "大小"; color: Theme.muted }
-            CompactSpinBox { objectName: "brushRadius"; from: 1; to: 2000; value: Math.round(PaintClient.brushRadius*2); editable: true; implicitWidth: 76; implicitHeight: 20; onValueModified: PaintClient.brushRadius=value/2 }
+            Label {id:valueCaption; text: "大小"; color: Theme.muted }
+            CompactSpinBox {scrubLabel: valueCaption; objectName: "brushRadius"; from: 1; to: 2000; value: Math.round(PaintClient.brushRadius*2); editable: true; implicitWidth: 76; implicitHeight: 20; onValueModified: PaintClient.brushRadius=value/2 }
             Label { text: "px"; color: Theme.muted }
             Label { visible:!PaintClient.moveTool;text: "不透明度"; color: Theme.muted }
             CompactSlider {objectName:"brushToolbarOpacity";visible:!PaintClient.moveTool;from:0;to:1;stepSize:.01;value:PaintClient.brushLibrary.opacity;Layout.preferredWidth:85;onMoved:PaintClient.brushLibrary.opacity=value;tooltip:"当前笔刷的整笔不透明度上限；重复覆盖不会超过此上限。"}
@@ -565,19 +565,11 @@ ApplicationWindow {
             Button {objectName:"deleteGroupCancel";text:"取消";Layout.fillWidth:true;onClicked:groupDeleteDialog.close()}
         }
     }
-    Dialog {
-        id: newDialog;objectName:"newDocumentDialog"
-        title: "新建画布"; modal: true; anchors.centerIn: parent; width: 390
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        onAccepted: root.requestAction("new")
-        ColumnLayout {
-            width: parent.width; spacing: 14
-            Label { text: "创建独立文档，当前绘画保持打开。大画布按需分配瓦片。"; wrapMode: Text.WordWrap; Layout.fillWidth: true; color: Theme.muted }
-            RowLayout { Label { text: "宽度" } CompactSpinBox { id: newWidth; from: 1; to: 1000000; value: 960; editable: true } }
-            RowLayout { Label { text: "高度" } CompactSpinBox { id: newHeight; from: 1; to: 1000000; value: 640; editable: true } }
-            CheckBox {id:transparentBackground;objectName:"transparentBackground";text:"透明背景";checked:false}
-            Label { text: "默认白色背景 · 线性 sRGB · RGBA 32F"; color: Theme.muted; font.pixelSize: 11 }
-        }
+    NewCanvasDialog {
+        id: newDialog
+        objectName: "newDocumentDialog"
+        manager: documents
+        onCreateRequested: root.requestAction("new")
     }
     Dialog {
         id: panelDialog; objectName:"customPanelDialog"

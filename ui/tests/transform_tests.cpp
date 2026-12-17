@@ -221,7 +221,8 @@ private slots:
         QQmlComponent stepperComponent(&engine);stepperComponent.setData(R"(
 import QtQuick
 import "qrc:/qml/controls"
-CompactSpinBox { width: 120; height: 26; from: 0; to: 100; value: 10 }
+CompactSpinBox { rightPadding:22; up.indicator: Rectangle { visible:true; x:100; width:20; height:26; z:2 }
+        width: 120; height: 26; from: 0; to: 100; value: 10 }
 )",QUrl());
         QScopedPointer<QObject> stepperObject(stepperComponent.create());auto *stepper=qobject_cast<QQuickItem*>(stepperObject.data());QVERIFY2(stepper,qPrintable(stepperComponent.errorString()));
         stepper->setParentItem(window->contentItem());stepper->setPosition({350,35});stepper->setZ(10000);
@@ -308,7 +309,8 @@ Window {
     CompactCheckBox { objectName: "toggle"; x: 350; y: 40; width: 180; height: 30; text: "pen toggle" }
     CompactTextField { objectName: "text"; x: 350; y: 100; width: 180; height: 30 }
     CompactSlider { objectName: "slider"; x: 350; y: 160; width: 180; from: 0; to: 100; value: 20 }
-    CompactSpinBox { objectName: "stepper"; x: 350; y: 220; width: 120; from: 0; to: 100; value: 10 }
+    CompactSpinBox { rightPadding:22; up.indicator: Rectangle { visible:true; x:100; width:20; height:26; z:2 }
+        objectName: "stepper"; x: 350; y: 220; width: 120; from: 0; to: 100; value: 10 }
 })",QUrl());
         QScopedPointer<QObject> root(component.create());QVERIFY2(root,qPrintable(component.errorString()));auto *window=qobject_cast<QQuickWindow*>(root.data());QVERIFY(window);
         auto *canvas=new CanvasItem(window->contentItem());canvas->setSize({300,300});canvas->setClient(&client);

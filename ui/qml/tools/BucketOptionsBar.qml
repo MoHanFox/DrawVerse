@@ -22,8 +22,8 @@ RowLayout {
         Layout.preferredWidth:80;Layout.preferredHeight:24
         onCommitted:fraction=>root.client.bucketOpacity=fraction
     }
-    Label {text:"容差：";color:Theme.muted}
-    CompactSpinBox {
+    Label {id:valueCaption; text:"容差：";color:Theme.muted}
+    CompactSpinBox {scrubLabel: valueCaption;
         tooltip:"容差越大，可匹配的颜色差异越大（0–255）。";objectName:"bucketTolerance";from:0;to:255;editable:true
         value:root.client.bucketTolerance
         Layout.preferredWidth:60;Layout.preferredHeight:24

@@ -15,7 +15,7 @@ pub const PAINT_INTERNAL_ERROR: PaintStatus = 9;
 pub const PAINT_BUFFER_TOO_SMALL: PaintStatus = 10;
 
 pub const PAINT_ABI_MAJOR: u32 = 1;
-pub const PAINT_ABI_MINOR: u32 = 96;
+pub const PAINT_ABI_MINOR: u32 = 97;
 
 #[path = "api_composition.rs"]
 mod composition;
@@ -700,6 +700,9 @@ pub struct PaintLayerAppearance {
 pub const PAINT_COMMAND_NEW_WHITE_DOCUMENT: u32 = 12;
 pub const PAINT_COMMAND_ADD_MASK: u32 = 13;
 pub const PAINT_COMMAND_AIRBRUSH_TICK: u32 = 14;
+/// New canvas. width/height in pixels, visible=1 for white or 0 for transparent,
+/// reserved[0] is the initial DPI (1..=12000), reserved[1] must be zero.
+pub const PAINT_COMMAND_NEW_CANVAS: u32 = 15;
 pub const PAINT_LAYER_MASK: u32 = 2;
 pub const PAINT_FEATURE_MASKS: u64 = 1024;
 pub const PAINT_FEATURE_CLIPPING: u64 = 2048;

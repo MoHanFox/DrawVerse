@@ -1,3 +1,4 @@
+import "../controls"
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -34,12 +35,12 @@ Dialog {
         Label { text: "下次启动配置"; color: Theme.text }
         GridLayout {
             columns: 2; columnSpacing: 16; rowSpacing: 12; Layout.fillWidth: true
-            Label { text: "像素驻留缓存" }
-            SpinBox { id: memory; objectName: "storageMemory"; from: 64; to: 1048576; editable: true; Layout.fillWidth: true; enabled: !PaintClient.storageBusy }
-            Label { text: "单文档瓦片暂存上限" }
-            SpinBox { id: scratch; objectName: "storageScratch"; from: 1; to: 64; editable: true; Layout.fillWidth: true; enabled: !PaintClient.storageBusy }
-            Label { text: "保留磁盘空闲空间" }
-            SpinBox { id: reserve; objectName: "storageReserve"; from: 0; to: 16384; editable: true; stepSize: 256; Layout.fillWidth: true; enabled: !PaintClient.storageBusy }
+            Label {id:memoryCaption; text: "像素驻留缓存" }
+            CompactSpinBox {scrubLabel: memoryCaption; id: memory; objectName: "storageMemory"; from: 64; to: 1048576; editable: true; Layout.fillWidth: true; enabled: !PaintClient.storageBusy }
+            Label {id:scratchCaption; text: "单文档瓦片暂存上限" }
+            CompactSpinBox {scrubLabel: scratchCaption; id: scratch; objectName: "storageScratch"; from: 1; to: 64; editable: true; Layout.fillWidth: true; enabled: !PaintClient.storageBusy }
+            Label {id:reserveCaption; text: "保留磁盘空闲空间" }
+            CompactSpinBox {scrubLabel: reserveCaption; id: reserve; objectName: "storageReserve"; from: 0; to: 16384; editable: true; stepSize: 256; Layout.fillWidth: true; enabled: !PaintClient.storageBusy }
             Label { text: "暂存目录" }
             TextField { id: directory; objectName: "storageDirectory"; placeholderText: "默认：" + (PaintClient.storageInfo.systemDirectory || "系统临时目录"); placeholderTextColor: Theme.muted; Layout.fillWidth: true; enabled: !PaintClient.storageBusy; selectByMouse: true }
         }

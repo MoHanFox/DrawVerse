@@ -17,7 +17,7 @@ Dialog {
     background: Rectangle {
         color: Theme.surface
         border.color: Theme.controlEdge
-        radius: 12
+        radius: 10
     }
     header: Item {
         implicitHeight: 46

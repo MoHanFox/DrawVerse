@@ -24,10 +24,10 @@ ApplicationWindow {
                 model: ["欢迎页","笔尖方向盘","参数滑条","画笔列表","画笔设置","图层"]
                 implicitWidth: 150
             }
-            Label {text: "宽"}
-            SpinBox {id: previewWidth; from: 180; to: 1800; value: 520; editable: true}
-            Label {text: "高"}
-            SpinBox {id: previewHeight; from: 120; to: 1800; value: 600; editable: true}
+            Label {id:widthCaption; text: "宽"}
+            CompactSpinBox {scrubLabel: widthCaption; id: previewWidth; from: 180; to: 1800; value: 520; editable: true}
+            Label {id:heightCaption; text: "高"}
+            CompactSpinBox {scrubLabel: heightCaption; id: previewHeight; from: 120; to: 1800; value: 600; editable: true}
             ComboBox {id: zoom; model: ["50%","75%","100%","125%","150%","200%"]; currentIndex: 2; implicitWidth: 90}
             ComboBox {id: background; model: ["默认背景","黑色","灰色","白色"]; implicitWidth: 115}
             Item {Layout.fillWidth: true}

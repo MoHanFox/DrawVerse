@@ -546,7 +546,7 @@ Main {
                 width:400;height:220
                 property real amount:20
                 MappedSlider {objectName:"mapped";width:400;height:30;from:1;to:2000;exponential:true;value:parent.amount;onMoved:parent.amount=editedValue}
-                ParameterSlider {objectName:"pixels";y:40;width:400;unit:"px";from:-1000000;to:1000000;value:parent.amount;onCommitted:v=>parent.amount=v}
+                ParameterSlider {objectName:"pixels";title:"位置";y:40;width:400;unit:"px";from:-1000000;to:1000000;value:parent.amount;onCommitted:v=>parent.amount=v}
                 ParameterSlider {objectName:"small";y:100;width:400;unit:"px";to:128;value:64}
                 ParameterSlider {objectName:"percent";y:160;width:400;unit:"%";to:10000;value:5000}
             }
@@ -584,7 +584,12 @@ Main {
         QCOMPARE(text->property("text").toString(),original);
         QCOMPARE(root->property("amount").toDouble(),321.);
         QTest::keyClick(&window,Qt::Key_A,Qt::ControlModifier);QTest::keyClick(&window,Qt::Key_Minus);QTest::keyClick(&window,Qt::Key_5);QTest::keyClick(&window,Qt::Key_0);QTest::keyClick(&window,Qt::Key_0);QTest::keyClick(&window,Qt::Key_Return);QCOMPARE(root->property("amount").toDouble(),-500.);
-        QTest::mouseClick(&window,Qt::LeftButton,Qt::NoModifier,input->mapToScene(QPointF(input->width()-10,input->height()/2)).toPoint());QCOMPARE(root->property("amount").toDouble(),-499.);
+        auto *caption=pixels->findChild<QQuickItem*>("pixelsLabel");QVERIFY(caption);
+        auto at=caption->mapToScene(caption->boundingRect().center()).toPoint();
+        QTest::mousePress(&window,Qt::LeftButton,Qt::NoModifier,at);
+        QTest::mouseMove(&window,at+QPoint(4,0),10);
+        QTest::mouseRelease(&window,Qt::LeftButton,Qt::NoModifier,at+QPoint(4,0));
+        QCOMPARE(root->property("amount").toDouble(),-499.);
         QCOMPARE(mapped->property("value").toDouble(),-499.); // External updates still reach the bound track after pointer/key edits.
     }
     void largePixelSlidersUpdateBrushAndLiquifyModels() {
@@ -630,6 +635,48 @@ Main {
         const auto saved=manager->newDocument(48,32,transparent);client=manager->client(saved);QVERIFY(client);QTRY_VERIFY(client->ready() && client->documentWidth()==48 && client->documentHeight()==32);QSignalSpy finished(client,&PaintCoreClient::fileFinished);const auto path=temp.filePath("saved.ora");QVERIFY(client->saveDocument(QUrl::fromLocalFile(path)));QTRY_COMPARE(finished.size(),1);QVERIFY(finished.first().first().toBool());QVERIFY(QFileInfo::exists(path));QCOMPARE(window->property("fileNotice").toString(),QString());QVERIFY(close(saved));QTRY_VERIFY(welcome->isVisible());QCOMPARE(welcome->property("error").toString(),QString());
         QSignalSpy failed(manager,&DocumentManager::fileFailed);QVERIFY(!manager->openDocument(QUrl::fromLocalFile(temp.filePath("missing.png"))).isEmpty());QTRY_COMPARE(failed.size(),1);QTRY_VERIFY(manager->documents().isEmpty() && welcome->isVisible());QVERIFY(!window->property("fileNotice").toString().isEmpty());QVERIFY(!welcome->property("error").toString().isEmpty());
         QVERIFY2(warnings.isEmpty(),qPrintable(warnings.join('\n')));QSignalSpy stopped(manager,&DocumentManager::stopped);manager->shutdown();QTRY_COMPARE(stopped.size(),1);
+    }
+    void canvasPresetAndDocument() {
+        QTemporaryDir temp;
+        PaintCoreClient service(nullptr,temp.filePath("settings.ini"));
+        WorkspaceManager workspace(temp.filePath("layout.ini"));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("PaintClient",&service);
+        engine.rootContext()->setContextProperty("Workspace",&workspace);
+        engine.load(QUrl("qrc:/qml/app/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window=qobject_cast<QQuickWindow*>(engine.rootObjects().first());QVERIFY(window);
+        QTRY_VERIFY(window->property("startupReady").toBool());
+        auto *dialog=window->findChild<QObject*>("newDocumentDialog");QVERIFY(dialog);
+        auto *manager=window->findChild<DocumentManager*>("documentManager");QVERIFY(manager);
+        QVERIFY(QMetaObject::invokeMethod(dialog,"open"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        const auto capture=qEnvironmentVariable("DRAWVERSE_CANVAS_SHOT");
+        if(!capture.isEmpty()){QTest::qWait(200);QVERIFY(window->grabWindow().save(capture));}
+        auto click=[&](const char *name){auto *b=dialog->findChild<QObject*>(name);return b && QMetaObject::invokeMethod(b,"clicked");};
+        auto *resolution=dialog->findChild<QObject*>("canvasPpi");QVERIFY(resolution);
+        resolution->setProperty("value",300);
+        dialog->setProperty("pixelWidth",396);
+        dialog->setProperty("pixelHeight",165);
+        QVERIFY(click("savePresetMode"));
+        if(!capture.isEmpty()){QTest::qWait(150);QVERIFY(window->grabWindow().save(capture+".save.png"));}
+        QVERIFY(click("saveCanvasPreset"));
+        QVERIFY(manager->presetData().contains("396"));
+        QVERIFY(QMetaObject::invokeMethod(dialog,"close"));
+        QVERIFY(QMetaObject::invokeMethod(dialog,"open"));
+        dialog->setProperty("category",1);
+        QVERIFY(QMetaObject::invokeMethod(dialog,"applyPreset",Q_ARG(QVariant,QVariant(0))));
+        QCOMPARE(dialog->property("pixelHeight").toInt(),165);
+        QVERIFY(click("createCanvas"));
+        QTRY_VERIFY(manager->activeClient() && manager->activeClient()->documentWidth()==396);
+        QCOMPARE(manager->activeClient()->documentHeight(),165);
+        QCOMPARE(manager->activeClient()->documentDpi(),300);
+        QCOMPARE(manager->activeClient()->undoDepth(),0);
+        QCOMPARE(manager->activeClient()->documentName(),QStringLiteral("未标题-1"));
+        QSignalSpy stopped(manager,&DocumentManager::stopped);
+        auto *closeButton=findVisual(window->contentItem(),"windowClose");QVERIFY(closeButton);
+        QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,closeButton->mapToScene(closeButton->boundingRect().center()).toPoint());
+        QTRY_COMPARE(stopped.size(),1);
     }
     void welcomeWorkspaceDocumentLifecycle() {
         QTest::failOnWarning(QRegularExpression(".*(items in the process|DelegateModel::cancel|Swapchain says).*"));

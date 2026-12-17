@@ -36,7 +36,7 @@ RowLayout {
     }
     Rectangle {Layout.preferredWidth:1;Layout.preferredHeight:24;color:Theme.line}
     Label {id:featherLabel;text:"羽化：";color:Theme.muted;font.pixelSize:10}
-    CompactSpinBox {
+    CompactSpinBox {scrubLabel: featherLabel;
         tooltip:"使选区边缘逐渐过渡，数值为像素半径。";objectName:"selectionFeather"
         // The inline unit uses the same multilingual font as its label.
         font: featherLabel.font

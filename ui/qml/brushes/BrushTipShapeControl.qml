@@ -125,8 +125,8 @@ GridLayout {
         spacing: 10
         RowLayout {
             Layout.fillWidth: true; spacing: 3
-            Label {text: "角度"; color: Theme.text; font.pixelSize: 10; Layout.fillWidth: true}
-            CompactSpinBox {
+            Label {id:angleCaption; text: "角度"; color: Theme.text; font.pixelSize: 10; Layout.fillWidth: true}
+            CompactSpinBox {scrubLabel: angleCaption;
                 objectName: root.namePrefix+"angleInput"
                 Layout.preferredWidth: 76; implicitHeight: 24
                 editable: true; from: -180; to: 180
@@ -138,8 +138,8 @@ GridLayout {
         }
         RowLayout {
             Layout.fillWidth: true; spacing: 3
-            Label {text: "圆度"; color: Theme.text; font.pixelSize: 10; Layout.fillWidth: true}
-            CompactSpinBox {
+            Label {id:roundnessCaption; text: "圆度"; color: Theme.text; font.pixelSize: 10; Layout.fillWidth: true}
+            CompactSpinBox {scrubLabel: roundnessCaption;
                 objectName: root.namePrefix+"roundnessInput"
                 Layout.preferredWidth: 76; implicitHeight: 24
                 editable: true; from: 1; to: 100
