@@ -46,7 +46,7 @@ ComboBox {
         elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
     }
     indicator: Icon { x: control.width-(control.height>=28 ? 19 : 14); y: (control.height-height)/2; width: 11; height: 11; name: "down"; rotation: control.popup.visible ? 180 : 0; color: control.popup.visible ? Theme.strongText : Theme.muted }
-    background: Rectangle { color: Theme.input; border.color: control.popup.visible || control.hovered ? Theme.controlEdge : Theme.line; radius: 3 }
+    background: Rectangle { color: Theme.field; border.color: control.popup.visible || control.hovered ? Theme.controlEdge : Theme.fieldEdge; radius: 3 }
     delegate: ItemDelegate {
         id: option
         required property int index

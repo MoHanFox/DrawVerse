@@ -80,7 +80,7 @@ SettingsDialog {
             editable: true
             font.pixelSize: 11
             Layout.preferredWidth: 126; implicitHeight: 28
-            background: Rectangle { color: Theme.input; radius: 5 }
+            background: Rectangle { color: Theme.field; border.color: Theme.fieldEdge; radius: 5 }
         }
         Label { text: parent.unit; color: Theme.muted; Layout.preferredWidth: 30; font.pixelSize: 10 }
     }

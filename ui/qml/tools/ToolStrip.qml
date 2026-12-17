@@ -72,7 +72,7 @@ Rectangle {
             ToolVariantsPanel {id:lassoVariants;objectName:"lassoVariantPanel";parent:root;canvasView:root.canvasView}
         }
         IconButton {objectName:"wandTool";width:26;height:26;glyph:"wand";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && PaintClient.selectionTool===5;onClicked:{PaintClient.activateWand();root.focusCanvas()} tooltip:"魔棒 W" }
-        Rectangle {width:24;height:1;color:Theme.line;anchors.horizontalCenter:parent.horizontalCenter}
+        Rectangle {width:24;height:1;color:Theme.toolDivider;anchors.horizontalCenter:parent.horizontalCenter}
         // Every slot clears the others: leaving a second tool active made the strip show the brush
         // while the bucket still owned the canvas.
         IconButton {objectName:"brushTool";width:26;height:26;glyph:"brush";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && !PaintClient.eraser && !PaintClient.moveTool && !PaintClient.selectionTool && !PaintClient.eyedropperTool && !PaintClient.bucketTool && !PaintClient.smudgeTool;onClicked:{PaintClient.activateBrush();root.focusCanvas()} tooltip:"画笔 B"}
@@ -81,7 +81,7 @@ Rectangle {
         IconButton {objectName:"bucketTool";width:26;height:26;glyph:"bucket";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && PaintClient.bucketTool;onClicked:{PaintClient.activateBucket();root.focusCanvas()} tooltip:"油漆桶 G"}
         IconButton {objectName:"smudgeTool";width:26;height:26;glyph:"smudge";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && PaintClient.smudgeTool;onClicked:{PaintClient.activateSmudge();root.focusCanvas()} tooltip:"涂抹 R"}
         IconButton {objectName:"eyedropperTool";width:26;height:26;glyph:"eyedropper";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && PaintClient.eyedropperTool;onClicked:{PaintClient.activateEyedropper();root.focusCanvas()} tooltip:"吸色 I · Alt 临时吸色"}
-        Rectangle {width:24;height:1;color:Theme.line;anchors.horizontalCenter:parent.horizontalCenter}
+        Rectangle {width:24;height:1;color:Theme.toolDivider;anchors.horizontalCenter:parent.horizontalCenter}
         IconButton {objectName:"undoTool";width:26;height:26;glyph:"undo";enabled:root.resizeEditor?root.resizeEditor.canUndo:!PaintClient.liquifyActive && PaintClient.undoDepth>0 && !PaintClient.drawing;onClicked:if(root.resizeEditor)root.resizeEditor.undo();else PaintClient.undo();tooltip:"撤销 " + ShortcutSettings.bindings.undo}
         IconButton {objectName:"redoTool";width:26;height:26;glyph:"redo";enabled:root.resizeEditor?root.resizeEditor.canRedo:!PaintClient.liquifyActive && PaintClient.redoDepth>0 && !PaintClient.drawing;onClicked:if(root.resizeEditor)root.resizeEditor.redo();else PaintClient.redo();tooltip:"重做 " + ShortcutSettings.bindings.redo}
     }

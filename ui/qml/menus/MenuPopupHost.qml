@@ -5,14 +5,14 @@ import "../theme"
 
 ApplicationWindow {
     id: host
-    objectName: "sideMenuWindow"
+    objectName: "menuPopupHost"
     required property var menu
     required property Item anchorItem
     required property Item originalParent
     property bool belowAnchor:false
     transientParent: anchorItem.Window.window
     flags: Qt.Popup | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-    color: Theme.surface
+    color: "transparent"
     background: null
     width: menu.implicitWidth
     height: menu.implicitHeight

@@ -198,9 +198,9 @@ ColumnLayout {
         onAccepted: root.finishSearch(false)
         Keys.onEscapePressed: event=>{root.finishSearch(true);event.accepted=true}
     }
-    RowLayout {Icon {name:"folder";width:14;height:14} Label {text:"基础与自定义画笔";font.pixelSize:9;color:Theme.text}}
+    RowLayout {Icon {name:"folder";width:14;height:14} Label {text:"笔刷";font.pixelSize:9;color:Theme.text}}
     ListView {
-        objectName:"brushPresetList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:2
+        objectName:"brushPresetList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:0
         id:presetList;interactive:!root.draggingBrush;model:visibleBrushRows
         onContentYChanged:visiblePreviewDelay.start()
         onHeightChanged:visiblePreviewDelay.start()
@@ -212,12 +212,14 @@ ColumnLayout {
             readonly property var modelData:entry
             property var panel:root
             objectName:modelData.kind==="group"?"brushGroup:"+modelData.id:"brushPreset:"+modelData.id
-            width:ListView.view.width;height:modelData.kind==="group"?30:58
+            readonly property real inset: Math.min(modelData.depth*16, Math.max(0,ListView.view.width-88))
+            x:inset
+            width:Math.max(1,ListView.view.width-inset-10);height:modelData.kind==="group"?25:49
             readonly property bool selectedRow: root.isBrushItemSelected(modelData.kind,modelData.id)
             HoverHandler { id: brushHover }
-            radius: 3
-            color: selectedRow ? Theme.selected : brushHover.hovered ? Theme.hover : modelData.kind==="group" ? Theme.strip : Theme.surface
-            border.color:Theme.line
+            radius: 0
+            color: selectedRow ? Theme.selected : brushHover.hovered ? Theme.hover : modelData.kind==="group" ? Theme.documentStrip : Theme.raised
+            Rectangle {anchors.bottom:parent.bottom;width:parent.width;height:1;color:Theme.surface}
             property int dropPlacement:0
             property point dropPoint
             function updateDrop(d){
@@ -228,21 +230,22 @@ ColumnLayout {
                 } else dropPlacement=d.y<height/2?1:2
             }
             visible:modelData.kind==="group" || root.presetById(modelData.id).id!==undefined
-            Image {id:rowPreview;visible:modelData.kind!=="group";anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.leftMargin:4+modelData.depth*14;anchors.rightMargin:4;anchors.topMargin:4;height:35;source:modelData.kind==="group"?"":root.presetById(modelData.id).preview;fillMode:Image.PreserveAspectFit;asynchronous:true}
-            Text {id:groupLabel;objectName:"brushGroupName:"+modelData.id;visible:modelData.kind==="group" && root.renameGroupId!==modelData.id;x:30+modelData.depth*14;y:0;width:parent.width-x-8;height:30;textFormat:Text.PlainText;text:modelData.name||"";color:Theme.text;font.pixelSize:10;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}
+            Image {id:rowPreview;visible:modelData.kind!=="group";anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.leftMargin:4;anchors.rightMargin:4;anchors.topMargin:2;height:30;source:modelData.kind==="group"?"":root.presetById(modelData.id).preview;fillMode:Image.PreserveAspectFit;asynchronous:true}
+            Text {id:groupLabel;objectName:"brushGroupName:"+modelData.id;visible:modelData.kind==="group" && root.renameGroupId!==modelData.id;x:36;y:0;width:parent.width-x-8;height:25;textFormat:Text.PlainText;text:modelData.name||"";color:Theme.text;font.pixelSize:10;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}
             TextField {
                 objectName:"brushGroupNameEditor:"+modelData.id;z:3
                 visible:modelData.kind==="group" && root.renameGroupId===modelData.id
-                x:groupLabel.x;y:2;width:groupLabel.width;height:26;maximumLength:80;selectByMouse:true;font.pixelSize:10
+                x:groupLabel.x;y:2;width:groupLabel.width;height:21;maximumLength:80;selectByMouse:true;font.pixelSize:10
                 function finish(commit){if(root.renameGroupId!==modelData.id)return;root.renameGroupId="";if(commit && text.trim().length)root.library.renameGroup(modelData.id,text);root.forceActiveFocus()}
                 onVisibleChanged:if(visible){text=modelData.name;Qt.callLater(()=>{if(visible){forceActiveFocus();selectAll()}})}
                 onAccepted:finish(true)
                 onActiveFocusChanged:if(!activeFocus && visible)finish(true)
                 Keys.onEscapePressed:event=>{finish(false);event.accepted=true}
             }
-            Text {visible:modelData.kind==="group";x:8+modelData.depth*14;width:20;height:30;text:root.isGroupCollapsed(modelData.id)?"▸":"▾";color:Theme.text;verticalAlignment:Text.AlignVCenter}
-            MouseArea {objectName:"brushGroupToggle:"+modelData.id;z:2;visible:modelData.kind==="group";x:6+modelData.depth*14;width:22;height:30;onClicked:root.toggleGroup(modelData.id)}
-            Text {visible:modelData.kind!=="group";x:6+modelData.depth*14;y:40;width:parent.width-x-6;textFormat:Text.PlainText;text:root.presetById(modelData.id).name||"";color:Theme.text;font.pixelSize:9;elide:Text.ElideRight}
+            Icon {visible:modelData.kind==="group";name:"folder";x:16;y:6;width:13;height:13;color:Theme.text}
+            Text {visible:modelData.kind==="group";x:4;width:12;height:25;text:root.isGroupCollapsed(modelData.id)?"▸":"▾";color:Theme.text;verticalAlignment:Text.AlignVCenter}
+            MouseArea {objectName:"brushGroupToggle:"+modelData.id;z:2;visible:modelData.kind==="group";x:0;width:33;height:25;onClicked:root.toggleGroup(modelData.id)}
+            Text {visible:modelData.kind!=="group";x:6;y:32;width:parent.width-x-6;textFormat:Text.PlainText;text:root.presetById(modelData.id).name||"";color:Theme.text;font.pixelSize:9;elide:Text.ElideRight}
             MouseArea {
                 anchors.fill:parent;acceptedButtons:Qt.LeftButton|Qt.RightButton
                 preventStealing:true
@@ -300,7 +303,17 @@ ColumnLayout {
             enabled:root.draggingBrush
             onWheel:function(event){const step=event.pixelDelta.y!==0?event.pixelDelta.y:event.angleDelta.y*.5;presetList.contentY=Math.max(0,Math.min(Math.max(0,presetList.contentHeight-presetList.height),presetList.contentY-step));event.accepted=true}
         }
-        ScrollBar.vertical:ScrollBar {width:6}
+        ScrollBar.vertical:ScrollBar {
+            id: brushScroll
+            width:9; padding:2; policy:ScrollBar.AlwaysOn
+            minimumSize:Math.min(1,18/Math.max(1,height))
+            background:Rectangle {color:Theme.documentStrip}
+            contentItem:Rectangle {
+                radius:2
+                color:brushScroll.pressed || brushScroll.hovered ? Theme.muted : Theme.disabled
+                visible:brushScroll.size<1
+            }
+        }
         DropArea {
             objectName:"brushEmptyDrop";x:0;y:Math.max(0,presetList.contentHeight-presetList.contentY)
             width:presetList.width;height:Math.max(0,presetList.height-y)
@@ -315,7 +328,7 @@ ColumnLayout {
     }
     RowLayout {
         Item {Layout.fillWidth:true}
-        IconButton {objectName:"importBrushPackage";glyph:"folder";tooltip:"导入 VBR / ABR 笔刷包";implicitHeight:22;enabled:!PaintClient.brushFileBusy;onClicked:importDialog.open()}
+        IconButton {objectName:"importBrushPackage";glyph:"importBrush";tooltip:"导入 VBR / ABR 笔刷包";implicitHeight:22;enabled:!PaintClient.brushFileBusy;onClicked:importDialog.open()}
         IconButton {glyph:"plus";tooltip:"保存当前设置为新画笔";implicitHeight:22;onClicked:saveDialog.open()}
         IconButton {objectName:"createBrushGroup";glyph:"folder";tooltip:"创建组";implicitHeight:22;onClicked:root.createSelectedGroup()}
         IconButton {glyph:"trash";tooltip:"删除自定义画笔";implicitHeight:22;enabled:!!root.presetById(root.library.selectedId).id && !root.presetById(root.library.selectedId).builtin;onClicked:root.library.remove(root.library.selectedId)}

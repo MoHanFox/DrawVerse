@@ -11,7 +11,7 @@ SpinBox {
     leftPadding: 4; rightPadding: 4; topPadding: 1; bottomPadding: 1
     font.family: Theme.numberFamily
     font.pixelSize: 10
-    background: Rectangle { color: Theme.input; border.color: control.hovered ? Theme.controlEdge : Theme.line; radius: 3 }
+    background: Rectangle { color: Theme.field; border.color: control.hovered ? Theme.controlEdge : Theme.fieldEdge; radius: 3 }
     contentItem: TextInput {
         objectName: control.objectName+"Text"
         text: control.displayText; font: control.font; color: !control.enabled ? Theme.disabled : Theme.text

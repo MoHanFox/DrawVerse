@@ -26,12 +26,12 @@ Menu {
             for(let i=0;i<cascadeParent.count;i++) {
                 const row=cascadeParent.itemAt(i)
                 if(row && row.subMenu===control) {
-                    sideWindow=sideFactory.createObject(control,{menu:control,anchorItem:row,originalParent:control.parent})
+                    sideWindow=popupHostFactory.createObject(control,{menu:control,anchorItem:row,originalParent:control.parent})
                     sideWindow.showMenu();break
                 }
             }
         } else if(topLevel && !windowPopupsAvailable && !sideWindow) {
-            sideWindow=sideFactory.createObject(control,{menu:control,anchorItem:control.parent,originalParent:control.parent,belowAnchor:true})
+            sideWindow=popupHostFactory.createObject(control,{menu:control,anchorItem:control.parent,originalParent:control.parent,belowAnchor:true})
             sideWindow.showMenu()
         }
     }
@@ -71,10 +71,10 @@ Menu {
     }
     function popupBeside(panel) {
         if (sideWindow) { close(); return }
-        sideWindow=sideFactory.createObject(control,{menu:control,anchorItem:panel,originalParent:control.parent})
+        sideWindow=popupHostFactory.createObject(control,{menu:control,anchorItem:panel,originalParent:control.parent})
         sideWindow.showMenu()
     }
-    Component { id:sideFactory; SideMenuWindow {} }
+    Component { id:popupHostFactory; MenuPopupHost {} }
     onClosed: {
         if(inputWindow){Workspace.watchMenuWindow(inputWindow,false);inputWindow=null}
         if (!sideWindow) return

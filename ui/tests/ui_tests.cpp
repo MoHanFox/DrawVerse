@@ -1466,7 +1466,7 @@ private slots:
         for(int pass=0;pass<2;++pass) {
             QTest::mouseClick(main,Qt::LeftButton,Qt::NoModifier,combo->mapToScene({combo->width()/2,combo->height()/2}).toPoint());QQuickItem *option=nullptr;QTRY_VERIFY([&]{for(auto *w:applicationWindows())if(auto *quick=qobject_cast<QQuickWindow*>(w))if((option=findVisualItem(quick->contentItem(),"brushWriteBlendOption:3")))return true;return false;}());
             auto *menu=option->window();QVERIFY(menu && menu!=main && menu!=panel);QTRY_VERIFY(menu->height()>80);QTest::qWait(80);
-            const auto location=option->mapToGlobal({option->width()-5,option->height()/2}).toPoint();QVERIFY(panel->geometry().contains(location));const auto capture=menu->screen()->grabWindow(0,location.x(),location.y(),1,1).toImage();QVERIFY(!capture.isNull());const auto color=capture.pixelColor(capture.width()/2,capture.height()/2);QCOMPARE(color,QColor("#1c1e21"));
+            const auto location=option->mapToGlobal({option->width()-5,option->height()/2}).toPoint();QVERIFY(panel->geometry().contains(location));const auto capture=menu->screen()->grabWindow(0,location.x(),location.y(),1,1).toImage();QVERIFY(!capture.isNull());const auto color=capture.pixelColor(capture.width()/2,capture.height()/2);QCOMPARE(color,QColor("#242527"));
             const auto screenshot=qEnvironmentVariable("DRAWVERSE_COMBO_PRIORITY_PREVIEW");if(!screenshot.isEmpty() && pass==0)QVERIFY(menu->screen()->grabWindow(0,below.x(),below.y(),320,360).save(screenshot+(fallback?".fallback.png":".native.png")));
             if(pass==0){QTest::keyClick(menu,Qt::Key_Escape);QTRY_VERIFY(!popup->property("visible").toBool());QTRY_VERIFY(!menu->isVisible());}
             else {QTest::mouseClick(menu,Qt::LeftButton,Qt::NoModifier,option->mapToScene({option->width()/2,option->height()/2}).toPoint());QTRY_COMPARE(client.brushWriteBlend(),3);QTRY_VERIFY(!popup->property("visible").toBool());}
@@ -1817,7 +1817,7 @@ private slots:
         auto *remaining=findVisualItem(main->contentItem(),"dockTile:"+layers),*tools=findVisualItem(main->contentItem(),"dockTile:__toolstrip");QVERIFY(remaining && tools);const auto height=remaining->height(),toolHeight=tools->height();
         workspace.hidePanel(color);QTRY_VERIFY(!findVisualItem(main->contentItem(),"dockTile:"+color));QCOMPARE(remaining->height(),height);QCOMPARE(tools->height(),toolHeight);QVERIFY(tools->height()>remaining->height()+50);
         auto *background=findVisualItem(main->contentItem(),"__panelBackground:"+layers);QVERIFY(background);QVERIFY(background->height()>remaining->height());
-        const auto shot=main->grabWindow();const auto bottom=background->mapToScene({background->width()/2,background->height()-2});const auto scale=shot.width()/qreal(main->width());QCOMPARE(shot.pixelColor(qRound(bottom.x()*scale),qRound(bottom.y()*scale)),QColor("#1c1e21"));
+        const auto shot=main->grabWindow();const auto bottom=background->mapToScene({background->width()/2,background->height()-2});const auto scale=shot.width()/qreal(main->width());QCOMPARE(shot.pixelColor(qRound(bottom.x()*scale),qRound(bottom.y()*scale)),QColor("#242527"));
         workspace.saveLayout();WorkspaceManager restored(path);const auto *area=background->parentItem();bool found=false;
         for(const auto &value:restored.layoutItems("main",qRound(area->width()),qRound(area->height()))){const auto item=value.toMap();if(item.value("id")==layers){QCOMPARE(item.value("rect").toRectF().height(),height);found=true;}}QVERIFY(found);
         QCOMPARE(warnings,QStringList());QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);
@@ -3329,7 +3329,7 @@ private slots:
         const auto first=documents->activeId(),host=documents->windows().first().toMap().value("id").toString();
         auto *extraTitle=findVisualItem(floating->contentItem(),"documentWindowTitle:"+host);QVERIFY(extraTitle);QCOMPARE(extraTitle->height(),qreal(0));
         auto *documentArea=findVisualItem(floating->contentItem(),"documentArea:"+host);QVERIFY(documentArea);QCOMPARE(documentArea->y(),qreal(2));
-        auto *singleTitle=findVisualItem(floating->contentItem(),"documentTab:"+first);QVERIFY(singleTitle);QCOMPARE(singleTitle->property("color").value<QColor>(),floating->color());QCOMPARE(floating->color(),QColor("#202226"));
+        auto *singleTitle=findVisualItem(floating->contentItem(),"documentTab:"+first);QVERIFY(singleTitle);QCOMPARE(singleTitle->property("color").value<QColor>(),floating->color());QCOMPARE(floating->color(),QColor("#262729"));
         for(auto *item:documentArea->findChildren<QObject*>())QVERIFY(item->property("tooltip").toString()!=QStringLiteral("新建画布"));
         const auto singlePreview=qEnvironmentVariable("DRAWVERSE_DOCK_PREVIEW");if(!singlePreview.isEmpty()){QTest::qWait(80);QVERIFY(floating->grabWindow().save(singlePreview+".single.png"));}
         const auto second=documents->newDocument(96,48,true);QVERIFY(!second.isEmpty());auto *other=documents->client(second);QVERIFY(other && other!=&client);QTRY_VERIFY(other->ready() && other->documentWidth()==96);
@@ -3395,9 +3395,9 @@ private slots:
         QTRY_COMPARE(applicationWindows().size(),2);QQuickWindow *floating=nullptr;for(auto *w:applicationWindows())if(w!=main)floating=qobject_cast<QQuickWindow*>(w);QVERIFY(floating);
         auto *top=findVisualItem(floating->contentItem(),"columnHeader:"+first),*bottom=findVisualItem(floating->contentItem(),"columnHeader:"+second);QVERIFY(top && bottom);QVERIFY(top->isVisible());QVERIFY(!bottom->isVisible());
         auto *lowerBar=findVisualItem(floating->contentItem(),"panelTabBar:"+second),*backing=findVisualItem(floating->contentItem(),"floatingColumnBody");QVERIFY(lowerBar && backing);
-        QVERIFY(std::abs(top->property("color").value<QColor>().alphaF()-.75)<.005);QCOMPARE(lowerBar->property("color").value<QColor>(),QColor("#05080a"));QCOMPARE(backing->property("color").value<QColor>(),QColor("#1c1e21"));
+        QVERIFY(std::abs(top->property("color").value<QColor>().alphaF()-.75)<.005);QCOMPARE(lowerBar->property("color").value<QColor>(),QColor("#191a1c"));QCOMPARE(backing->property("color").value<QColor>(),QColor("#242527"));
         const auto rendered=[&](QQuickItem *item,QPointF point){const auto image=floating->grabWindow();const auto at=item->mapToScene(point)*floating->devicePixelRatio();return image.pixelColor(at.toPoint());};
-        QTRY_COMPARE(rendered(lowerBar,{lowerBar->width()/2,1}),QColor("#05080a"));QTRY_COMPARE(rendered(backing,{2,backing->height()-2}),QColor("#1c1e21"));
+        QTRY_COMPARE(rendered(lowerBar,{lowerBar->width()/2,1}),QColor("#191a1c"));QTRY_COMPARE(rendered(backing,{2,backing->height()-2}),QColor("#242527"));
         const auto expanded=floating->size();workspace.setColumnCollapsed(first,true);
         QTRY_COMPARE(floating->width(),30);QTRY_COMPARE(floating->height(),expanded.height());
         auto *a=findVisualItem(floating->contentItem(),"dockTile:"+first),*b=findVisualItem(floating->contentItem(),"dockTile:"+second);QVERIFY(a && b);QTRY_COMPARE(b->mapToScene({0,0}).y(),a->mapToScene({0,0}).y()+a->height()+8);
@@ -3446,10 +3446,10 @@ private slots:
             QCOMPARE(front,reinterpret_cast<HWND>(history->winId()));
         }
 #endif
-        auto *background=findVisualItem(main->contentItem(),"__railBackground:"+color);QVERIFY(background);QCOMPARE(background->property("color").value<QColor>(),QColor("#1c1e21"));
+        auto *background=findVisualItem(main->contentItem(),"__railBackground:"+color);QVERIFY(background);QCOMPARE(background->property("color").value<QColor>(),QColor("#242527"));
         const auto blank=background->mapToScene({background->width()/2,background->height()-12}).toPoint();QTest::mouseClick(main,Qt::LeftButton,Qt::NoModifier,blank);
         QEvent deactivate(QEvent::WindowDeactivate);QCoreApplication::sendEvent(history,&deactivate);QTest::qWait(30);QVERIFY(history && layer && palette);QCOMPARE(applicationWindows().size(),4);
-        const auto image=main->grabWindow();const auto dpr=main->devicePixelRatio();QCOMPARE(image.pixelColor(qRound(blank.x()*dpr),qRound(blank.y()*dpr)),QColor("#1c1e21"));
+        const auto image=main->grabWindow();const auto dpr=main->devicePixelRatio();QCOMPARE(image.pixelColor(qRound(blank.x()*dpr),qRound(blank.y()*dpr)),QColor("#242527"));
         palette->resize(std::min(260,palette->width()),palette->minimumHeight());QTest::qWait(30);
         const auto before=palette->position();auto *grip=findVisualItem(palette->contentItem(),"groupGrip:"+color);QVERIFY(grip);
         auto *area=findVisualItem(main->contentItem(),"mainDockWorkspace");QVERIFY(area);const auto visibleBottom=std::min(qreal(workspace.availableScreenGeometry(palette).bottom()+1),area->mapToGlobal({0,0}).y()+area->height());
@@ -3511,9 +3511,9 @@ private slots:
             QTRY_VERIFY(layers->width()>original.width() && layers->height()>original.height());QCOMPARE(rail->height(),130);
         }
 #endif
-        const auto image=rail->grabWindow(),mainImage=main->grabWindow();const auto dpr=rail->devicePixelRatio();QCOMPARE(image.pixelColor(qRound(14*dpr),qRound((rail->height()-10)*dpr)),QColor("#1c1e21"));
+        const auto image=rail->grabWindow(),mainImage=main->grabWindow();const auto dpr=rail->devicePixelRatio();QCOMPARE(image.pixelColor(qRound(14*dpr),qRound((rail->height()-10)*dpr)),QColor("#242527"));
         auto *background=findVisualItem(main->contentItem(),"__railBackground:"+color);QVERIFY(background);const auto blank=background->mapToScene({14,background->height()-12});
-        QCOMPARE(mainImage.pixelColor(qRound(blank.x()*main->devicePixelRatio()),qRound(blank.y()*main->devicePixelRatio())),QColor("#1c1e21"));
+        QCOMPARE(mainImage.pixelColor(qRound(blank.x()*main->devicePixelRatio()),qRound(blank.y()*main->devicePixelRatio())),QColor("#242527"));
         const auto preview=qEnvironmentVariable("DRAWVERSE_FLOATING_RAIL_PREVIEW");if(!preview.isEmpty()){QTest::qWait(50);QVERIFY(rail->grabWindow().save(preview+".rail.png"));QVERIFY(layers->grabWindow().save(preview+".layers.png"));QVERIFY(history->grabWindow().save(preview+".history.png"));}
         workspace.setColumnCollapsed(group,false);QTRY_VERIFY(layers.isNull() && history.isNull());workspace.returnWindow(group);QTRY_VERIFY(workspace.floatingWindows().isEmpty());
         QVERIFY(!workspace.groupDefinition(group).value("icons").toBool());QVERIFY(workspace.groupDefinition(color).value("icons").toBool());QCOMPARE(workspace.columnGroups(group),QStringList({group,historyClass}));
@@ -3568,7 +3568,7 @@ private slots:
         auto *grip=findVisualItem(row->contentItem(),"groupGrip:"+nav);QVERIFY(grip);QTest::mouseDClick(row,Qt::LeftButton,Qt::NoModifier,grip->mapToScene({10,4}).toPoint());QTRY_VERIFY(row.isNull());QVERIFY(other);for(const auto &id:workspace.columnGroups(nav))QVERIFY(workspace.groupDefinition(id).value("icons").toBool());
         QVERIFY(click("history"));QTRY_VERIFY(flyout("history"));row=flyout("history");QCOMPARE(row->size(),lastSize);QTRY_VERIFY(findVisualItem(row->contentItem(),"navigatorCanvas"));QTRY_VERIFY(findVisualItem(row->contentItem(),"historyList"));QVERIFY(click("history"));QTRY_VERIFY(row.isNull());QVERIFY(other);
         QVERIFY(click("navigator"));QTRY_VERIFY(flyout("navigator"));row=flyout("navigator");const auto preview=qEnvironmentVariable("DRAWVERSE_CATEGORY_PREVIEW");if(!preview.isEmpty()){QTest::qWait(80);QVERIFY(main->grabWindow().save(preview+".main.png"));QVERIFY(row->grabWindow().save(preview+".row.png"));}
-        QCOMPARE(QQmlProperty::read(row,"palette.button").value<QColor>(),QColor("#25262b"));QCOMPARE(QQmlProperty::read(row,"palette.buttonText").value<QColor>(),QColor("#bababa"));
+        QCOMPARE(QQmlProperty::read(row,"palette.button").value<QColor>(),QColor("#292a2c"));QCOMPARE(QQmlProperty::read(row,"palette.buttonText").value<QColor>(),QColor("#c5c6c8"));
         QCOMPARE(warnings,QStringList());QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);
     }
     void navigatorTracksVisibleDocumentAndSharesContentAcrossWindows() {
@@ -3626,7 +3626,7 @@ private slots:
         auto *main=qobject_cast<QQuickWindow*>(engine.rootObjects().first());QVERIFY(main);QTRY_VERIFY(client.ready());
         const auto brush=workspace.leftGroups().first().toMap().value("id").toString(),color=workspace.rightGroups().first().toMap().value("id").toString();workspace.setActive(brush,"brush");
         auto *nav=findVisualItem(main->contentItem(),"columnHeader:"+brush),*tabs=findVisualItem(main->contentItem(),"panelTabBar:"+brush),*tab=findVisualItem(main->contentItem(),"panelTab:brush");QVERIFY(nav && tabs && tab);
-        QCOMPARE(nav->property("color").value<QColor>(),QColor("#05080a"));QCOMPARE(tabs->property("color").value<QColor>(),QColor("#05080a"));QCOMPARE(tab->property("radius").toReal(),qreal(3));
+        QCOMPARE(nav->property("color").value<QColor>(),QColor("#191a1c"));QCOMPARE(tabs->property("color").value<QColor>(),QColor("#191a1c"));QCOMPARE(tab->property("radius").toReal(),qreal(3));
         QQuickItem *preset=nullptr;QTRY_VERIFY((preset=findVisualItem(main->contentItem(),"brushPreset:round-pressure")));QCOMPARE(QQmlProperty::read(preset,"border.color").value<QColor>(),QColor("#1b1c1f"));
         workspace.setColumnCollapsed(color,true);const auto click=[&](const QString &panel){auto *icon=findVisualItem(main->contentItem(),"railPanel:"+panel);if(!icon)return false;QTest::mouseClick(main,Qt::LeftButton,Qt::NoModifier,icon->mapToScene({14,14}).toPoint());return true;};
         const auto flyout=[&](const QString &panel)->QQuickWindow*{for(auto *w:applicationWindows())if(w->objectName().endsWith(":"+panel) && w->objectName().startsWith("panelFlyout:") && w->isVisible())return qobject_cast<QQuickWindow*>(w);return nullptr;};
@@ -3641,12 +3641,12 @@ private slots:
         workspace.saveLayout();WorkspaceManager restored(temp.filePath("layout.ini"));QCOMPARE(restored.panelView("color"),workspace.panelView("color"));
         const auto checkHeader=[&](QQuickWindow *window,const QString &id) {
             auto *header=findVisualItem(window->contentItem(),"columnHeader:"+id),*bar=findVisualItem(window->contentItem(),"panelTabBar:"+id);if(!header || !bar)return false;
-            const auto c=header->property("color").value<QColor>();if(c.red()!=5 || c.green()!=8 || c.blue()!=10 || std::abs(c.alphaF()-.75)>.005)return false;
+            const auto c=header->property("color").value<QColor>();if(c.red()!=25 || c.green()!=26 || c.blue()!=28 || std::abs(c.alphaF()-.75)>.005)return false;
             const auto image=window->grabWindow();if(image.isNull())return false;const auto at=header->mapToScene({header->width()/2,4});const auto pixel=image.pixelColor(qRound(at.x()*window->devicePixelRatio()),qRound(at.y()*window->devicePixelRatio()));
             const auto body=image.pixelColor(qRound(3*window->devicePixelRatio()),qRound((window->height()-40)*window->devicePixelRatio()));
             // The software renderer returns RGB32 with premultiplied channels; other backends retain alpha.
-            const auto expected=image.hasAlphaChannel()?QColor(5,8,10,191):QColor(4,6,7);
-            return window->color()==Qt::transparent && std::abs(pixel.alpha()-expected.alpha())<=1 && std::abs(pixel.red()-expected.red())<=1 && std::abs(pixel.green()-expected.green())<=1 && std::abs(pixel.blue()-expected.blue())<=1 && body==QColor("#1c1e21");
+            const auto expected=image.hasAlphaChannel()?QColor(25,26,28,191):QColor(19,19,21);
+            return window->color()==Qt::transparent && std::abs(pixel.alpha()-expected.alpha())<=1 && std::abs(pixel.red()-expected.red())<=1 && std::abs(pixel.green()-expected.green())<=1 && std::abs(pixel.blue()-expected.blue())<=1 && body==QColor("#242527");
         };
         QTRY_VERIFY(checkHeader(panel,color));workspace.detachGroup(brush);QQuickWindow *floating=nullptr;QTRY_VERIFY([&]{for(auto *w:applicationWindows())if(w->objectName()=="floatingDock:"+brush)floating=qobject_cast<QQuickWindow*>(w);return floating!=nullptr;}());QTRY_VERIFY(checkHeader(floating,brush));
         const auto preview=qEnvironmentVariable("DRAWVERSE_PANEL_PRESENTATION_PREVIEW");if(!preview.isEmpty()){QTest::qWait(80);QVERIFY(main->grabWindow().save(preview+".main.png"));QVERIFY(panel->grabWindow().save(preview+".color.png"));QVERIFY(floating->grabWindow().save(preview+".brush.png"));}
@@ -3808,7 +3808,7 @@ private slots:
         }
         auto *bar=qobject_cast<MenuSurface*>(findVisualItem(window->contentItem(),"menuBarGlassBackground"));
         QVERIFY(bar); QVERIFY(bar->tint().alpha()>0 && bar->tint().alpha()<255); QCOMPARE(bar->radius(),qreal(10));
-        QCOMPARE(bar->tint().name(),QString("#05080a")); QVERIFY(std::abs(bar->tint().alphaF()-.75)<.005); QVERIFY(bar->topCornersOnly());
+        QCOMPARE(bar->tint().name(),QString("#191a1c")); QVERIFY(std::abs(bar->tint().alphaF()-.75)<.005); QVERIFY(bar->topCornersOnly());
         const auto barPixel=[&] {
             const auto image=window->grabWindow();
             const auto point=bar->mapToScene({bar->width()/2,bar->height()/2})*window->devicePixelRatio();
@@ -3817,7 +3817,7 @@ private slots:
         auto *body=findVisualItem(window->contentItem(),"opaqueWorkspaceBackground"); QVERIFY(body);
         QCOMPARE(body->mapToScene({0,0}).y(),bar->height());
         if(window->grabWindow().hasAlphaChannel()) QTRY_COMPARE(barPixel().alpha(),191);
-        else QTRY_COMPARE(barPixel(),QColor(4,6,7)); // Software grab is RGB32 on a black clear surface.
+        else QTRY_COMPARE(barPixel(),QColor(19,19,21)); // Software grab is RGB32 on a black clear surface.
         QCOMPARE(window->grabWindow().pixelColor(qRound(window->width()*window->devicePixelRatio()/2),
                  qRound(60*window->devicePixelRatio())).alpha(),255);
         auto *closeButton=findVisualItem(window->contentItem(),"windowClose"); QVERIFY(closeButton);
@@ -3844,7 +3844,7 @@ private slots:
         QCOMPARE(visibleWindowsCount(),2);
         auto *glass=qobject_cast<MenuSurface*>(menu->property("background").value<QObject*>()); QVERIFY(glass);
         QCOMPARE(glass->radius(),qreal(0)); QCOMPARE(glass->tint().alpha(),255);
-        QCOMPARE(glass->tint().name(),QString("#1c1e21")); QVERIFY(!glass->topCornersOnly());
+        QCOMPARE(glass->tint().name(),QString("#242527")); QVERIFY(!glass->topCornersOnly());
         auto *list=qobject_cast<QQuickItem*>(menu->property("contentItem").value<QObject*>()); QVERIFY(list);
         auto *row=findVisualItem(list,QStringLiteral("glassMenuItem:自定义面板…")); QVERIFY(row);
         auto *label=qobject_cast<QQuickItem*>(row->property("contentItem").value<QObject*>()); QVERIFY(label);

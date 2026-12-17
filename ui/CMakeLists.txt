@@ -57,7 +57,7 @@ set(_drawverse_ui_resources
     qml/preferences/PreferencesPanel.qml qml/preferences/StoragePreferences.qml qml/preferences/KeyboardShortcutsDialog.qml
     qml/controls/PanelRowModel.qml qml/controls/PanelSearchField.qml
     qml/controls/CompactCheckBox.qml qml/controls/CompactComboBox.qml qml/controls/CompactSlider.qml qml/controls/MappedSlider.qml qml/controls/ParameterSlider.qml qml/controls/PanelDialog.qml qml/controls/CompactSpinBox.qml qml/controls/CompactTextField.qml qml/controls/Icon.qml qml/controls/IconButton.qml qml/controls/ComboPopupWindow.qml qml/controls/LayerPercent.qml
-    qml/menus/MenuRule.qml qml/menus/GlassMenu.qml qml/menus/GlassMenuItem.qml qml/menus/SideMenuWindow.qml
+    qml/menus/MenuRule.qml qml/menus/GlassMenu.qml qml/menus/GlassMenuItem.qml qml/menus/MenuPopupHost.qml
     qml/windows/PanelWindow.qml qml/windows/ModalWindow.qml qml/windows/ResizeFrame.qml qml/windows/WindowOutline.qml
     qml/theme/Theme.qml
     qml/theme/qmldir qml/assets/logo.png qml/assets/transparency.png)
