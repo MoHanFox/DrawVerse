@@ -264,13 +264,16 @@ SettingsDialog {
         }
         RowLayout {
             Layout.fillWidth: true
+            spacing: 12
+            Layout.topMargin: 4
             Note {
                 text: PaintClient.storageBusy || PaintClient.computeBusy ? "正在处理设置…"
                     : PaintClient.storageMessage || (root.section === 2 || root.section === 3 ? "本页更改自动保存" : "保存设置会应用所有页面的更改")
             }
-            SettingsButton { text: "关闭"; onClicked: root.close() }
+            SettingsButton { horizontalPadding: 17; text: "关闭"; onClicked: root.close() }
             SettingsButton {
                 primary: true
+                horizontalPadding: 17
                 objectName: "saveStorageSettings"; text: "保存设置"; enabled: !PaintClient.storageBusy && !PaintClient.computeBusy && !PaintClient.drawing
                 onClicked: {
                     PaintClient.saveRenderSettings(renderMemory.value, renderGpu.value)
