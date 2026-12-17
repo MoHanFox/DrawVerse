@@ -6,11 +6,12 @@
 
 namespace {
 std::atomic<quint64> sourceBytes{0},geometryBytes{0};
-constexpr quint64 geometryCharge=512*1024,geometryLimit=32*1024*1024;
+constexpr quint64 geometryCharge=512*1024;
 template<class T> T dto(){T value{};value.struct_size=sizeof(T);return value;}
 }
 CompositionTransform::~CompositionTransform(){geometryBytes.fetch_sub(geometryCharge);}
 std::shared_ptr<CompositionTransform> CompositionTransform::allocate(){
+    const auto geometryLimit=std::max(geometryCharge,CompositionBudget::memoryBytes.load()/8);
     auto bytes=geometryBytes.load();
     do {if(bytes>geometryLimit-geometryCharge)return {};}
     while(!geometryBytes.compare_exchange_weak(bytes,bytes+geometryCharge));

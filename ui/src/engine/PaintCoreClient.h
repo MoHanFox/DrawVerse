@@ -576,6 +576,7 @@ private:
     CompositionPacketPtr m_adjustmentBase,m_adjustmentFrame;
     CompositionPacketPtr m_compositionPacket, m_transformHandoff;
     CompositionPacketPtr m_compositionEditBase,m_compositionEditFrame;
+    QMap<int,QRectF> m_transformParts;
     QVector<quint64> m_compositionEditTargets;
     qint64 m_compositionTargetNs=0;
     quint64 m_compositionGeometry=0,m_compositionFinalRevision=0,m_compositionBeginSequence=0;

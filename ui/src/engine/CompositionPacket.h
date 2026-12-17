@@ -1,4 +1,5 @@
 #pragma once
+#include <QMap>
 #include "paint_api.h"
 #include <QByteArray>
 #include <QHash>
@@ -52,6 +53,7 @@ struct CompositionTransform {
     QRectF sourceBounds;
     int node=-1;
     double scale=1;
+    PaintTransform input{}; // original controls before per-layer mapping
 };
 struct CompositionAdjustment {
     int node=-1,kind=0;
@@ -60,6 +62,12 @@ struct CompositionAdjustment {
     QByteArray lut; // 4097 RGBA32F entries, immutable CPU transport
 };
 struct CompositionPacket {
+    QMap<int,std::shared_ptr<const CompositionTransform>> parts;
+    bool movingMask=false;
+    const CompositionTransform *part(int i) const {
+        if(transform && transform->node==i)return transform.get();
+        return parts.value(i).get();
+    }
     PaintCompositionInfo info{};
     quint64 transportReadTiles=0;
     QVector<PaintCompositionNode> nodes;

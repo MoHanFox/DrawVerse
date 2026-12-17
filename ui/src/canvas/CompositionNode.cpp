@@ -104,7 +104,7 @@ struct Pass {
     std::unique_ptr<QRhiShaderResourceBindings> bindings;
     QRhiGraphicsPipeline *pipeline=nullptr;
     Parameters parameters;
-    int output=0,sourceNode=-1;
+    int output=0,sourceNode=-1,partIndex=-1;
     bool mesh=false,precise=false;
 };
 struct PageMap {
@@ -211,8 +211,8 @@ private:
         return t.target->create();
     }
     QRect pageSourceRect(const CompositionPacketPtr &p,int node,const QRect &rect)const{
-        if(!p->transform || p->transform->node!=node)return rect;
-        const auto &t=*p->transform;
+        if(!p->part(node))return rect;
+        const auto &t=*p->part(node);
         if(t.geometry.warp){
             const auto *v=reinterpret_cast<const float*>(t.vertices.constData());
             double u0=1,v0=1,u1=0,v1=0;bool found=false;
@@ -285,10 +285,10 @@ private:
     static bool compositeSource(const CompositionPacketPtr &p){
         if(!p->transform)return false;
         const auto &n=p->nodes[p->transform->node];
-        return !p->operations.isEmpty() || quint32(n.reserved)!=0 || n.mask_index<quint32(p->nodes.size());
+        return !p->parts.isEmpty() || !p->operations.isEmpty() || quint32(n.reserved)!=0 || n.mask_index<quint32(p->nodes.size());
     }
     quint64 payloadCharge(const CompositionPacketPtr &p,int atlasSlots)const{
-        const quint64 surfaces=quint64(p->surfaceCount)+(scratch.texture || compositeSource(p) || (p->transform && p->transform->geometry.warp)?1:0);
+        const quint64 surfaces=quint64(p->surfaceCount)+(p->movingMask || maskScratch.texture?1:0)+(scratch.texture || compositeSource(p) || (p->transform && p->transform->geometry.warp)?1:0);
         quint64 metadata=4ull*1024*1024+80ull*1024;
         if(paged(p)){
             const auto work=workSize(p);
@@ -343,6 +343,9 @@ private:
         if((compositeSource(packet) || (packet->transform && packet->transform->geometry.warp)) && !scratch.texture){
             if(!reserveTargets(packet) || !createTarget(scratch,QRhiTexture::RGBA32F,work))return fail("CPU: composition transform target budget/allocation");
         }
+        if(packet->movingMask && !maskScratch.texture){
+            if(!reserveTargets(packet) || !createTarget(maskScratch,QRhiTexture::RGBA32F,work))return fail("CPU: transformed mask allocation");
+        }
         const bool topology=groupTargets.size()!=size_t(packet->surfaceCount-2);
         if(doc==documentSize && pixels==outputSize && !topology)return true;
         // Resources are owned by this render node. QRhi defers native destruction
@@ -356,6 +359,7 @@ private:
         }
         if(doc!=documentSize){
             for(auto &t:linear)t={};
+            if(maskScratch.texture){maskScratch={};if(!createTarget(maskScratch,QRhiTexture::RGBA32F,work))return fail("CPU: mask resize");}
             if(scratch.texture){scratch={};if(!createTarget(scratch,QRhiTexture::RGBA32F,work))return fail("CPU: composition transform target allocation");}
             if(!createTarget(linear[0],QRhiTexture::RGBA32F,work) || !createTarget(linear[1],QRhiTexture::RGBA32F,work))return fail("CPU: composition render-target allocation");
             changed=QRect(QPoint(),doc);
@@ -491,7 +495,7 @@ private:
            packet->info.key.device_epoch!=before->info.key.device_epoch || packet->info.key.revision!=before->info.key.revision ||
            packet->info.document_width!=before->info.document_width || packet->info.document_height!=before->info.document_height ||
            packet->region!=before->region || packet->pixels!=before->pixels || packet->lod!=before->lod ||
-           packet->transform->node!=before->transform->node || packet->transform->sourceBounds!=before->transform->sourceBounds ||
+           packet->parts.keys()!=before->parts.keys() || packet->transform->node!=before->transform->node || packet->transform->sourceBounds!=before->transform->sourceBounds ||
            packet->transform->geometry.warp!=before->transform->geometry.warp ||
            packet->nodes.size()!=before->nodes.size() || packet->tiles.size()!=before->tiles.size())return false;
         // Only local transform geometry/publication may differ. A changed source, tile slot
@@ -502,19 +506,36 @@ private:
     }
     bool prepareMesh(QRhiResourceUpdateBatch *batch){
         if(!packet->transform || !packet->transform->geometry.warp)return true;
-        const auto &t=*packet->transform;
-        if(!meshVertices){meshVertices.reset(rhi->newBuffer(QRhiBuffer::Dynamic,QRhiBuffer::VertexBuffer,144*144*2*48));
-            if(!meshVertices->create())return fail("CPU: composition transform buffer allocation");}
-        const int count=(int(t.display.columns)-1)*(int(t.display.rows)-1)*2;
-        QByteArray triangles(count*48,Qt::Uninitialized);auto *out=triangles.data();
-        const auto *source=reinterpret_cast<const float*>(t.vertices.constData());
-        for(quint32 y=0;y+1<t.display.rows;++y)for(quint32 x=0;x+1<t.display.columns;++x){
-            const quint32 a=y*t.display.columns+x,b=a+1,c=a+t.display.columns,d=c+1;
-            for(const auto indices:std::array<std::array<quint32,3>,2>{{{a,b,d},{a,d,c}}}){
-                for(auto index:indices){std::memcpy(out,source+index*4,16);out+=16;}
-            }
+        meshRanges.clear();
+        quint64 bytes=0;
+        auto append=[&](const CompositionTransform &t){
+            const quint32 count=(t.display.columns-1)*(t.display.rows-1)*2;
+            meshRanges.insert(t.node,{quint32(bytes),count});
+            bytes+=quint64(count)*48;
+        };
+        append(*packet->transform);
+        for(const auto &part:packet->parts)append(*part);
+        if(bytes>quint64(INT_MAX))return fail("CPU: mesh buffer range");
+        if(!meshVertices || meshVertices->size()<bytes){
+            const auto charge=payloadCharge(packet,atlasCapacity)+bytes*quint64(inFlightFrames);
+            if(!reservation->grow(charge))return fail("CPU: mesh buffer budget");
+            meshVertices.reset(rhi->newBuffer(QRhiBuffer::Dynamic,QRhiBuffer::VertexBuffer,quint32(bytes)));
+            if(!meshVertices->create())return fail("CPU: composition transform buffer allocation");
         }
-        meshTriangleCount=count;batch->updateDynamicBuffer(meshVertices.get(),0,triangles.size(),triangles.constData());return true;
+        for(auto it=meshRanges.cbegin();it!=meshRanges.cend();++it){
+            const auto &t=*packet->part(it.key());
+            const int count=(int(t.display.columns)-1)*(int(t.display.rows)-1)*2;
+            QByteArray triangles(count*48,Qt::Uninitialized);auto *out=triangles.data();
+            const auto *source=reinterpret_cast<const float*>(t.vertices.constData());
+            for(quint32 y=0;y+1<t.display.rows;++y)for(quint32 x=0;x+1<t.display.columns;++x){
+                const quint32 a=y*t.display.columns+x,b=a+1,c=a+t.display.columns,d=c+1;
+                for(const auto indices:std::array<std::array<quint32,3>,2>{{{a,b,d},{a,d,c}}}){
+                    for(auto index:indices){std::memcpy(out,source+index*4,16);out+=16;}
+                }
+            }
+            batch->updateDynamicBuffer(meshVertices.get(),it.value().first,triangles.size(),triangles.constData());
+        }
+        return true;
     }
     void adjustmentParameters(Pass &pass){
         auto &p=pass.parameters;p.adjustmentSettings={};p.adjustmentMode={};
@@ -571,7 +592,7 @@ private:
             if(packet->geometrySequence!=renderedPacket->geometrySequence){
                 if(!prepareMesh(batch))return false;
                 for(auto &pass:passes)if(pass->precise){
-                    transformParameters(pass->parameters,*packet->transform);
+                    transformParameters(pass->parameters,*packet->part(pass->partIndex));
                     batch->updateDynamicBuffer(pass->uniform.get(),0,sizeof(Parameters),&pass->parameters);
                 }
             }
@@ -621,7 +642,7 @@ private:
         counters->uploads.fetch_add(uploads);counters->uploadBytes.fetch_add(bytes);
         maps.resize(size_t(packet->nodes.size()));
         for(int i=0;i<packet->nodes.size();++i){
-            const QRect sourceRect=paged(packet)?pageSourceRect(packet,i,QRect(pageOrigin,workSize(packet))):packet->transform && packet->transform->node==i?packet->transform->sourceBounds.toAlignedRect().adjusted(-2,-2,2,2):QRect();
+            const QRect sourceRect=paged(packet)?pageSourceRect(packet,i,QRect(pageOrigin,workSize(packet))):packet->part(i)?packet->part(i)->sourceBounds.toAlignedRect().adjusted(-2,-2,2,2):QRect();
             if(!map(maps[size_t(i)],packet->nodes[i],locations,sourceRect))return fail("CPU: composition page table allocation");
             batch->uploadTexture(maps[size_t(i)].texture.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,QRhiTextureSubresourceUploadDescription(maps[size_t(i)].bytes))}));
         }
@@ -640,24 +661,26 @@ private:
         int current=0;
         // Transform once per page, before opacity, masks, clipping and group compositing.
         const int transformed=compositeSource(packet)?packet->transform->node:-1;
-        if(transformed>=0 && !changed.isEmpty()){
+        auto preparePart=[&](int transformed,bool isMask){
+            auto &target=isMask?maskScratch:scratch;
             const auto &node=packet->nodes[transformed];
             const auto &src=maps[size_t(transformed)];
             const bool mesh=packet->transform->geometry.warp;
             auto emitSource=[&](bool clear){
                 auto pass=std::make_unique<Pass>();auto &p=pass->parameters;
-                pass->output=3;pass->precise=!clear;pass->mesh=mesh && !clear;
+                pass->partIndex=transformed;pass->output=isMask?-1:3;pass->precise=!clear;pass->mesh=mesh && !clear;
                 p.dimensions={documentSize.width(),documentSize.height(),outputSize.width(),outputSize.height()};
                 p.source={node.offset_x,node.offset_y,qint32(node.white_width),qint32(node.white_height)};
                 p.sourceOrigin={src.origin.x(),src.origin.y(),0,0};
                 p.factors={1,0,0,clear?2.f:3.f};
-                transformParameters(p,*packet->transform);
-                if(!makePass(*pass,scratch,linear[0].texture.get(),atlas.get(),src.texture.get(),src.texture.get()))return false;
+                transformParameters(p,*packet->part(transformed));
+                if(!makePass(*pass,target,linear[0].texture.get(),atlas.get(),src.texture.get(),src.texture.get()))return false;
                 batch->updateDynamicBuffer(pass->uniform.get(),0,sizeof(p),&p);
                 passes.push_back(std::move(pass));return true;
             };
             if((mesh && !emitSource(true)) || !emitSource(false))return fail("CPU: transformed source allocation");
-        }
+            return true;
+        };
         if(!packet->operations.isEmpty()){
             if(!changed.isEmpty())for(const auto &op:packet->operations){
                 const auto &node=packet->nodes[int(op.node_index)];
@@ -679,10 +702,13 @@ private:
                 p.factors={node.opacity*node.fill,mi!=int(op.node_index) && mask.visible?mask.opacity:0.f,0,kind};
                 const bool raster=op.kind==PAINT_COMPOSITION_DRAW_RASTER || op.kind==PAINT_COMPOSITION_MASKED_RASTER || op.kind==PAINT_COMPOSITION_CLIP_RASTER;
                 if(raster)pass->sourceNode=int(op.node_index);adjustmentParameters(*pass);
-                const bool useScratch=raster && transformed==int(op.node_index);
-                p.maskOrigin[3]=useScratch;
+                const bool useScratch=raster && packet->part(op.node_index);
+                const bool useMask=mi!=int(op.node_index) && packet->part(mi) && p.factors[1]>0;
+                if(useScratch && !preparePart(op.node_index,false))return false;
+                if(useMask && !preparePart(mi,true))return false;
+                p.maskOrigin[3]=int(useScratch)+2*int(useMask);
                 auto *source=useScratch?scratch.texture.get():raster?srcMap.texture.get():surface(int(op.source)).texture.get();
-                if(!makePass(*pass,surface(int(op.output)),surface(int(op.backdrop)).texture.get(),atlas.get(),source,maskMap.texture.get(),op.reserved[1]?surface(int(op.reserved[1]-1)).texture.get():nullptr))return fail("CPU: composition group pipeline allocation");
+                if(!makePass(*pass,surface(int(op.output)),surface(int(op.backdrop)).texture.get(),atlas.get(),source,useMask?maskScratch.texture.get():maskMap.texture.get(),op.reserved[1]?surface(int(op.reserved[1]-1)).texture.get():nullptr))return fail("CPU: composition group pipeline allocation");
                 batch->updateDynamicBuffer(pass->uniform.get(),0,sizeof(p),&p);passes.push_back(std::move(pass));
             }
             current=packet->outputSurface;
@@ -707,9 +733,13 @@ private:
             p.sourceOrigin={srcMap.origin.x(),srcMap.origin.y(),qint32(quint32(node.reserved)),0};p.maskOrigin={maskMap.origin.x(),maskMap.origin.y(),0,0};
             p.factors={node.opacity*node.fill,mi!=i && mask.visible?mask.opacity:0.f,0,0};
             pass->sourceNode=i;adjustmentParameters(*pass);
-            p.maskOrigin[3]=transformed==i;
+            const bool useScratch=transformed>=0 && packet->part(i);
+            const bool useMask=mi!=i && packet->part(mi);
+            if(useScratch && !preparePart(i,false))return false;
+            if(useMask && !preparePart(mi,true))return false;
+            p.maskOrigin[3]=int(useScratch)+2*int(useMask);
             if(transformed<0 && packet->transform && packet->transform->node==i){
-                const auto &t=*packet->transform;pass->precise=true;transformParameters(p,t);
+                const auto &t=*packet->transform;pass->partIndex=i;pass->precise=true;transformParameters(p,t);
                 if(t.geometry.warp){
                     auto clear=std::make_unique<Pass>();clear->output=3;clear->parameters=p;clear->parameters.factors[3]=2;
                     if(!makePass(*clear,scratch,linear[current].texture.get(),atlas.get(),srcMap.texture.get(),maskMap.texture.get()))return fail("CPU: composition transform clear pipeline");
@@ -722,7 +752,7 @@ private:
                     batch->updateDynamicBuffer(pass->uniform.get(),0,sizeof(Parameters),&pass->parameters);passes.push_back(std::move(pass));current=1-current;continue;
                 }
             }
-            if(!makePass(*pass,linear[1-current],linear[current].texture.get(),atlas.get(),transformed==i?scratch.texture.get():srcMap.texture.get(),maskMap.texture.get()))return fail("CPU: composition pipeline allocation");
+            if(!makePass(*pass,linear[1-current],linear[current].texture.get(),atlas.get(),useScratch?scratch.texture.get():srcMap.texture.get(),useMask?maskScratch.texture.get():maskMap.texture.get()))return fail("CPU: composition pipeline allocation");
             batch->updateDynamicBuffer(pass->uniform.get(),0,sizeof(p),&p);passes.push_back(std::move(pass));current=1-current;
         }
         }
@@ -795,7 +825,7 @@ private:
         }
         cb->resourceUpdate(batch);
         for(size_t i=0;i<passes.size();++i){
-            const auto &pass=*passes[i];const bool last=pass.output==2;auto &target=last?display:(pass.output==3?scratch:surface(pass.output<2?pass.output:pass.output-2));const auto size=last?outputSize:work;
+            const auto &pass=*passes[i];const bool last=pass.output==2;auto &target=pass.output==-1?maskScratch:last?display:(pass.output==3?scratch:surface(pass.output<2?pass.output:pass.output-2));const auto size=last?outputSize:work;
             // Native output has a one-to-one document mapping. Preserve its
             // unchanged pixels just like the linear targets, avoiding full-image
             // colour conversion for every small brush dab (also outside the view).
@@ -816,8 +846,9 @@ private:
             cb->setScissor({scissor.x(),size.height()-scissor.y()-scissor.height(),scissor.width(),scissor.height()});
             cb->setShaderResources(pass.bindings.get());
             if(pass.mesh){
+                const auto [offset,meshTriangleCount]=meshRanges.value(pass.partIndex);
                 for(quint32 start=0;start<meshTriangleCount;start+=1024){
-                    const QRhiCommandBuffer::VertexInput chunk(meshVertices.get(),start*48);
+                    const QRhiCommandBuffer::VertexInput chunk(meshVertices.get(),offset+start*48);
                     cb->setVertexInput(0,1,&chunk);
                     cb->draw(6,std::min(1024u,meshTriangleCount-start));
                 }
@@ -890,9 +921,9 @@ private:
     std::array<Target,2> linear;
     std::vector<Target> groupTargets;
     Target &surface(int index){return index<2?linear[size_t(index)]:groupTargets[size_t(index-2)];}
-    Target display,scratch;
+    Target display,scratch,maskScratch;
     std::unique_ptr<QRhiBuffer> meshVertices;
-    quint32 meshTriangleCount=0;
+    QHash<int,QPair<quint32,quint32>> meshRanges;
     std::vector<PageMap> maps;
     std::vector<std::unique_ptr<Pass>> passes;
     std::unique_ptr<QRhiShaderResourceBindings> pipelineLayout;

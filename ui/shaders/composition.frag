@@ -121,8 +121,12 @@ vec4 blend(vec4 s,vec4 d,int mode,ivec2 p,uint seed){
     precise float alpha=a+da*(1.0-a);
     return vec4(clamp((1.0-a)*d.rgb+(1.0-da)*a*sc+da*a*mixed,0.0,alpha),alpha);
 }
+float maskSample(ivec2 point){
+    if((maskOrigin.w&2)!=0)return texelFetch(maskMap,point-page.xy,0).a;
+    return sampleSource(point,maskInfo,maskOrigin.xy,maskMap).a;
+}
 vec4 rasterSample(ivec2 point){
-    if(maskOrigin.w!=0)return texelFetch(sourceMap,point-page.xy,0);
+    if((maskOrigin.w&1)!=0)return texelFetch(sourceMap,point-page.xy,0);
     return adjustSource(sampleSource(point,sourceInfo,sourceOrigin.xy,sourceMap));
 }
 void main(){
@@ -131,7 +135,7 @@ void main(){
         int op=int(factors.w);if(op==5){color=d;return;}
         bool raster=op==8 || op==10;
         precise vec4 s=raster?rasterSample(p):texelFetch(sourceMap,p-page.xy,0);
-        precise float mask=1.0-(factors.y>0.0?sampleSource(p,maskInfo,maskOrigin.xy,maskMap).a*factors.y:0.0);
+        precise float mask=1.0-(factors.y>0.0?maskSample(p)*factors.y:0.0);
         if(op==8 || op==9){color=s*mask;return;}
         if(op==6 || op==13){if(op==6)s*=mask;s*=factors.x;color=blend(s,d,sourceOrigin.z,p,uint(sourceOrigin.w));return;}
         if(op==7){color=all(equal(d,s))?d:pixelMix(d,s,factors.x*mask);return;}
@@ -158,7 +162,7 @@ void main(){
     if(factors.w<0.5){
         ivec2 point=ivec2(uv*vec2(page.zw))+page.xy;
         precise vec4 s=rasterSample(point);
-        precise float hidden=factors.y>0.0?sampleSource(point,maskInfo,maskOrigin.xy,maskMap).a*factors.y:0.0;
+        precise float hidden=factors.y>0.0?maskSample(point)*factors.y:0.0;
         s*=1.0-hidden;
         s*=factors.x;
         color=blend(s,texelFetch(backdrop,point-page.xy,0),sourceOrigin.z,point,uint(sourceOrigin.w));

@@ -1731,7 +1731,7 @@ CompositionPacketPtr PaintCoreClient::compositionPacket()const{
     return m_compositionPacket;
 }
 void PaintCoreClient::clearCompositionEdit(){
-    m_compositionEditBase.reset();m_compositionEditFrame.reset();m_compositionEditTargets.clear();
+    m_compositionEditBase.reset();m_compositionEditFrame.reset();m_compositionEditTargets.clear();m_transformParts.clear();
     m_compositionFinalRevision=m_compositionBeginSequence=0;m_compositionMoveConfirmed=false;
     m_compositionTransform=m_compositionFinalFallback=false;m_compositionEditFallbackReason.clear();m_compositionTargetNs=0;
 }
@@ -1748,36 +1748,98 @@ bool PaintCoreClient::prepareCompositionMove(bool pick){
     m_compositionEditBase=m_compositionPacket;m_compositionEditTargets=targets;m_compositionMovePick=pick;
     m_compositionMoveConfirmed=false;m_compositionFinalRevision=0;return true;
 }
+// Mirror TransformGeometry::map for the per-layer control lattice. The core
+// still constructs the inverse matrix / triangle mesh and owns final pixels.
+static PaintTransform mapPart(const PaintTransform &g,QRectF box,QRectF part){
+    PaintTransform result=g;
+    auto point=[&](int i){return QPointF(g.points[2*i],g.points[2*i+1]);};
+    const auto a=point(0),b=point(3),c=point(15),d=point(12);
+    const auto delta=b+d-a-c,e=c-b,f=c-d;
+    auto cross=[](QPointF p,QPointF q){return p.x()*q.y()-p.y()*q.x();};
+    const auto det=cross(e,f);
+    const bool perspective=delta.manhattanLength()>=1e-10 && std::abs(det)>1e-12;
+    const double h=perspective?cross(delta,f)/det:0,k=perspective?cross(e,delta)/det:0;
+    auto cubic=[](auto sample,double t){
+        const int i=std::min(2,int(t));t-=i;
+        const auto p=sample(i-1),q=sample(i),r=sample(i+1),s=sample(i+2);
+        return .5*(2*q+(r-p)*t+(2*p-5*q+4*r-s)*t*t+(3*q-p-3*r+s)*t*t*t);
+    };
+    for(int i=0;i<16;++i){
+        const double u=(part.x()+part.width()*(i%4)/3-box.x())/box.width();
+        const double v=(part.y()+part.height()*(i/4)/3-box.y())/box.height();
+        QPointF mapped;
+        if(!g.warp)mapped=((b-a+h*b)*u+(d-a+k*d)*v+a)/(1+h*u+k*v);
+        else{
+            auto row=[&](int y){
+                return cubic([&](int x){
+                    if(x<0)return 2*point(y*4)-point(y*4+1);
+                    if(x>3)return 2*point(y*4+3)-point(y*4+2);
+                    return point(y*4+x);
+                },std::clamp(u,0.,1.)*3);
+            };
+            mapped=cubic([&](int y){
+                if(y<0)return 2*row(0)-row(1);
+                if(y>3)return 2*row(3)-row(2);
+                return row(y);
+            },std::clamp(v,0.,1.)*3);
+        }
+        result.points[i*2]=mapped.x();result.points[i*2+1]=mapped.y();
+    }
+    return result;
+}
+
+static QRectF partBounds(const CompositionPacket &packet,int index){
+    const auto &n=packet.nodes[index];
+    QRect bounds(0,0,n.white_width,n.white_height);
+    for(quint32 i=n.first_tile;i<n.first_tile+n.tile_count;++i){
+        const auto &tile=packet.tiles[i];
+        const QRect rect(tile.tile_x*64,tile.tile_y*64,64,64);
+        if(bounds.contains(rect))continue;
+        const auto *pixels=reinterpret_cast<const float*>(packet.data[i]->bytes.constData());
+        for(int j=0;j<4096;++j)if(pixels[4*j+3]>0)
+            bounds|=QRect(rect.x()+j%64,rect.y()+j/64,1,1);
+    }
+    return QRectF(bounds.translated(n.offset_x,n.offset_y));
+}
+
 bool PaintCoreClient::prepareCompositionTransform(){
-    if(!m_compositionPrecisionAvailable || selectionEnabled() || currentMoveTargets().size()!=1 || !prepareCompositionMove(false))return false;
-    // Single-child folders share their raster leaf's bounds. Keep the actual
-    // folder selected for the core transaction and all history operations.
-    auto id=m_compositionEditTargets.front();
-    for(const auto &n:m_compositionEditBase->nodes)if(n.layer_id==id && n.kind==PAINT_COMPOSITION_GROUP){
-        QMultiHash<quint64,quint64> children;
-        QSet<quint64> folders;
-        for(const auto &entry:m_layers){
-            const auto layer=entry.toMap();
-            const auto key=layer.value("id").toULongLong();
-            children.insert(layer.value("parent").toULongLong(),key);
-            if(layer.value("group").toBool())folders.insert(key);
-        }
-        while(folders.contains(id)){
-            if(children.count(id)!=1){clearCompositionEdit();return false;}
-            id=children.take(id);
-        }
-        m_compositionEditTargets={id};break;
+    if(!m_compositionPrecisionAvailable || selectionEnabled() || !prepareCompositionMove(false))return false;
+    const auto &nodes=m_compositionEditBase->nodes;
+    QSet<quint64> selected(m_compositionEditTargets.begin(),m_compositionEditTargets.end());
+    QMultiHash<quint64,quint64> children;
+    for(const auto &entry:m_layers){
+        const auto layer=entry.toMap();
+        if(!layer.value("mask").toBool())children.insert(layer.value("parent").toULongLong(),layer.value("id").toULongLong());
     }
-    for(const auto &node:m_compositionEditBase->nodes)if(node.layer_id==id && node.kind==0){
-        if(node.mask_index<quint32(m_compositionEditBase->nodes.size())){
-            const auto &mask=m_compositionEditBase->nodes[int(node.mask_index)];
-            // Linked pixels have their own source bounds and geometry.
+    auto pending=selected.values();
+    while(!pending.isEmpty()){
+        for(auto id:children.values(pending.takeLast()))if(!selected.contains(id)){
+            selected.insert(id);pending.append(id);
+        }
+    }
+    int first=-1;
+    for(int i=0;i<nodes.size();++i){
+        const auto &n=nodes[i];
+        if(n.kind==PAINT_COMPOSITION_MASK || !selected.contains(n.layer_id))continue;
+        if(n.kind==PAINT_COMPOSITION_RASTER && (n.tile_count || (n.white_width && n.white_height))){
+            if(first<0)first=i;
+            m_transformParts.insert(i,{});
+        }
+        if(n.mask_index<quint32(nodes.size())){
+            const auto &mask=nodes[n.mask_index];
             if(!(mask.reserved & PAINT_COMPOSITION_NODE_FIXED_MASK) && mask.visible && mask.opacity>0 &&
-               (mask.tile_count || (mask.white_width && mask.white_height))){clearCompositionEdit();return false;}
+               (mask.tile_count || (mask.white_width && mask.white_height)))m_transformParts.insert(n.mask_index,{});
         }
-        m_compositionTransform=true;return true;
     }
-    clearCompositionEdit();return false;
+    if(first<0){clearCompositionEdit();return false;}
+    if(m_transformParts.size()>1){
+        for(auto it=m_transformParts.begin();it!=m_transformParts.end();++it){
+            it.value()=partBounds(*m_compositionEditBase,it.key());
+            if(it.value().isEmpty()){clearCompositionEdit();return false;}
+        }
+    }
+    m_compositionEditTargets={nodes[first].layer_id};
+    m_compositionTransform=true;return true;
 }
 void PaintCoreClient::setTransformPreviewLimits(int edge,quint64 availableGpuBytes){
     if(m_transformActive || m_transformMeshPreview)return;
@@ -1863,35 +1925,50 @@ bool PaintCoreClient::refreshTransformMeshPreview(const PaintTransform *input){
 }
 void PaintCoreClient::refreshCompositionTransform(const PaintTransform *geometry){
     if(!m_compositionTransform || !m_compositionMoveConfirmed || m_transformInitialPoints.size()!=16 || m_transformPoints.size()!=16)return;
-    auto t=CompositionTransform::allocate();
-    if(!t){m_compositionFinalFallback=true;emit frameChanged();return;}
-    t->geometry=dto<PaintTransform>();
-    if(geometry)t->geometry=*geometry;
+    auto input=dto<PaintTransform>();
+    if(geometry)input=*geometry;
     else {
-        t->geometry.warp=m_transformWarp;t->geometry.interpolation=m_transformInterpolation;
-        t->geometry.skew_h=m_transformSkewH;t->geometry.skew_v=m_transformSkewV;
-        for(int i=0;i<16;++i){const auto p=m_transformPoints[i].toPointF();t->geometry.points[i*2]=p.x();t->geometry.points[i*2+1]=p.y();}
+        input.warp=m_transformWarp;input.interpolation=m_transformInterpolation;
+        input.skew_h=m_transformSkewH;input.skew_v=m_transformSkewV;
+        for(int i=0;i<16;++i){const auto p=m_transformPoints[i].toPointF();input.points[i*2]=p.x();input.points[i*2+1]=p.y();}
     }
     const auto top=m_transformInitialPoints[0].toPointF(),right=m_transformInitialPoints[3].toPointF(),bottom=m_transformInitialPoints[12].toPointF();
-    t->sourceBounds={top,QSizeF(right.x()-top.x(),bottom.y()-top.y())};
     if(m_compositionEditFrame && m_compositionEditFrame->transform &&
-       m_compositionEditFrame->transform->sourceBounds==t->sourceBounds &&
-       std::memcmp(&m_compositionEditFrame->transform->geometry,&t->geometry,sizeof(PaintTransform))==0)return;
-    if(t->sourceBounds.isEmpty() ||
-       std::abs(top.x())>1048576 || std::abs(top.y())>1048576){m_compositionFinalFallback=true;emit frameChanged();return;}
-    t->display=dto<PaintTransformDisplayGeometry>();t->vertices=QByteArray(145*145*16,Qt::Uninitialized);
-    const auto status=paint_transform_display_geometry(&t->geometry,&t->display,reinterpret_cast<float*>(t->vertices.data()),84100);
-    if(status!=PAINT_OK){m_compositionFinalFallback=true;emit frameChanged();return;}
-    t->vertices.resize(qsizetype(t->display.vertex_bytes));
-    double minX=INFINITY,minY=INFINITY,maxX=-INFINITY,maxY=-INFINITY;
-    const float *vertices=reinterpret_cast<const float*>(t->vertices.constData());
-    for(qsizetype i=0;i<t->vertices.size()/16;++i){minX=std::min(minX,double(vertices[i*4]));minY=std::min(minY,double(vertices[i*4+1]));maxX=std::max(maxX,double(vertices[i*4]));maxY=std::max(maxY,double(vertices[i*4+1]));}
-    if(!t->geometry.warp){minX=minY=INFINITY;maxX=maxY=-INFINITY;for(int i:{0,3,12,15}){minX=std::min(minX,t->geometry.points[i*2]);minY=std::min(minY,t->geometry.points[i*2+1]);maxX=std::max(maxX,t->geometry.points[i*2]);maxY=std::max(maxY,t->geometry.points[i*2+1]);}}
-    t->scale=std::min((std::ceil(maxX)-std::floor(minX))/t->sourceBounds.width(),(std::ceil(maxY)-std::floor(minY))/t->sourceBounds.height());
-    for(int i=0;i<m_compositionEditBase->nodes.size();++i)if(m_compositionEditBase->nodes[i].layer_id==m_compositionEditTargets.front() && m_compositionEditBase->nodes[i].kind==0){t->node=i;break;}
-    if(t->node<0){m_compositionFinalFallback=true;emit frameChanged();return;}
+       std::memcmp(&m_compositionEditFrame->transform->input,&input,sizeof(input))==0)return;
+    const QRectF box(top,QSizeF(right.x()-top.x(),bottom.y()-top.y()));
     auto next=std::make_shared<CompositionPacket>(*m_compositionEditBase);
-    next->transform=std::move(t);next->preview=true;next->geometrySequence=++m_compositionGeometry;next->editSequence=m_compositionBeginSequence;
+    auto prepare=[&](auto &t,int index){
+        t->node=index;t->sourceBounds=box;t->geometry=input;
+        if(box.isEmpty())return false;
+        if(m_transformParts.size()>1){
+            t->sourceBounds=m_transformParts.value(index);
+            t->geometry=mapPart(input,box,t->sourceBounds);
+        }
+        if(std::abs(t->sourceBounds.x())>1048576 || std::abs(t->sourceBounds.y())>1048576)return false;
+        t->display=dto<PaintTransformDisplayGeometry>();
+        const auto *xy=t->geometry.points;
+        const bool affine=!input.warp && std::abs(xy[6]+xy[24]-xy[0]-xy[30])+std::abs(xy[7]+xy[25]-xy[1]-xy[31])<1e-10;
+        t->vertices=QByteArray(affine?64:145*145*16,Qt::Uninitialized);
+        if(paint_transform_display_geometry(&t->geometry,&t->display,reinterpret_cast<float*>(t->vertices.data()),t->vertices.size()/4)!=PAINT_OK)return false;
+        t->vertices.resize(qsizetype(t->display.vertex_bytes));
+        double minX=INFINITY,minY=INFINITY,maxX=-INFINITY,maxY=-INFINITY;
+        const float *vertices=reinterpret_cast<const float*>(t->vertices.constData());
+        for(qsizetype i=0;i<t->vertices.size()/16;++i){minX=std::min(minX,double(vertices[i*4]));minY=std::min(minY,double(vertices[i*4+1]));maxX=std::max(maxX,double(vertices[i*4]));maxY=std::max(maxY,double(vertices[i*4+1]));}
+        if(!t->geometry.warp){minX=minY=INFINITY;maxX=maxY=-INFINITY;for(int i:{0,3,12,15}){minX=std::min(minX,t->geometry.points[i*2]);minY=std::min(minY,t->geometry.points[i*2+1]);maxX=std::max(maxX,t->geometry.points[i*2]);maxY=std::max(maxY,t->geometry.points[i*2+1]);}}
+        t->scale=std::min((std::ceil(maxX)-std::floor(minX))/t->sourceBounds.width(),(std::ceil(maxY)-std::floor(minY))/t->sourceBounds.height());
+        return true;
+    };
+    for(auto it=m_transformParts.cbegin();it!=m_transformParts.cend();++it){
+        const int i=it.key();
+        const auto &node=next->nodes.at(i);
+        const bool primary=node.kind==PAINT_COMPOSITION_RASTER && node.layer_id==m_compositionEditTargets.front();
+        auto part=CompositionTransform::allocate();
+        if(!part || !prepare(part,i)){m_compositionFinalFallback=true;emit frameChanged();return;}
+        if(primary){part->input=input;next->transform=part;}
+        else next->parts.insert(i,part);
+        if(node.kind==PAINT_COMPOSITION_MASK)next->movingMask=true;
+    }
+    next->preview=true;next->geometrySequence=++m_compositionGeometry;next->editSequence=m_compositionBeginSequence;
     m_compositionEditFrame=std::move(next);InteractionTrace::point("transform.composition.localGeometry",double(m_compositionGeometry));emit frameChanged();
 }
 void PaintCoreClient::refreshCompositionMove(){

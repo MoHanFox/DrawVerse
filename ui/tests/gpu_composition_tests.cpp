@@ -604,6 +604,7 @@ private slots:
     void nonNormalTransformUsesCpuFrame_data(){
         QTest::addColumn<bool>("grouped");QTest::newRow("root-blend")<<false;QTest::newRow("group-closure")<<true;
         QTest::newRow("child-fixed")<<true;QTest::newRow("child-warp")<<true;
+        QTest::newRow("linked")<<false;QTest::newRow("multi")<<true;QTest::newRow("multi-warp")<<true;
     }
     void nonNormalTransformUsesCpuFrame(){
         QFETCH(bool,grouped);
@@ -614,14 +615,21 @@ private slots:
         auto revision=client.revision();QVERIFY(client.setLayerBlend(client.activeLayer(),3));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());
         const auto target=client.activeLayer();
         const QByteArray tag=QTest::currentDataTag();const bool child=tag.startsWith("child");
-        if(child){
+        const bool multi=tag.startsWith("multi");
+        if(child || multi || tag=="linked"){
             QVERIFY(client.addMask(target));QTRY_VERIFY(client.activeLayer()!=target && !client.layerEditBusy());
             const auto mask=client.activeLayer();client.setBrushColor(Qt::black);client.setBrushRadius(7);
-            depth=client.undoDepth();QVERIFY(client.beginStroke({{50,40},1}));client.endStroke();QTRY_COMPARE(client.undoDepth(),depth+1);
-            revision=client.revision();QVERIFY(client.setMaskLinked(mask,false));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());
+            depth=client.undoDepth();QVERIFY(client.beginStroke({{40,35},1}));client.endStroke();QTRY_COMPARE(client.undoDepth(),depth+1);
+            if(child){revision=client.revision();QVERIFY(client.setMaskLinked(mask,false));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());}
             client.selectLayer(target);QTRY_VERIFY(client.activeLayer()==target && !client.layerEditBusy());
         }
-        if(grouped){revision=client.revision();QVERIFY(client.groupLayer(client.activeLayer(),"single raster folder"));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());}
+        if(multi){
+            client.addLayer("second");QTRY_VERIFY(client.activeLayer()!=target && !client.layerEditBusy());
+            client.setBrushColor(Qt::blue);client.setBrushRadius(9);depth=client.undoDepth();
+            QVERIFY(client.beginStroke({{67,56},1}));client.endStroke();QTRY_COMPARE(client.undoDepth(),depth+1);
+            client.selectLayers(target,Qt::ControlModifier);QTRY_COMPARE(client.selectedLayers().size(),2);QTRY_VERIFY(!client.layerEditBusy());
+            revision=client.revision();QVERIFY(client.groupSelectedLayers("multi"));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());
+        }else if(grouped){revision=client.revision();QVERIFY(client.groupLayer(client.activeLayer(),"single raster folder"));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());}
         if(child){client.selectLayer(target);QTRY_VERIFY(client.activeLayer()==target && !client.layerEditBusy());}
         QQuickWindow window;window.resize(384,288);auto *canvas=new CanvasItem(window.contentItem());canvas->setSize({384,288});canvas->setClient(&client);canvas->setAcceptedMouseButtons(Qt::NoButton);
         window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));canvas->actualSize();
@@ -633,15 +641,22 @@ private slots:
         QVERIFY(client.beginTransform());QTRY_VERIFY(client.transformActive() && !client.transformBusy());
         QVERIFY(!client.residentPreview());
         auto points=client.transformPoints();for(int i=0;i<16;++i)points[i]=points[i].toPointF()+QPointF(18,9);
-        const bool warp=tag=="child-warp";if(warp)points[5]=points[5].toPointF()+QPointF(6,-3);
+        const bool warp=tag.endsWith("warp");if(warp)points[5]=points[5].toPointF()+QPointF(6,-3);
         revision=client.revision();
-        const bool deferred=accelerated && (warp || tag=="group-closure");
+        const bool deferred=accelerated && (multi || warp || tag=="group-closure");
         const auto restoreReference=qScopeGuard([]{qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");});
         if(deferred)qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","0");
         QVERIFY(client.updateTransform(points,warp,2));
         if(deferred){
             QVERIFY(client.compositionPacket() && client.compositionPacket()->transform);
             QTRY_COMPARE(canvas->compositionStatistics()["nodeGeometry"].toULongLong(),client.compositionPacket()->geometrySequence);
+            if(multi){
+                const auto reuses=canvas->compositionStatistics()["geometryReuses"].toULongLong();
+                for(auto &point:points)point=point.toPointF()+QPointF(-3,2);
+                QVERIFY(client.updateTransform(points,warp,2));
+                QTRY_COMPARE(canvas->compositionStatistics()["nodeGeometry"].toULongLong(),client.compositionPacket()->geometrySequence);
+                QVERIFY(canvas->compositionStatistics()["geometryReuses"].toULongLong()>reuses);
+            }
             QCOMPARE(client.revision(),revision);
             qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");
             QVERIFY(client.checkpointTransform());
@@ -651,6 +666,10 @@ private slots:
         QVERIFY(client.frame()!=original);
         if(accelerated){
             QVERIFY(client.compositionPacket() && client.compositionPacket()->transform);
+            if(multi || tag=="linked"){
+                QVERIFY(client.compositionPacket()->movingMask);
+                QCOMPARE(client.compositionPacket()->parts.size(),multi?2:1);
+            }
             QTRY_COMPARE(canvas->compositionStatistics()["nodeGeometry"].toULongLong(),client.compositionPacket()->geometrySequence);
             QCOMPARE(canvas->compositionStatistics()["uploads"].toULongLong(),uploads);
         }else QVERIFY(!client.compositionPacket());
