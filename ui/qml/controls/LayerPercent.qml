@@ -11,7 +11,8 @@ Control {
     property real fraction: 1
     property int minimumPercent: 0
     property Item scrubLabel
-    readonly property int displayPercent: scrub.pressed ? scrub.pending : Math.round(fraction*100)
+    readonly property int displayPercent: slider.pressed ? Math.round(slider.value)
+                                          : scrub.pressed ? scrub.pending : Math.round(fraction*100)
     MouseArea {
         id: scrub
         parent: root.scrubLabel || root
@@ -84,7 +85,7 @@ Control {
         contentItem: CompactSlider {
             id: slider
             objectName: root.objectName+"Slider"
-            from: root.minimumPercent; to: 100; stepSize: 1; sizeFactor:.75
+            live: true; from: root.minimumPercent; to: 100; stepSize: 1; sizeFactor:.75
             onPressedChanged: if(!pressed) root.committed(value/100)
             Keys.onReleased: event => { if([Qt.Key_Left,Qt.Key_Right,Qt.Key_Home,Qt.Key_End].indexOf(event.key)>=0) root.committed(value/100) }
         }
