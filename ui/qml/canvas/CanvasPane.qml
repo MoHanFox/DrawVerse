@@ -4,6 +4,8 @@ import QtQuick.Window
 import QtQuick.Shapes
 import DrawVerse 1.0
 import "../theme"
+import "../menus"
+import "../tools"
 Rectangle {
     id:root
     property var ownClient: PaintClient
@@ -12,8 +14,9 @@ Rectangle {
     property var parkingParent
     property var mainWindow
     property bool savingBlocked: false
+    property alias canvasResizeOverlay:resizeOverlay
     property alias canvasView:canvas
-    readonly property bool editing:ownClient.liquifyActive || ownClient.transformActive
+    readonly property bool editing:ownClient.liquifyActive || ownClient.transformActive || resizeOverlay.visible
     property bool restoreEditingFocus: false
     onEditingChanged: {
         restoreEditingFocus=!editing
@@ -54,7 +57,9 @@ Rectangle {
         Loader {id:transformBelow;anchors.fill:parent;active:canvas.forwardPreview;sourceComponent:PaintCanvas {previewPart:1;interactive:false;client:root.ownClient;anchors.fill:parent;presentationRect:canvas.documentRect;opacity:0;layer.enabled:true;layer.textureSize:canvas.layer.textureSize}}
         Loader {id:transformAbove;anchors.fill:parent;active:canvas.forwardPreview;sourceComponent:PaintCanvas {previewPart:2;interactive:false;client:root.ownClient;anchors.fill:parent;presentationRect:canvas.documentRect;opacity:0;layer.enabled:true;layer.textureSize:canvas.layer.textureSize}}
         PaintCanvas {
-            id:canvas;initialFitRatio:.76;objectName:root.initialDocument?"mainCanvas":"documentCanvas:"+root.documentId;anchors.fill:parent;client:root.ownClient;focus:true;enabled:!root.savingBlocked
+            id:canvas;initialFitRatio:.76;objectName:root.initialDocument?"mainCanvas":"documentCanvas:"+root.documentId;anchors.fill:parent;client:root.ownClient;focus:true;enabled:!root.savingBlocked && !resizeOverlay.visible
+            readonly property var canvasResizeEditor:resizeOverlay.visible?resizeOverlay:null
+            resizeNavigation:resizeOverlay.visible
             layer.enabled:forwardPreview
             layer.textureSize:Qt.size(Math.max(1,Math.min(2048,Math.ceil(width*Screen.devicePixelRatio))),Math.max(1,Math.min(2048,Math.ceil(height*Screen.devicePixelRatio))))
             layer.smooth:true
@@ -218,16 +223,58 @@ Rectangle {
         Rectangle {x:1;y:8;width:15;height:1;color:"white"}
         Rectangle {x:8;y:1;width:1;height:15;color:"white"}
     }
+    Item {
+        objectName:"selectionContextArea";anchors.fill:parent;z:14
+        enabled:root.ownClient.selectionEnabled && !root.editing && root.ownClient.ready && !root.ownClient.drawing && !root.ownClient.layerEditBusy && !root.ownClient.fileBusy && !root.savingBlocked
+        TapHandler {
+            acceptedButtons:Qt.RightButton
+            onTapped:event=>{canvas.forceActiveFocus();selectionContext.popup(event.position.x,event.position.y)}
+        }
+    }
+    GlassMenu {
+        id:selectionContext;objectName:"selectionContextMenu"
+        readonly property bool available:root.visible && root.ownClient.ready && root.ownClient.selectionEnabled && !root.editing && !root.ownClient.drawing && !root.ownClient.layerEditBusy && !root.ownClient.fileBusy && !root.savingBlocked
+        onAvailableChanged:if(!available)close()
+        Action {objectName:"contextDeselect";text:"取消选择";enabled:selectionContext.available;onTriggered:root.ownClient.clearSelection()}
+        Action {objectName:"contextInvertSelection";text:"反向选择";enabled:selectionContext.available;onTriggered:root.ownClient.invertSelection()}
+        MenuRule {}
+        Action {objectName:"contextFeather";text:"羽化…";enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(0)}
+        MenuRule {}
+        Action {objectName:"contextCopyLayer";text:"通过复制创建图层";enabled:selectionContext.available;onTriggered:root.ownClient.selectionPixels(1)}
+        Action {objectName:"contextCutLayer";text:"通过剪切创建图层";enabled:selectionContext.available;onTriggered:root.ownClient.selectionPixels(2)}
+        MenuRule {}
+        Action {objectName:"contextFill";text:"填充…";enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(3)}
+        Action {objectName:"contextStroke";text:"描边…";enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(4)}
+        MenuRule {}
+        Action {objectName:"contextFreeTransform";text:"自由变换";enabled:selectionContext.available;onTriggered:{transformOverlay.mode=0;root.ownClient.beginTransform()}}
+    }
+    SelectionEditWindow {id:selectionEditWindow;controller:root.ownClient;transientParent:root.Window.window}
+    CanvasResizeOverlay {id:resizeOverlay;anchors.fill:parent;z:25;controller:root.ownClient;canvasView:canvas;visible:root.mainWindow && root.mainWindow.canvasResizeTarget===root;onFinished:root.mainWindow.endCanvasResize()}
     TransformOverlay {id:transformOverlay;anchors.fill:parent;z:15;controller:root.ownClient;canvasView:canvas}
-    Shortcut {sequence:"Ctrl+T";context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && canvas.Window.window!==root.mainWindow && !root.ownClient.transformActive && !root.ownClient.liquifyActive;onActivated:root.ownClient.beginTransform()}
+    Shortcut {sequence: ShortcutSettings.bindings.transform;context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && canvas.Window.window!==root.mainWindow && !root.editing;onActivated:root.ownClient.beginTransform()}
     Shortcut {sequence:"Escape";context:Qt.ApplicationShortcut;enabled:root.visible && root.ownClient.transformActive;onActivated:root.ownClient.finishTransform(false)}
     Shortcut {sequences:["Return","Enter"];context:Qt.ApplicationShortcut;enabled:root.visible && root.ownClient.transformActive && !root.ownClient.textInputFocused;onActivated:root.ownClient.finishTransform(true)}
     Shortcut {sequence:"Escape";context:Qt.ApplicationShortcut;enabled:root.visible && root.ownClient.liquifyActive && !root.ownClient.drawing;onActivated:root.ownClient.finishLiquify(false)}
     Shortcut {sequences:["Return","Enter"];context:Qt.ApplicationShortcut;enabled:root.visible && !root.ownClient.textInputFocused && root.ownClient.liquifyActive && !root.ownClient.drawing && !root.ownClient.liquifyBusy;onActivated:root.ownClient.finishLiquify(true)}
-    Shortcut {sequence:"[";context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && !root.ownClient.drawing;onActivated:{if(root.ownClient.liquifyActive)root.ownClient.liquifySize=Math.max(1,Math.min(root.ownClient.liquifySize-1,Math.round(root.ownClient.liquifySize/1.15)));else root.ownClient.brushRadius=Math.max(0.5,root.ownClient.brushRadius/1.15)}}
-    Shortcut {sequence:"]";context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && !root.ownClient.drawing;onActivated:{if(root.ownClient.liquifyActive)root.ownClient.liquifySize=Math.min(15000,Math.max(root.ownClient.liquifySize+1,Math.round(root.ownClient.liquifySize*1.15)));else root.ownClient.brushRadius=Math.min(1000,root.ownClient.brushRadius*1.15)}}
+    Shortcut {sequence: ShortcutSettings.bindings.smaller;context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && !root.ownClient.drawing;onActivated:{if(root.ownClient.liquifyActive)root.ownClient.liquifySize=Math.max(1,Math.min(root.ownClient.liquifySize-1,Math.round(root.ownClient.liquifySize/1.15)));else root.ownClient.brushRadius=Math.max(0.5,root.ownClient.brushRadius/1.15)}}
+    Shortcut {sequence: ShortcutSettings.bindings.larger;context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && !root.ownClient.drawing;onActivated:{if(root.ownClient.liquifyActive)root.ownClient.liquifySize=Math.min(15000,Math.max(root.ownClient.liquifySize+1,Math.round(root.ownClient.liquifySize*1.15)));else root.ownClient.brushRadius=Math.min(1000,root.ownClient.brushRadius*1.15)}}
     TaskProgressOverlay {anchors.fill:parent;z:30;controller:root.ownClient}
     BusyIndicator {objectName:"canvasBusy";anchors.centerIn:parent;running:!root.ownClient.ready;visible:running}
-    Shortcut {sequences:[StandardKey.Undo];context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && canvas.Window.window!==root.mainWindow && !root.ownClient.drawing;onActivated:root.ownClient.undo()}
-    Shortcut {sequences:["Ctrl+Shift+Z"];context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && canvas.Window.window!==root.mainWindow && !root.ownClient.drawing;onActivated:root.ownClient.redo()}
+    Shortcut {sequence: ShortcutSettings.bindings.undo;context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && canvas.Window.window!==root.mainWindow && !root.ownClient.drawing;onActivated:if(resizeOverlay.visible)resizeOverlay.undo();else root.ownClient.undo()}
+    Shortcut {sequence:ShortcutSettings.bindings.redo;context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && canvas.Window.window!==root.mainWindow && !root.ownClient.drawing;onActivated:if(resizeOverlay.visible)resizeOverlay.redo();else root.ownClient.redo()}
+    Shortcut { context:Qt.ApplicationShortcut; sequence:ShortcutSettings.bindings.bucket; enabled:root.visible && canvas.activeFocus && !root.ownClient.drawing; onActivated:root.ownClient.activateBucket() }
+    Shortcut { context:Qt.ApplicationShortcut; sequence:ShortcutSettings.bindings.wand; enabled:root.visible && canvas.activeFocus && !root.ownClient.drawing; onActivated:root.ownClient.activateWand() }
+    Shortcut { context:Qt.ApplicationShortcut; sequence:ShortcutSettings.bindings.smudge; enabled:root.visible && canvas.activeFocus && !root.ownClient.drawing; onActivated:root.ownClient.activateSmudge() }
+    Shortcut { context:Qt.ApplicationShortcut; sequence: ShortcutSettings.bindings.move; enabled: root.visible && (canvas.activeFocus); onActivated: root.ownClient.activateMoveTool() }
+    Shortcut { context:Qt.ApplicationShortcut; sequence: ShortcutSettings.bindings.rectangle; enabled: root.visible && (canvas.activeFocus && !root.ownClient.drawing); onActivated:root.ownClient.selectionTool=1 }
+    Shortcut { context:Qt.ApplicationShortcut; sequence: ShortcutSettings.bindings.ellipse; enabled: root.visible && (canvas.activeFocus && !root.ownClient.drawing); onActivated:root.ownClient.selectionTool=root.ownClient.selectionTool===2?1:2 }
+    Shortcut { context:Qt.ApplicationShortcut; sequence:ShortcutSettings.bindings.lasso; enabled:root.visible && canvas.activeFocus && !root.ownClient.drawing && !root.ownClient.liquifyActive && !root.ownClient.transformActive; onActivated:root.ownClient.activateLasso() }
+    Shortcut { context:Qt.ApplicationShortcut; sequence:ShortcutSettings.bindings.cycleLasso; enabled:root.visible && canvas.activeFocus && !root.ownClient.drawing && !root.ownClient.liquifyActive && !root.ownClient.transformActive; onActivated:root.ownClient.selectionTool=root.ownClient.lassoShape===3?4:3 }
+    Shortcut { context:Qt.ApplicationShortcut; sequence: ShortcutSettings.bindings.selectAll; enabled: root.visible && (canvas.activeFocus && root.ownClient.ready && !root.ownClient.drawing && !root.ownClient.layerEditBusy); onActivated:root.ownClient.selectAll() }
+    Shortcut { context:Qt.ApplicationShortcut; sequence: ShortcutSettings.bindings.deselect; enabled: root.visible && (canvas.activeFocus && root.ownClient.selectionEnabled && !root.ownClient.drawing && !root.ownClient.layerEditBusy); onActivated:root.ownClient.clearSelection() }
+    Shortcut { context:Qt.ApplicationShortcut; sequence: ShortcutSettings.bindings.invert; enabled: root.visible && (canvas.activeFocus && root.ownClient.ready && !root.ownClient.drawing && !root.ownClient.layerEditBusy); onActivated:root.ownClient.invertSelection() }
+    Shortcut { context:Qt.ApplicationShortcut; sequence: ShortcutSettings.bindings.brush; enabled: root.visible && (canvas.activeFocus); onActivated: root.ownClient.activateBrush() }
+    Shortcut { context:Qt.ApplicationShortcut; sequence: ShortcutSettings.bindings.eraser; enabled: root.visible && (canvas.activeFocus); onActivated: root.ownClient.activateEraser() }
+    Shortcut { context:Qt.ApplicationShortcut; sequence: ShortcutSettings.bindings.picker; enabled: root.visible && (canvas.activeFocus); onActivated: root.ownClient.activateEyedropper() }
+    Shortcut {sequence:ShortcutSettings.bindings.fit;context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && canvas.Window.window!==root.mainWindow;onActivated:canvas.fitToView()}
 }

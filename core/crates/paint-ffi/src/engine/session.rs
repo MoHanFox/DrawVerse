@@ -28,21 +28,25 @@ use std::{
 #[derive(Clone)]
 pub(crate) enum Operation {
     Compute(String),
+    Adjustment(u32, u32, Option<paint_core::Adjustment>),
     File(crate::file_job::Request),
     #[cfg(test)]
     PanicForTest,
     New(u32, u32),
     NewWhite(u32, u32),
+    NewCanvas(u32, u32, u32, bool),
     Mask(u64),
     Clipping(u64, bool),
     MaskLink(u64, bool),
     Selection(crate::selection_api::Edit),
+    SelectionPixels(u32, f64, [f32; 4]),
     Bucket(paint_core::BucketFill),
     Wand(paint_core::WandSelection),
     Drop(u64, u64, u32),
     DropBatch(Vec<u64>, u64, u32),
     RemoveBatch(Vec<u64>, bool),
     Transform(u32, Option<paint_core::TransformGeometry>),
+    ResizeCanvas(i32, i32, u32, u32, u32, bool, paint_core::Pixel),
     TransformLayers(Vec<u64>, bool),
     Liquify(u32, Option<paint_core::LiquifyDab>),
     LayerMove(u32, u64, i32, i32),
@@ -111,8 +115,11 @@ pub(crate) struct LayerState {
     pub clipping: PaintLayerClipping,
 }
 pub(crate) struct Publication {
+    pub dpi: u32,
+    pub adjustment_histogram: Option<Arc<Vec<f32>>>,
     pub committed_strokes: Arc<VecDeque<u64>>,
     pub resident_preview: Option<Arc<paint_core::ResidentPreview>>,
+    pub transform_sources: Option<[Arc<paint_core::ResidentPreviewSource>; 2]>,
     pub compute: String,
     pub transform: Option<paint_core::TransformGeometry>,
     pub history: Vec<PaintHistoryEntry>,
@@ -120,6 +127,27 @@ pub(crate) struct Publication {
     pub info: PaintSessionInfo,
     pub layers: Vec<LayerState>,
     pub error: String,
+}
+impl Publication {
+    pub(crate) fn resident_source(
+        &self,
+        id: u64,
+    ) -> Option<Arc<paint_core::ResidentPreviewSource>> {
+        self.resident_preview
+            .as_ref()
+            .filter(|preview| preview.source.id == id)
+            .map(|preview| preview.source.clone())
+            .or_else(|| {
+                self.transform_sources
+                    .as_ref()?
+                    .iter()
+                    .find(|source| source.id == id)
+                    .cloned()
+            })
+    }
+    fn has_resident_source(&self, id: u64) -> bool {
+        self.resident_source(id).is_some()
+    }
 }
 struct ViewSlot {
     preview_layer: u64,
@@ -154,12 +182,20 @@ pub(crate) struct MovePreparation {
     pub source: Option<Arc<paint_core::ResidentPreviewSource>>,
     pub assets: Option<Arc<Vec<u8>>>,
 }
+struct TransformAssetPacket {
+    source_id: u64,
+    max_edge: u32,
+    max_bytes: u64,
+    bytes: Arc<Vec<u8>>,
+}
 struct Shared {
+    display_sender: std::sync::OnceLock<SerialSender<Command>>,
     composition: super::composition::Service,
     task_progress: Mutex<Option<TaskProgressState>>,
     preview_selection: Mutex<Option<(u64, Arc<Vec<u8>>)>>,
     // Identity and deformed selection assets, bounded to one active session.
     preview_assets: Mutex<Vec<(u64, Arc<Vec<u8>>)>>,
+    transform_preview_assets: Mutex<Vec<TransformAssetPacket>>,
     move_preparation: Mutex<Option<Arc<MovePreparation>>>,
     move_preparation_request: AtomicU64,
     publication: Mutex<Arc<Publication>>,
@@ -251,10 +287,12 @@ impl Session {
             Document::with_storage(width, height, storage.options, storage.space.clone())?;
         let initial = publish(&document, 1, 1, 0, None, false);
         let shared = Arc::new(Shared {
+            display_sender: Default::default(),
             composition: super::composition::Service::default(),
             task_progress: Mutex::new(None),
             preview_selection: Mutex::new(None),
             preview_assets: Mutex::new(Vec::new()),
+            transform_preview_assets: Mutex::new(Vec::new()),
             move_preparation: Mutex::new(None),
             move_preparation_request: AtomicU64::new(0),
             generation: AtomicU64::new(1),
@@ -300,14 +338,25 @@ impl Session {
             failed_views: std::array::from_fn(|_| None),
         };
         engine.default_view();
+        let mut service_after_batch = false;
         let worker =
-            SerialWorker::spawn_resumable(4096, Duration::from_millis(8), move |command, token| {
+            SerialWorker::<Command>::spawn_resumable(4096, Duration::from_millis(8), move |command, token| {
                 if token.is_cancelled() {
                     return SerialProgress::default();
                 }
                 if let Some(command) = command {
+                    // Drain the FIFO before servicing a burst. Page continuations
+                    // retain their existing publication and cancellation guards.
+                    service_after_batch |= matches!(
+                        command.operation,
+                        Operation::Undo | Operation::Redo | Operation::HistorySelect { .. }
+                        | Operation::Translate(..) | Operation::PickLayer(..) | Operation::LayerMoves(..)
+                        | Operation::LayerMove(..) | Operation::TransformLayers(..)
+                        | Operation::Liquify(PAINT_LIQUIFY_UNDO | PAINT_LIQUIFY_REDO, _)
+                    ) || matches!(command.operation, Operation::Transform(kind, _) if kind != PAINT_TRANSFORM_UPDATE);
                     engine.receive(command);
                 } else {
+                    service_after_batch = false;
                     engine.resume_input();
                     if (engine.active_input.is_none() && engine.deferred.is_empty())
                         || Instant::now() >= engine.next_service
@@ -317,11 +366,12 @@ impl Session {
                     }
                 }
                 SerialProgress {
-                    ready: engine.active_input.is_some() || !engine.deferred.is_empty(),
+                    ready: service_after_batch || engine.active_input.is_some() || !engine.deferred.is_empty(),
                     retained: engine.deferred.len() + usize::from(engine.active_input.is_some()),
                 }
             })
             .map_err(|error| ApiError::new(PAINT_INTERNAL_ERROR, error.to_string()))?;
+        let _ = shared.display_sender.set(worker.sender());
         Ok(Self {
             file,
             file_pool,
@@ -510,6 +560,7 @@ impl Session {
         )?;
         // Display requests have their own bounded/coalescing mailbox. They
         // never occupy the real pen/history FIFO or consume command sequences.
+        self.sender.request_service();
         Ok(request.key.lease_id)
     }
     pub fn prepare_layer_move(
@@ -578,42 +629,45 @@ impl Session {
         {
             return Ok(bytes);
         }
+        self.resident_source_assets(&preview.source)
+    }
+    pub(crate) fn resident_source_assets(
+        &self,
+        source: &Arc<paint_core::ResidentPreviewSource>,
+    ) -> ApiResult<Arc<Vec<u8>>> {
+        let publication = self.publication();
         if let Some((_, bytes)) = self
             .shared
             .preview_assets
             .lock()
             .map_err(|_| ApiError::internal())?
             .iter()
-            .find(|(id, _)| *id == preview.source.id)
+            .find(|(id, _)| *id == source.id)
         {
             return Ok(bytes.clone());
         }
-        let bytes = Arc::new(
-            if self.publication().info.flags & PAINT_SESSION_LAYER_MOVE != 0 {
-                let scale = self
-                    .shared
-                    .views
-                    .lock()
-                    .map_err(|_| ApiError::internal())?
-                    .iter()
-                    .take(2)
-                    .filter_map(|slot| slot.request)
-                    .map(|request| {
-                        (f64::from(request.width) / request.region.width)
-                            .max(f64::from(request.height) / request.region.height)
-                    })
-                    .reduce(f64::max)
-                    .unwrap_or(1.);
-                crate::liquify_api::move_preview_assets(&preview.source, scale)?
-            } else {
-                crate::liquify_api::preview_assets(&preview.source)?
-            },
-        );
+        let bytes = Arc::new(if publication.info.flags & PAINT_SESSION_LAYER_MOVE != 0 {
+            let scale = self
+                .shared
+                .views
+                .lock()
+                .map_err(|_| ApiError::internal())?
+                .iter()
+                .take(2)
+                .filter_map(|slot| slot.request)
+                .map(|request| {
+                    (f64::from(request.width) / request.region.width)
+                        .max(f64::from(request.height) / request.region.height)
+                })
+                .reduce(f64::max)
+                .unwrap_or(1.);
+            crate::liquify_api::move_preview_assets(source, scale)?
+        } else {
+            crate::liquify_api::preview_assets(source)?
+        });
         let current = self.publication();
-        if current
-            .resident_preview
-            .as_ref()
-            .is_none_or(|p| p.source.id != preview.source.id)
+        if current.info.document_generation != publication.info.document_generation
+            || !current.has_resident_source(source.id)
         {
             return Err(ApiError::new(PAINT_BUSY, "liquify source replaced"));
         }
@@ -625,18 +679,85 @@ impl Session {
         if assets.len() == 2 {
             assets.remove(0);
         }
-        assets.push((preview.source.id, bytes.clone()));
+        assets.push((source.id, bytes.clone()));
         Ok(bytes)
     }
-    pub fn resident_alternate_assets(&self, current_source: u64) -> ApiResult<(u64, Arc<Vec<u8>>)> {
-        self.shared
-            .preview_assets
+    #[cfg(test)]
+    pub fn transform_resident_assets(
+        &self,
+        preview: &paint_core::ResidentPreview,
+        max_edge: u32,
+        max_bytes: u64,
+    ) -> ApiResult<Arc<Vec<u8>>> {
+        self.transform_source_assets(&preview.source, max_edge, max_bytes)
+    }
+    pub fn transform_source_assets(
+        &self,
+        source: &Arc<paint_core::ResidentPreviewSource>,
+        max_edge: u32,
+        max_bytes: u64,
+    ) -> ApiResult<Arc<Vec<u8>>> {
+        let publication = self.publication();
+        if publication.info.flags & (PAINT_SESSION_TRANSFORM | PAINT_SESSION_LIQUIFY) == 0
+            || !publication.has_resident_source(source.id)
+        {
+            return Err(ApiError::new(
+                PAINT_UNSUPPORTED,
+                "full resolution transform source",
+            ));
+        }
+        if let Some(packet) = self
+            .shared
+            .transform_preview_assets
             .lock()
             .map_err(|_| ApiError::internal())?
             .iter()
-            .find(|(id, _)| *id != current_source)
-            .cloned()
-            .ok_or_else(|| ApiError::new(PAINT_NOT_FOUND, "no alternate resident source"))
+            .find(|packet| {
+                packet.source_id == source.id
+                    && packet.max_edge == max_edge
+                    && packet.max_bytes == max_bytes
+            })
+        {
+            return Ok(packet.bytes.clone());
+        }
+        let bytes = Arc::new(crate::liquify_api::transform_preview_assets(
+            source, max_edge, max_bytes,
+        )?);
+        let current = self.publication();
+        if current.info.document_generation != publication.info.document_generation
+            || !current.has_resident_source(source.id)
+        {
+            return Err(ApiError::new(PAINT_BUSY, "transform source replaced"));
+        }
+        let mut packets = self
+            .shared
+            .transform_preview_assets
+            .lock()
+            .map_err(|_| ApiError::internal())?;
+        packets.retain(|packet| packet.source_id != source.id);
+        if packets.len() == 2 {
+            packets.remove(0);
+        }
+        packets.push(TransformAssetPacket {
+            source_id: source.id,
+            max_edge,
+            max_bytes,
+            bytes: bytes.clone(),
+        });
+        Ok(bytes)
+    }
+    pub fn resident_alternate_assets(&self, current_source: u64) -> ApiResult<(u64, Arc<Vec<u8>>)> {
+        let publication = self.publication();
+        let sources = publication
+            .transform_sources
+            .as_ref()
+            .filter(|sources| sources.iter().any(|source| source.id == current_source))
+            .ok_or_else(|| ApiError::new(PAINT_NOT_FOUND, "no alternate resident source"))?;
+        let source = sources
+            .iter()
+            .find(|source| source.id != current_source)
+            .ok_or_else(|| ApiError::new(PAINT_NOT_FOUND, "no alternate resident source"))?;
+        Ok((source.id, self.resident_source_assets(source)?))
     }
     pub fn resident_selection(
         &self,
@@ -821,6 +942,9 @@ impl Session {
         let id = slot.request_id;
         drop(slots);
         drop(old);
+        if view.view_id == 0 && view.enabled == 1 {
+            self.sender.request_service();
+        }
         Ok(id)
     }
     /// One pixel of a rendered frame, for the eyedropper. Read-only: no history, no dirty tiles.
@@ -928,14 +1052,21 @@ fn publish(
         })
         .collect();
     Publication {
+        dpi: doc.dpi(),
+        adjustment_histogram: doc.adjustment_histogram(),
         committed_strokes: Arc::new(VecDeque::new()),
         resident_preview: doc.resident_preview().map(Arc::new),
+        transform_sources: doc.transform_preview_sources(),
         compute: doc.compute_backend_name(),
         transform: doc.transform_geometry(),
         selection: doc.selection().clone(),
         info: PaintSessionInfo {
             struct_size: std::mem::size_of::<PaintSessionInfo>() as u32,
-            flags: PAINT_SESSION_RUNNING
+            flags: (if doc.adjustment_active() {
+                PAINT_SESSION_ADJUSTMENT
+            } else {
+                0
+            }) | PAINT_SESSION_RUNNING
                 | if doc.layer_move_active() {
                     PAINT_SESSION_LAYER_MOVE
                 } else {
@@ -1018,6 +1149,7 @@ impl Engine {
             || self.document.stroke_active()
             || self.document.layer_move_active()
             || self.document.transform_active()
+            || self.document.adjustment_active()
             || self.document.liquify_active()
         {
             return Err(ApiError::new(PAINT_BUSY, "document is editing"));
@@ -1102,40 +1234,6 @@ impl Engine {
             .then_some(preparation.source.clone())
             .flatten()
     }
-    fn prepare_transform_assets(&mut self) -> ApiResult<()> {
-        let Some(source) = self.document.transform_preparation_source() else {
-            return Ok(());
-        };
-        if self
-            .shared
-            .preview_assets
-            .lock()
-            .map_err(|_| ApiError::internal())?
-            .iter()
-            .any(|(id, _)| *id == source.id)
-        {
-            return Ok(());
-        }
-        // Prepare on the document actor before BEGIN is acknowledged, rather
-        // than making the first pointer update pay for full proxy compositing.
-        let bytes = match crate::liquify_api::preview_assets(&source) {
-            Ok(bytes) => Arc::new(bytes),
-            Err(error) => {
-                self.document.cancel_transform()?;
-                return Err(error);
-            }
-        };
-        let mut assets = self
-            .shared
-            .preview_assets
-            .lock()
-            .map_err(|_| ApiError::internal())?;
-        if assets.len() == 2 {
-            assets.remove(0);
-        }
-        assets.push((source.id, bytes));
-        Ok(())
-    }
     fn default_view(&self) {
         let (width, height) = self.document.dimensions();
         let scale = (f64::from(width) / 1024.)
@@ -1173,7 +1271,10 @@ impl Engine {
         }
     }
     fn selection_only(&self, operation: &Operation) -> bool {
-        if matches!(operation, Operation::Selection(..) | Operation::Wand(..)) {
+        if matches!(
+            operation,
+            Operation::Selection(..) | Operation::SelectionPixels(0, ..) | Operation::Wand(..)
+        ) {
             return true;
         }
         if self.document.liquify_active() || self.document.transform_active() {
@@ -1197,6 +1298,8 @@ impl Engine {
                     matches!(
                         action,
                         paint_core::HistoryAction::SelectAll
+                            | paint_core::HistoryAction::LayerAlphaSelection
+                            | paint_core::HistoryAction::FeatherSelection
                             | paint_core::HistoryAction::Selection
                             | paint_core::HistoryAction::Deselect
                             | paint_core::HistoryAction::InvertSelection
@@ -1217,6 +1320,8 @@ impl Engine {
             self.document.history_actions().get(index),
             Some(
                 paint_core::HistoryAction::SelectAll
+                    | paint_core::HistoryAction::LayerAlphaSelection
+                    | paint_core::HistoryAction::FeatherSelection
                     | paint_core::HistoryAction::Selection
                     | paint_core::HistoryAction::Deselect
                     | paint_core::HistoryAction::InvertSelection
@@ -1253,6 +1358,7 @@ impl Engine {
                     | PAINT_LAYER_MOVE_PICK_DEFERRED,
                 ..
             ) | Operation::LayerMoves(..)
+                | Operation::Properties(..)
         );
         let old_revision = self.document.revision();
         let pixel_revision = self.pixel_revision();
@@ -1269,17 +1375,21 @@ impl Engine {
         let barrier = matches!(command.operation, Operation::LayerMove(kind, ..) if kind != PAINT_LAYER_MOVE_UPDATE)
             || matches!(
                 command.operation,
-                Operation::TransformLayers(..) | Operation::LayerMoves(..)
+                Operation::ResizeCanvas(..)
+                    | Operation::TransformLayers(..)
+                    | Operation::LayerMoves(..)
             )
             || matches!(command.operation,Operation::Transform(kind,_) if kind!=PAINT_TRANSFORM_UPDATE && kind!=PAINT_TRANSFORM_CHECKPOINT)
             || matches!(
                 command.operation,
                 Operation::New(..)
                     | Operation::NewWhite(..)
+                    | Operation::NewCanvas(..)
                     | Operation::Mask(_)
                     | Operation::Clipping(..)
                     | Operation::MaskLink(..)
                     | Operation::Selection(..)
+                    | Operation::SelectionPixels(..)
                     | Operation::Bucket(..)
                     | Operation::Wand(..)
                     | Operation::Drop(..)
@@ -1288,6 +1398,7 @@ impl Engine {
                     | Operation::PasteLayers(..)
                     | Operation::DuplicateLayers(..)
                     | Operation::MergeLayers(..)
+                    | Operation::Adjustment(..)
                     | Operation::ClearSelectedPixels(..)
                     | Operation::CutLayers(..)
                     | Operation::Cancel(_)
@@ -1311,7 +1422,10 @@ impl Engine {
             Operation::Transform(PAINT_TRANSFORM_COMMIT, _) => PAINT_TASK_TRANSFORM,
             Operation::Liquify(PAINT_LIQUIFY_COMMIT, _) => PAINT_TASK_LIQUIFY,
             Operation::Transform(
-                PAINT_TRANSFORM_FLIP_IMAGE_HORIZONTAL | PAINT_TRANSFORM_FLIP_IMAGE_VERTICAL,
+                PAINT_TRANSFORM_FLIP_IMAGE_HORIZONTAL
+                | PAINT_TRANSFORM_FLIP_IMAGE_VERTICAL
+                | PAINT_TRANSFORM_ROTATE_IMAGE_CW
+                | PAINT_TRANSFORM_ROTATE_IMAGE_CCW,
                 _,
             ) => PAINT_TASK_FLIP,
             _ => 0,
@@ -1431,7 +1545,32 @@ impl Engine {
         {
             return Err(paint_core::Error::Busy.into());
         }
+        if self.document.adjustment_active()
+            && !matches!(
+                operation,
+                Operation::Adjustment(..) | Operation::ClearLayerMovePreparation
+            )
+        {
+            return Err(paint_core::Error::Busy.into());
+        }
         match operation {
+            Operation::Adjustment(action, kind, settings) => {
+                if self.files.running() {
+                    return Err(paint_core::Error::Busy.into());
+                }
+                match action {
+                    0 => self.document.begin_adjustment(kind)?,
+                    1 => self.document.update_adjustment(
+                        settings
+                            .as_ref()
+                            .ok_or(ApiError::invalid("adjustment settings"))?,
+                    )?,
+                    2 | 3 => {
+                        self.modified |= self.document.finish_adjustment(action == 2)?;
+                    }
+                    _ => return Err(ApiError::invalid("adjustment action")),
+                }
+            }
             Operation::LayerMoves(ids, deferred) => {
                 if self.files.running() {
                     return Err(paint_core::Error::Busy.into());
@@ -1502,16 +1641,20 @@ impl Engine {
                 }
                 if deferred {
                     self.document.begin_transform_layers_deferred(&ids)?;
-                    self.prepare_transform_assets()?;
                 } else {
                     self.document.begin_transform_layers(&ids)?;
                 }
+            }
+            Operation::ResizeCanvas(x, y, w, h, dpi, delete, fill) => {
+                if self.files.running() {
+                    return Err(paint_core::Error::Busy.into());
+                }
+                self.modified |= self.document.resize_canvas(x, y, w, h, dpi, delete, fill)?;
             }
             Operation::Transform(kind, g) => match kind {
                 PAINT_TRANSFORM_BEGIN => self.document.begin_transform()?,
                 PAINT_TRANSFORM_ENABLE_RESIDENT => {
                     self.document.enable_transform_deferred()?;
-                    self.prepare_transform_assets()?;
                 }
                 PAINT_TRANSFORM_FLIP_IMAGE_HORIZONTAL | PAINT_TRANSFORM_FLIP_IMAGE_VERTICAL => {
                     if self.files.running() {
@@ -1519,6 +1662,14 @@ impl Engine {
                     }
                     self.document
                         .flip_image(kind == PAINT_TRANSFORM_FLIP_IMAGE_HORIZONTAL)?;
+                    self.modified = true;
+                }
+                PAINT_TRANSFORM_ROTATE_IMAGE_CW | PAINT_TRANSFORM_ROTATE_IMAGE_CCW => {
+                    if self.files.running() {
+                        return Err(paint_core::Error::Busy.into());
+                    }
+                    self.document
+                        .rotate_image(kind == PAINT_TRANSFORM_ROTATE_IMAGE_CW)?;
                     self.modified = true;
                 }
                 PAINT_TRANSFORM_UPDATE => self
@@ -1604,6 +1755,11 @@ impl Engine {
                 self.document.set_layer_clipping(id, enabled)?;
                 self.modified |= r != self.document.revision();
             }
+            Operation::SelectionPixels(kind, amount, rgba) => {
+                let revision = self.document.revision();
+                self.document.edit_selected_pixels(kind, amount, rgba)?;
+                self.modified |= revision != self.document.revision();
+            }
             Operation::Selection(edit) => {
                 let revision = self.document.revision();
                 let (w, h) = self.document.dimensions();
@@ -1616,6 +1772,9 @@ impl Engine {
                         }
                     }
                     crate::selection_api::Edit::Styled(_, _, action) => *action,
+                    crate::selection_api::Edit::Layer(..) => {
+                        paint_core::HistoryAction::LayerAlphaSelection
+                    }
                     crate::selection_api::Edit::All => paint_core::HistoryAction::SelectAll,
                     crate::selection_api::Edit::Clear => paint_core::HistoryAction::Deselect,
                     crate::selection_api::Edit::Invert => {
@@ -1628,6 +1787,21 @@ impl Engine {
                         self.document.selection().apply(shape, op, w, h)?
                     }
                     crate::selection_api::Edit::All => paint_core::Selection::all(w, h),
+                    crate::selection_api::Edit::Layer(id, op) => {
+                        let next = self.document.selection().apply(
+                            self.document.layer_alpha_shape(id)?,
+                            op,
+                            w,
+                            h,
+                        )?;
+                        if next.to_text().len() > 1024 * 1024 {
+                            return Err(paint_core::Error::ResourceLimit(
+                                "layer alpha selection encoding",
+                            )
+                            .into());
+                        }
+                        next
+                    }
                     crate::selection_api::Edit::Clear => paint_core::Selection::default(),
                     crate::selection_api::Edit::Invert => {
                         self.document.selection().inverted(w, h)?
@@ -1705,6 +1879,13 @@ impl Engine {
             }
             Operation::HistoryLimit(max_commands) => {
                 self.document.set_max_history_commands(max_commands)?;
+            }
+            Operation::NewCanvas(w, h, dpi, white) => {
+                self.apply(Operation::New(w, h), sequence)?;
+                self.document.initialize_dpi(dpi)?;
+                if white {
+                    self.document.initialize_white_background()?;
+                }
             }
             Operation::NewWhite(w, h) => {
                 self.apply(Operation::New(w, h), sequence)?;
@@ -1946,6 +2127,11 @@ impl Engine {
             let publication = Arc::new(publication);
             if publication.resident_preview.is_none() {
                 self.shared
+                    .transform_preview_assets
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                self.shared
                     .preview_selection
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -2026,15 +2212,16 @@ impl Engine {
         self.publish_document();
         // Capture only after the matching metadata publication is available.
         // A same-tick edit must never pair new pixels with an older publication.
-        for request in self.shared.composition.take_pending() {
+        for mut request in self.shared.composition.take_pending() {
             let result = if request.key.document_generation != self.generation
-                || request.key.revision != self.document.revision()
+                || !request.accepts_revision(self.document.revision())
             {
                 Err(ApiError::new(
                     PAINT_BUSY,
                     "composition document changed before capture",
                 ))
             } else if self.document.transform_active()
+                || self.document.adjustment_active()
                 || self.document.liquify_active()
                 || self.document.layer_move_active()
                 || self.files.running()
@@ -2044,6 +2231,9 @@ impl Engine {
                     "composition during editing session requires CPU",
                 ))
             } else {
+                // Capture key and pixels together. Newer pen input does not starve
+                // an explicitly negotiated latest-snapshot display request.
+                request.key.revision = self.document.revision();
                 super::composition::Service::compile(
                     &request,
                     self.document.dimensions(),
@@ -2238,7 +2428,13 @@ impl Engine {
                     move_trace::point("task.concurrent", trace, other.trace.task as i64);
                 }
             }
-            if let Ok(ticket) = self.pool.submit(priority, move |token| {
+            // Background thumbnails and continuous strokes retain their cadence.
+            let consumer = if index == 0 && !self.document.stroke_active() {
+                self.shared.display_sender.get().cloned()
+            } else {
+                None
+            };
+            if let Ok(ticket) = self.pool.submit_waking(priority, consumer, move |token| {
                 move_trace::point("task.start", trace, 0);
                 let frame = if interactive_move {
                     paint_render::render_interactive(&snapshot, request, &token)
@@ -2508,7 +2704,7 @@ mod actor_tests {
         assert!(!Arc::ptr_eq(&base.frame, &recreated.frame));
     }
     #[test]
-    fn transform_begin_prepares_first_drag_assets_and_keeps_both_selection_sources() {
+    fn transform_begin_defers_pixels_and_keeps_selection_pair_across_geometry_updates() {
         let session = Session::new(128, 128).unwrap();
         let run = |operation| {
             let seq = session.submit(operation).unwrap();
@@ -2526,6 +2722,31 @@ mod actor_tests {
             0,
         ));
         run(Operation::End);
+        let unselected = run(Operation::TransformLayers(
+            vec![session.info().active_layer_id],
+            true,
+        ));
+        let preview = unselected.resident_preview.as_ref().unwrap();
+        assert!(
+            session.shared.preview_assets.lock().unwrap().is_empty(),
+            "unselected BEGIN must publish geometry without encoding legacy pixels"
+        );
+        let bytes = session
+            .transform_resident_assets(preview, 16384, 128 * 1024 * 1024)
+            .unwrap();
+        assert!(Arc::ptr_eq(
+            &bytes,
+            &session
+                .transform_resident_assets(preview, 16384, 128 * 1024 * 1024)
+                .unwrap()
+        ));
+        run(Operation::Transform(PAINT_TRANSFORM_CANCEL, None));
+        assert!(session
+            .shared
+            .transform_preview_assets
+            .lock()
+            .unwrap()
+            .is_empty());
         let shape =
             paint_core::SelectionShape::polygon(vec![[10., 10.], [90., 10.], [90., 90.]], true, 2.)
                 .unwrap();
@@ -2539,20 +2760,24 @@ mod actor_tests {
             true,
         ));
         let identity = publication.resident_preview.as_ref().unwrap();
-        let (prepared_id, prepared) = {
-            let assets = session.shared.preview_assets.lock().unwrap();
-            assert_eq!(assets.len(), 1);
-            assets[0].clone()
-        };
-        assert_ne!(
-            prepared_id, identity.source.id,
-            "initial feathered image differs from moving source"
+        assert!(
+            session.shared.preview_assets.lock().unwrap().is_empty(),
+            "selected BEGIN must not encode images on the actor"
         );
+        let sources = publication.transform_sources.as_ref().unwrap();
+        let prepared_id = sources[0].id;
+        assert_eq!(sources[1].id, identity.source.id);
         let alternate = session
             .resident_alternate_assets(identity.source.id)
             .unwrap();
         assert_eq!(alternate.0, prepared_id);
-        assert!(Arc::ptr_eq(&alternate.1, &prepared));
+        let prepared = alternate.1;
+        let full_identity = session
+            .transform_source_assets(&sources[1], 16384, 64 * 1024 * 1024)
+            .unwrap();
+        let full_moving = session
+            .transform_source_assets(&sources[0], 16384, 64 * 1024 * 1024)
+            .unwrap();
         let identity_bytes = session.resident_assets(identity).unwrap();
         let mut geometry = publication.transform.clone().unwrap();
         for point in &mut geometry.points {
@@ -2565,6 +2790,18 @@ mod actor_tests {
             ));
             let preview = moved.resident_preview.as_ref().unwrap();
             assert_eq!(preview.source.id, prepared_id);
+            assert!(Arc::ptr_eq(
+                &full_identity,
+                &session
+                    .transform_source_assets(&sources[1], 16384, 64 * 1024 * 1024)
+                    .unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                &full_moving,
+                &session
+                    .transform_source_assets(&sources[0], 16384, 64 * 1024 * 1024)
+                    .unwrap()
+            ));
             assert!(Arc::ptr_eq(
                 &prepared,
                 &session.resident_assets(preview).unwrap()

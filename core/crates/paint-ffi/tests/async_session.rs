@@ -28,6 +28,143 @@ macro_rules! dto {
 }
 
 #[test]
+fn selection_pixels_public_validation_fifo_single_history_and_undo() {
+    for kind in 0..=6 {
+        let h = Harness::new(64, 48);
+        unsafe {
+            let mut seq = 99;
+            assert_eq!(
+                paint_session_selection_pixels(h.core, h.session, 7, 1., 0., 0., 0., 1., &mut seq),
+                PAINT_INVALID_ARGUMENT
+            );
+            assert_eq!(seq, 0);
+            assert_eq!(
+                paint_session_selection_pixels(
+                    h.core,
+                    h.session,
+                    kind,
+                    f64::NAN,
+                    0.,
+                    0.,
+                    0.,
+                    1.,
+                    &mut seq
+                ),
+                PAINT_INVALID_ARGUMENT
+            );
+            assert_eq!(seq, 0);
+            let edit = PaintSelectionEdit {
+                action: PAINT_SELECTION_SHAPE,
+                shape: PAINT_SELECTION_RECTANGLE,
+                x: 12.,
+                y: 10.,
+                width: 24.,
+                height: 20.,
+                ..dto!(PaintSelectionEdit)
+            };
+            assert_eq!(
+                paint_session_edit_selection(h.core, h.session, &edit, &mut seq),
+                PAINT_OK
+            );
+            let before = h.wait(seq);
+            assert_eq!(
+                paint_session_selection_pixels(
+                    h.core, h.session, kind, 3., 1., 0., 0., 1., &mut seq
+                ),
+                PAINT_OK
+            );
+            let done = h.wait(seq);
+            assert_eq!(done.last_error_status, PAINT_OK);
+            assert_eq!(done.undo_depth, before.undo_depth + 1);
+            let undo = h.wait(h.submit(PaintCommand {
+                kind: PAINT_COMMAND_UNDO,
+                ..dto!(PaintCommand)
+            }));
+            assert_eq!(undo.last_error_status, PAINT_OK);
+            assert_eq!(undo.undo_depth, before.undo_depth);
+            let redo = h.wait(h.submit(PaintCommand {
+                kind: PAINT_COMMAND_REDO,
+                ..dto!(PaintCommand)
+            }));
+            assert_eq!(redo.last_error_status, PAINT_OK);
+            assert_eq!(redo.undo_depth, done.undo_depth);
+        }
+    }
+}
+
+#[test]
+fn layer_alpha_selection_public_fifo_validation_history_and_full_canvas_all() {
+    let h = Harness::new(64, 64);
+    let stroke = h.wait(h.stroke(20., 20.));
+    unsafe {
+        let mut sequence = 99;
+        assert_eq!(
+            paint_session_select_layer_alpha(h.core, h.session, 1, 4, &mut sequence),
+            PAINT_INVALID_ARGUMENT
+        );
+        assert_eq!(sequence, 0);
+        assert_eq!(
+            paint_session_select_layer_alpha(h.core, h.session, 0, 0, &mut sequence),
+            PAINT_INVALID_ARGUMENT
+        );
+        assert_eq!(sequence, 0);
+        assert_eq!(
+            paint_session_select_layer_alpha(h.core, h.session, 1, 0, &mut sequence),
+            PAINT_OK
+        );
+        let selected = h.wait(sequence);
+        assert_eq!(selected.last_error_status, PAINT_OK);
+        assert_eq!(selected.undo_depth, stroke.undo_depth + 1);
+        let mut step = dto!(PaintSelectionStep);
+        assert_eq!(
+            paint_session_selection_step(h.core, h.session, selected.publication, 0, &mut step),
+            PAINT_OK
+        );
+        assert_eq!(step.shape, PAINT_SELECTION_MASK);
+        assert!(step.width < 64. && step.height < 64.);
+        let undone = h.wait(h.submit(PaintCommand {
+            kind: PAINT_COMMAND_UNDO,
+            ..dto!(PaintCommand)
+        }));
+        assert_eq!(undone.undo_depth, stroke.undo_depth);
+        let redone = h.wait(h.submit(PaintCommand {
+            kind: PAINT_COMMAND_REDO,
+            ..dto!(PaintCommand)
+        }));
+        assert_eq!(redone.undo_depth, selected.undo_depth);
+        assert_eq!(
+            paint_session_select_layer_alpha(h.core, h.session, u64::MAX, 0, &mut sequence),
+            PAINT_OK
+        );
+        let failed = h.wait(sequence);
+        assert_ne!(failed.last_error_status, PAINT_OK);
+        assert_eq!(failed.undo_depth, redone.undo_depth);
+        assert_eq!(failed.revision, redone.revision);
+        let request = PaintSelectionEdit {
+            action: PAINT_SELECTION_ALL,
+            ..dto!(PaintSelectionEdit)
+        };
+        assert_eq!(
+            paint_session_edit_selection(h.core, h.session, &request, &mut sequence),
+            PAINT_OK
+        );
+        let all = h.wait(sequence);
+        // Error metadata retains the most recent failure across later successes.
+        assert_eq!(all.last_error_sequence, failed.last_error_sequence);
+        assert!(all.revision > failed.revision);
+        assert_eq!(
+            paint_session_selection_step(h.core, h.session, all.publication, 0, &mut step),
+            PAINT_OK
+        );
+        assert_eq!(step.shape, PAINT_SELECTION_RECTANGLE);
+        assert_eq!(
+            [step.x, step.y, step.width, step.height],
+            [0., 0., 64., 64.]
+        );
+    }
+}
+
+#[test]
 fn committed_stroke_receipts_are_exact_ordered_and_exclude_noop_cancel_and_failure() {
     let h = Harness::new(80, 40);
     let begin = |x: f64, opacity: f32, layer_id: u64| PaintCommand {
@@ -1200,6 +1337,65 @@ fn run_deferred_transform_packets(selected: bool, nested: bool) {
         );
         assert_eq!(packet.focus, 2);
         assert!(packet.columns <= 145 && packet.rows <= 145);
+        // Selected transforms also expose the bounded split source. Verify
+        // both variants and reject stale generations before reading any pixels.
+        let read_full = |generation, buffer, capacity, required| {
+            paint_session_read_transform_preview_assets(
+                h.core,
+                h.session,
+                generation,
+                packet.source_id,
+                16384,
+                128 * 1024 * 1024,
+                buffer,
+                capacity,
+                required,
+            )
+        };
+        let mut full_required = 0;
+        assert_eq!(
+            read_full(
+                packet.document_generation + 1,
+                ptr::null_mut(),
+                0,
+                &mut full_required
+            ),
+            PAINT_BUSY
+        );
+        assert_eq!(
+            read_full(
+                packet.document_generation,
+                ptr::null_mut(),
+                0,
+                &mut full_required
+            ),
+            PAINT_BUFFER_TOO_SMALL
+        );
+        {
+            assert!((36..=128 * 1024 * 1024).contains(&full_required));
+            let mut full = vec![0; full_required as usize];
+            assert_eq!(
+                read_full(
+                    packet.document_generation,
+                    full.as_mut_ptr(),
+                    full.len() as u64,
+                    &mut full_required
+                ),
+                PAINT_OK
+            );
+            let mut again = vec![0; full_required as usize];
+            assert_eq!(
+                read_full(
+                    packet.document_generation,
+                    again.as_mut_ptr(),
+                    again.len() as u64,
+                    &mut full_required
+                ),
+                PAINT_OK
+            );
+            assert_eq!(full, again);
+        }
+
         let alternate = if selected {
             let mut required = 0;
             let read = |generation, buffer, capacity, required| {
@@ -1674,6 +1870,198 @@ fn resident_move_skips_coarse_cpu_frames_and_restores_full_resolution() {
             PAINT_OK
         );
         assert_eq!((appearance.offset_x, appearance.offset_y), (8, 3));
+    }
+}
+
+#[test]
+fn selected_transform_sources_are_capacity_safe_and_survive_geometry_changes() {
+    let h = Harness::new(128, 96);
+    h.wait(h.stroke(40., 40.));
+    unsafe {
+        let mut seq = 0;
+        let selection = PaintSelectionEdit {
+            width: 96.,
+            height: 72.,
+            antialias: 1,
+            ..dto!(PaintSelectionEdit)
+        };
+        assert_eq!(
+            paint_session_edit_selection(h.core, h.session, &selection, &mut seq),
+            PAINT_OK
+        );
+        let selected = h.wait(seq);
+        let id = selected.active_layer_id;
+        assert_eq!(
+            paint_session_begin_transform_layers_deferred(h.core, h.session, &id, 1, &mut seq),
+            PAINT_OK
+        );
+        let begun = h.wait(seq);
+        let mut info = dto!(PaintResidentPreviewInfo);
+        assert_eq!(
+            paint_session_resident_preview_info(h.core, h.session, &mut info),
+            PAINT_OK
+        );
+        let read = |source, kind, buffer, capacity, required| {
+            paint_session_read_resident_preview(
+                h.core,
+                h.session,
+                info.document_generation,
+                info.revision,
+                source,
+                kind,
+                buffer,
+                capacity,
+                required,
+            )
+        };
+        let mut required = 0;
+        let mut metadata = [0xABu8; 16];
+        assert_eq!(
+            read(info.source_id, 4, ptr::null_mut(), 0, &mut required),
+            PAINT_BUFFER_TOO_SMALL
+        );
+        assert_eq!(required, 16);
+        assert_eq!(
+            read(info.source_id, 4, metadata.as_mut_ptr(), 15, &mut required),
+            PAINT_BUFFER_TOO_SMALL
+        );
+        assert_eq!(metadata, [0xAB; 16]);
+        assert_eq!(
+            read(info.source_id, 4, metadata.as_mut_ptr(), 16, &mut required),
+            PAINT_OK
+        );
+        let moving = u64::from_le_bytes(metadata[..8].try_into().unwrap());
+        let identity = u64::from_le_bytes(metadata[8..].try_into().unwrap());
+        assert_eq!(identity, info.source_id);
+        assert_ne!(moving, identity);
+        assert_ne!(moving, 0);
+        let packet = |source| {
+            let mut size = 0;
+            assert_eq!(
+                paint_session_read_transform_preview_assets(
+                    h.core,
+                    h.session,
+                    info.document_generation,
+                    source,
+                    16384,
+                    8 * 1024 * 1024,
+                    ptr::null_mut(),
+                    0,
+                    &mut size
+                ),
+                PAINT_BUFFER_TOO_SMALL
+            );
+            let mut bytes = vec![0xAB; size as usize];
+            assert_eq!(
+                paint_session_read_transform_preview_assets(
+                    h.core,
+                    h.session,
+                    info.document_generation,
+                    source,
+                    16384,
+                    8 * 1024 * 1024,
+                    bytes.as_mut_ptr(),
+                    size - 1,
+                    &mut size
+                ),
+                PAINT_BUFFER_TOO_SMALL
+            );
+            assert!(bytes.iter().all(|&byte| byte == 0xAB));
+            assert_eq!(
+                paint_session_read_transform_preview_assets(
+                    h.core,
+                    h.session,
+                    info.document_generation,
+                    source,
+                    16384,
+                    8 * 1024 * 1024,
+                    bytes.as_mut_ptr(),
+                    size,
+                    &mut size
+                ),
+                PAINT_OK
+            );
+            bytes
+        };
+        let identity_bytes = packet(identity);
+        let moving_bytes = packet(moving);
+        let mut geometry = dto!(PaintTransform);
+        assert_eq!(
+            paint_session_transform_info(h.core, h.session, begun.publication, &mut geometry),
+            PAINT_OK
+        );
+        for point in geometry.points.chunks_mut(2) {
+            point[0] += 4.;
+        }
+        assert_eq!(
+            paint_session_transform(
+                h.core,
+                h.session,
+                PAINT_TRANSFORM_UPDATE,
+                &geometry,
+                &mut seq
+            ),
+            PAINT_OK
+        );
+        h.wait(seq);
+        assert_eq!(packet(identity), identity_bytes);
+        assert_eq!(packet(moving), moving_bytes);
+        // Static metadata accepts the old active ID; exact-revision geometry does not.
+        assert_eq!(
+            read(identity, 4, metadata.as_mut_ptr(), 16, &mut required),
+            PAINT_OK
+        );
+        assert_eq!(
+            read(identity, 0, metadata.as_mut_ptr(), 16, &mut required),
+            PAINT_BUSY
+        );
+        assert_eq!(required, 0);
+        required = 99;
+        assert_eq!(
+            paint_session_read_transform_preview_assets(
+                h.core,
+                h.session,
+                info.document_generation + 1,
+                identity,
+                16384,
+                8 * 1024 * 1024,
+                ptr::null_mut(),
+                0,
+                &mut required
+            ),
+            PAINT_BUSY
+        );
+        assert_eq!(required, 0);
+        assert_eq!(
+            paint_session_transform(
+                h.core,
+                h.session,
+                PAINT_TRANSFORM_CANCEL,
+                ptr::null(),
+                &mut seq
+            ),
+            PAINT_OK
+        );
+        assert_eq!(h.wait(seq).undo_depth, selected.undo_depth);
+        assert_eq!(
+            read(identity, 4, metadata.as_mut_ptr(), 16, &mut required),
+            PAINT_NOT_FOUND
+        );
+        assert_eq!(
+            paint_session_read_transform_preview_assets(
+                h.core,
+                h.session,
+                info.document_generation,
+                moving,
+                16384,
+                8 * 1024 * 1024,
+                ptr::null_mut(),
+                0,
+                &mut required
+            ),
+            PAINT_NOT_FOUND
+        );
+        assert_eq!(required, 0);
     }
 }
 
@@ -4569,7 +4957,7 @@ fn full_image_flip_abi_pixels_single_history_and_descriptor_validation() {
             paint_session_transform(
                 h.core,
                 h.session,
-                PAINT_TRANSFORM_FLIP_IMAGE_VERTICAL + 1,
+                PAINT_TRANSFORM_ROTATE_IMAGE_CCW + 1,
                 ptr::null(),
                 &mut sequence
             ),
@@ -4625,6 +5013,135 @@ fn full_image_flip_abi_pixels_single_history_and_descriptor_validation() {
                 ..dto!(PaintCommand)
             }));
             assert_eq!(h.pixels(0, h.frame(0, info.revision)), flipped);
+            h.wait(h.submit(PaintCommand {
+                kind: PAINT_COMMAND_UNDO,
+                ..dto!(PaintCommand)
+            }));
+        }
+    }
+}
+
+#[test]
+fn quarter_turn_abi_pixels_single_history_and_descriptor_validation() {
+    let h = Harness::new(33, 19);
+    h.wait(h.submit(PaintCommand {
+        kind: PAINT_COMMAND_BEGIN_STROKE,
+        stroke: PaintStrokeDesc {
+            mode: PAINT_MODE_PAINT,
+            radius: 3.,
+            opacity: 1.,
+            spacing: 0.15,
+            linear_rgba: [1., 0., 0., 0.5],
+            ..dto!(PaintStrokeDesc)
+        },
+        point: PaintPoint {
+            x: 7.,
+            y: 6.,
+            pressure: 1.,
+            tool: PAINT_TOOL_MOUSE,
+            ..dto!(PaintPoint)
+        },
+        ..dto!(PaintCommand)
+    }));
+    let info = h.wait(h.submit(PaintCommand {
+        kind: PAINT_COMMAND_END_STROKE,
+        ..dto!(PaintCommand)
+    }));
+    let capture = |w: u32, height: u32, revision: u64| unsafe {
+        let view = PaintViewport {
+            enabled: 1,
+            width: w as f64,
+            height: height as f64,
+            pixel_width: w,
+            pixel_height: height,
+            document_generation: h.info().document_generation,
+            ..dto!(PaintViewport)
+        };
+        let mut request = 0;
+        assert_eq!(
+            paint_session_set_viewport(h.core, h.session, &view, &mut request),
+            PAINT_OK
+        );
+        let frame = wait(|| {
+            let f = h.frame(0, revision);
+            (f.request_id == request).then_some(f)
+        });
+        h.pixels(0, frame)
+    };
+    let original = capture(33, 19, info.revision);
+    unsafe {
+        let mut sequence = 99;
+        assert_eq!(
+            paint_session_transform(
+                h.core,
+                h.session,
+                PAINT_TRANSFORM_ROTATE_IMAGE_CW,
+                &dto!(PaintTransform),
+                &mut sequence
+            ),
+            PAINT_INVALID_ARGUMENT
+        );
+        assert_eq!(sequence, 0);
+        assert_eq!(
+            paint_session_transform(
+                h.core,
+                h.session,
+                PAINT_TRANSFORM_ROTATE_IMAGE_CCW + 1,
+                ptr::null(),
+                &mut sequence
+            ),
+            PAINT_INVALID_ARGUMENT
+        );
+        assert_eq!(sequence, 0);
+        for kind in [
+            PAINT_TRANSFORM_ROTATE_IMAGE_CW,
+            PAINT_TRANSFORM_ROTATE_IMAGE_CCW,
+        ] {
+            assert_eq!(
+                paint_session_transform(h.core, h.session, kind, ptr::null(), &mut sequence),
+                PAINT_OK
+            );
+            let info = h.wait(sequence);
+            assert_eq!(info.last_error_status, PAINT_OK);
+            assert_eq!(info.undo_depth, 2);
+            assert_eq!(info.flags & PAINT_SESSION_TRANSFORM, 0);
+            let mut entry = dto!(PaintHistoryEntry);
+            assert_eq!(
+                paint_session_history_entry(h.core, h.session, info.publication, 2, &mut entry),
+                PAINT_OK
+            );
+            assert_eq!(
+                entry.kind,
+                if kind == PAINT_TRANSFORM_ROTATE_IMAGE_CW {
+                    PAINT_HISTORY_ROTATE_CW
+                } else {
+                    PAINT_HISTORY_ROTATE_CCW
+                }
+            );
+            let flipped = capture(19, 33, info.revision);
+            for y in 0..33 {
+                for x in 0..19 {
+                    let (sx, sy) = if kind == PAINT_TRANSFORM_ROTATE_IMAGE_CW {
+                        (y, 18 - x)
+                    } else {
+                        (32 - y, x)
+                    };
+                    assert_eq!(
+                        &flipped[(y * 19 + x) * 4..(y * 19 + x + 1) * 4],
+                        &original[(sy * 33 + sx) * 4..(sy * 33 + sx + 1) * 4]
+                    );
+                }
+            }
+            let info = h.wait(h.submit(PaintCommand {
+                kind: PAINT_COMMAND_UNDO,
+                ..dto!(PaintCommand)
+            }));
+            assert_eq!(capture(33, 19, info.revision), original);
+            let info = h.wait(h.submit(PaintCommand {
+                kind: PAINT_COMMAND_REDO,
+                ..dto!(PaintCommand)
+            }));
+            assert_eq!(capture(19, 33, info.revision), flipped);
             h.wait(h.submit(PaintCommand {
                 kind: PAINT_COMMAND_UNDO,
                 ..dto!(PaintCommand)
@@ -5196,5 +5713,72 @@ fn move_preparation_cleanup_is_allowed_during_resident_edits_without_changing_th
                 0
             );
         }
+    }
+}
+
+#[test]
+fn new_canvas_sets_initial_resolution_without_history() {
+    let h = Harness::new(64, 64);
+    for visible in [0, 1] {
+        let state = h.wait(h.submit(PaintCommand {
+            kind: PAINT_COMMAND_NEW_CANVAS,
+            width: 396,
+            height: 165,
+            visible,
+            reserved: [300, 0],
+            ..dto!(PaintCommand)
+        }));
+        assert_eq!(state.undo_depth, 0);
+        let mut dpi = 0;
+        // SAFETY: the harness owns the live session and dpi is writable.
+        let status =
+            unsafe { paint_session_canvas_dpi(h.core, h.session, state.publication, &mut dpi) };
+        assert_eq!(status, PAINT_OK);
+        assert_eq!(dpi, 300);
+    }
+}
+
+#[test]
+fn canvas_resize_publication_dpi_history_and_rejected_input() {
+    let h = Harness::new(70, 65);
+    unsafe {
+        let mut r = dto!(PaintCanvasResize);
+        r.width = 76;
+        r.height = 70;
+        r.x = -3;
+        r.y = -2;
+        r.dpi = 300;
+        r.fill = [1., 0., 0., 1.];
+        let mut seq = 9;
+        r.width = 0;
+        assert_eq!(
+            paint_session_resize_canvas(h.core, h.session, &r, &mut seq),
+            PAINT_INVALID_ARGUMENT
+        );
+        assert_eq!(seq, 0);
+        r.width = 76;
+        assert_eq!(
+            paint_session_resize_canvas(h.core, h.session, &r, &mut seq),
+            PAINT_OK
+        );
+        let state = h.wait(seq);
+        assert_eq!(state.last_error_status, PAINT_OK);
+        assert_eq!((state.width, state.height), (76, 70));
+        let mut dpi = 0;
+        assert_eq!(
+            paint_session_canvas_dpi(h.core, h.session, state.publication, &mut dpi),
+            PAINT_OK
+        );
+        assert_eq!(dpi, 300);
+        let state = h.wait(h.submit(PaintCommand {
+            kind: PAINT_COMMAND_UNDO,
+            ..dto!(PaintCommand)
+        }));
+        assert_eq!((state.width, state.height), (70, 65));
+        assert_eq!(
+            paint_session_canvas_dpi(h.core, h.session, state.publication, &mut dpi),
+            PAINT_OK
+        );
+        assert_eq!(dpi, 72);
     }
 }

@@ -13,7 +13,7 @@ ApplicationWindow {
     visible:true;flags:Qt.Window|Qt.FramelessWindowHint
     x:windowData.x;y:windowData.y;width:windowData.width;height:windowData.height
     minimumWidth:320;minimumHeight:200;color:Theme.strip
-    font.family:Qt.platform.os==="windows"?"Microsoft YaHei UI":"sans-serif";font.pixelSize:10
+    font.pixelSize:10
     property var activeDocument:documents.client(windowData.active)
     readonly property bool multipleDocuments:windowData.documents.length>1
     title:activeDocument?activeDocument.documentName+(activeDocument.modified?" *":""):"DrawVerse"

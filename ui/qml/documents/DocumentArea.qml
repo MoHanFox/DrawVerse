@@ -28,7 +28,7 @@ Rectangle {
     Component.onDestruction:releaseCanvas()
     Connections {target:root.documents;function onGroupsChanged(){root.refresh()}function onDocumentsChanged(){root.refresh()}}
     Rectangle {
-        id:tabs;objectName:"documentTitleRow:"+root.hostId;height:groupData.documents.length?28:0;width:parent.width;color:Theme.strip
+        id:tabs;objectName:"documentTitleRow:"+root.hostId;height:groupData.documents.length?28:0;width:parent.width;color:Theme.documentStrip
         Flickable {
             anchors.left:parent.left;anchors.leftMargin:root.singleFloating?0:8;anchors.right:parent.right;anchors.rightMargin:root.titleControlsWidth;height:parent.height;contentWidth:tabRow.width;clip:true
             Row {

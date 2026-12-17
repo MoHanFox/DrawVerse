@@ -38,11 +38,17 @@ struct PaintSelectionShapeEdit;
 // The only UI-facing core service. Owns no model pointers on the GUI thread.
 class PaintCoreClient final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QVariantList adjustmentHistogram READ adjustmentHistogram NOTIFY stateChanged)
+    Q_PROPERTY(bool adjustmentGpuPreview READ adjustmentGpuPreview NOTIFY stateChanged)
+    Q_PROPERTY(bool adjustmentFailed READ adjustmentFailed NOTIFY stateChanged)
+    Q_PROPERTY(bool adjustmentActive READ adjustmentActive NOTIFY stateChanged)
+    Q_PROPERTY(bool adjustmentBusy READ adjustmentBusy NOTIFY stateChanged)
     Q_PROPERTY(QVariantMap computationProgress READ computationProgress NOTIFY computationProgressChanged)
     Q_PROPERTY(bool longTaskVisible READ longTaskVisible NOTIFY computationProgressChanged)
     Q_PROPERTY(QString tabletInputMode READ tabletInputMode WRITE setTabletInputMode NOTIFY tabletInputSettingsChanged)
     Q_PROPERTY(QString tabletInputBackend READ tabletInputBackend CONSTANT)
     Q_PROPERTY(int longTaskDelay READ longTaskDelay WRITE setLongTaskDelay NOTIFY longTaskDelayChanged)
+    Q_PROPERTY(QVariantMap renderSettings READ renderSettings NOTIFY storageChanged)
     Q_PROPERTY(QVariantMap storageSettings READ storageSettings NOTIFY storageChanged)
     Q_PROPERTY(QVariantMap activeStorageSettings READ activeStorageSettings NOTIFY storageChanged)
     Q_PROPERTY(QVariantMap storageInfo READ storageInfo NOTIFY storageChanged)
@@ -120,6 +126,7 @@ class PaintCoreClient final : public QObject {
     Q_PROPERTY(QVariantList collapsedGroups READ collapsedGroups NOTIFY groupExpansionChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY errorChanged)
     Q_PROPERTY(QColor secondaryBrushColor READ secondaryBrushColor WRITE setSecondaryBrushColor NOTIFY brushChanged)
+    Q_PROPERTY(int documentDpi READ documentDpi NOTIFY stateChanged)
     Q_PROPERTY(QColor brushColor READ brushColor WRITE setBrushColor NOTIFY brushChanged)
     Q_PROPERTY(int brushWriteBlend READ brushWriteBlend WRITE setBrushWriteBlend NOTIFY brushChanged)
     Q_PROPERTY(qreal brushRadius READ brushRadius WRITE setBrushRadius NOTIFY brushChanged)
@@ -212,13 +219,15 @@ public:
     QString settingsFile() const { return m_settingsFile; }
     ~PaintCoreClient() override;
     QVariantMap computationProgress() const {return m_computationProgress;}
-    bool longTaskVisible() const {return !m_closing && m_computationProgress.value("state").toUInt()==1 && m_computationProgress.value("generation").toULongLong()==m_generation && m_computationProgress.value("elapsedMs").toULongLong()>=qulonglong(m_longTaskDelay);}
+    bool longTaskVisible() const {return !m_closing && m_computationProgress.value("state").toUInt()==1 && m_computationProgress.value("phase").toUInt()!=3 && m_computationProgress.value("generation").toULongLong()==m_generation && m_computationProgress.value("elapsedMs").toULongLong()>=qulonglong(m_longTaskDelay);}
     int longTaskDelay() const {return m_longTaskDelay;}
     QString tabletInputMode() const;
     QString tabletInputBackend() const;
     void setTabletInputMode(const QString &mode);
     void setLongTaskDelay(int value);
     void restoreLongTaskDelay(int value);
+    QVariantMap renderSettings() const;
+    Q_INVOKABLE bool saveRenderSettings(int memoryMiB, int gpuMiB);
     QVariantMap storageSettings() const { return m_storageSettings; }
     QVariantMap activeStorageSettings() const { return m_activeStorageSettings; }
     QVariantMap storageInfo() const { return m_storageInfo; }
@@ -229,6 +238,9 @@ public:
     QString computeDevice() const { return m_computeDevice; }
     QString computeStatus() const { return m_computeStatus; }
     bool computeBusy() const { return m_computeBusy; }
+    bool gpuAccelerationEnabled() const { return m_computeDevice != "cpu"; }
+    bool gpuCompositionEnabled() const { return gpuAccelerationEnabled() && compositionDisplayRequested(); }
+    bool residentGpuPreviewEnabled() const { return gpuAccelerationEnabled() && m_residentGpuPreviewAvailable; }
     Q_INVOKABLE void inspectCompute();
     Q_INVOKABLE bool saveComputeDevice(const QString &id);
     Q_INVOKABLE bool saveStorageSettings(const QString &directory, int memoryMiB, int scratchGiB, int reserveMiB);
@@ -239,6 +251,7 @@ public:
     bool modified() const { return m_modified || (m_drawing && !m_liquifyActive); }
     bool fileBusy() const { return m_fileBusy; }
     QString documentName() const;
+    void initializeCanvasMetadata(const QString &name,int dpi) { m_untitledName=name; m_initialDpi=dpi; emit stateChanged(); }
     QUrl documentUrl() const { return m_documentUrl; }
     int documentWidth() const { return m_width; }
     int documentHeight() const { return m_height; }
@@ -299,7 +312,7 @@ public:
     Q_INVOKABLE void activateMarquee();
     Q_INVOKABLE void activateLasso();
     bool moveTool() const { return m_moveTool; }
-    bool layerEditBusy() const { return m_layerMoveActive || m_pendingLayer != 0 || m_pendingCopy != 0; }
+    bool layerEditBusy() const { return m_adjustmentActive || m_layerMoveActive || m_pendingLayer != 0 || m_pendingCopy != 0; }
     void setMoveTool(bool enabled);
     bool selectionEnabled() const { return m_selection.value("enabled").toBool(); }
     QVariantList selectionSteps() const { return m_selection.value("steps").toList(); }
@@ -331,22 +344,26 @@ public:
     void setSelectionTool(int tool);
     Q_INVOKABLE bool editSelection(QRectF rectangle, int shape, int operation);
     Q_INVOKABLE bool selectAll();
+    Q_INVOKABLE bool selectLayerPixels(quint64 id = 0, int operation = 0);
+    Q_INVOKABLE bool selectionPixels(int kind, qreal amount=0, int color=0, qreal opacity=1);
     Q_INVOKABLE bool clearSelection();
     Q_INVOKABLE bool invertSelection();
     const QImage &frame(int view = 0) const { return m_frames[view == 1 ? 1 : 0]; }
     CompositionPacketPtr compositionPacket()const;
-    quint64 compositionHandoffRevision()const{return m_compositionFinalRevision;}
+    quint64 compositionHandoffRevision()const{return std::max(m_compositionFinalRevision,m_adjustmentFinalRevision);}
     void compositionPrimaryAdopted(quint64 generation,quint64 epoch,quint64 revision);
+    void setTransformPreviewLimits(int edge,quint64 availableGpuBytes);
+    void setTransformPreviewDevice(const std::shared_ptr<CompositionCounters> &device){m_transformPreviewDevice=device;}
     void setCompositionPrecisionAvailable(bool available){m_compositionPrecisionAvailable=available;}
     qint64 compositionTargetConfirmedNs()const{return m_compositionTargetNs;}
     QString compositionFallback()const{return m_blendPreviewLayer?QStringLiteral("CPU: blend mode hover preview"):m_compositionTransformCpu?QStringLiteral("CPU: composition transform closure"):(m_compositionEditFallbackReason.isEmpty()?m_compositionFallback:m_compositionEditFallbackReason);}
     void setCompositionDevice(quint64 epoch,bool enabled);
     bool cpuDisplaySuppressed(int view=0)const{return m_cpuViewSuppressed[view==1?1:0];}
-    void setCpuSamplingRequired(bool required){if(required!=m_cpuSamplingRequired){m_cpuSamplingRequired=required;refreshCpuDisplayDemand();}}
-    ResidentPreviewPtr residentPreview() const { return m_residentPreview; }
+    void setCpuSamplingRequired(bool required){if(required && !flushTransformGeometry())return;if(required!=m_cpuSamplingRequired){m_cpuSamplingRequired=required;refreshCpuDisplayDemand();}}
+    ResidentPreviewPtr residentPreview() const { return gpuAccelerationEnabled() ? m_residentPreview : ResidentPreviewPtr{}; }
     ResidentPreviewPtr liquifyPreview() const { return residentPreview(); }
-    ResidentPreviewAssetsPtr movePreparation() const { return m_movePreparation; }
-    void setResidentGpuPreviewAvailable(bool value) { m_residentGpuPreviewAvailable=value; }
+    ResidentPreviewAssetsPtr movePreparation() const { return gpuAccelerationEnabled() ? m_movePreparation : ResidentPreviewAssetsPtr{}; }
+    void setResidentGpuPreviewAvailable(bool value) { if(!value)flushTransformGeometry();m_residentGpuPreviewAvailable=value; }
     void setLiquifyGpuPreviewAvailable(bool value) { setResidentGpuPreviewAvailable(value); }
     QRectF frameRegion(int view = 0) const { return m_regions[view == 1 ? 1 : 0]; }
     quint64 frameRevision(int view = 0) const { return m_frameRevisions[view == 1 ? 1 : 0]; }
@@ -384,6 +401,10 @@ public:
     void finishLayerMove(QPoint delta, bool commit);
     bool layerMoveActive() const { return m_layerMoveActive; }
     bool transformActive() const {return m_transformActive;}
+    Q_PROPERTY(bool transformControlsVisible READ transformControlsVisible NOTIFY transformChanged)
+    bool transformControlsVisible() const {return m_transformActive && !m_transformClosing &&
+        (!m_transformMeshPreview || (m_residentPreview && m_residentPreview->uploads->load()>0 &&
+        (!m_residentPreview->prepared || m_residentPreview->prepared->uploads->load()>0)));}
     bool transformBusy() const {return m_pendingTransform>m_completedSequence;}
     QVariantList transformPoints() const {return m_transformPoints;}
     bool transformWarp() const {return m_transformWarp;}
@@ -397,7 +418,19 @@ public:
     Q_INVOKABLE bool checkpointTransform();
     Q_INVOKABLE bool finishTransform(bool commit);
     Q_INVOKABLE bool rasterizeImage();
+    QVariantList adjustmentHistogram()const{return m_adjustmentHistogram;}
+    bool adjustmentGpuPreview()const{return bool(m_adjustmentBase);}
+    bool adjustmentFailed() const {return m_adjustmentFailed;}
+    bool adjustmentActive() const {return m_adjustmentActive;}
+    bool adjustmentBusy() const {return m_pendingAdjustment!=0;}
+    Q_INVOKABLE bool beginAdjustment(int kind);
+    Q_INVOKABLE bool updateAdjustment(int kind,const QVariantList &lut,qreal hue,qreal saturation,qreal lightness,bool colorize=false);
+    Q_INVOKABLE bool updateAdjustmentControls(int kind,const QVariantMap &values);
+    Q_INVOKABLE bool finishAdjustment(bool commit);
+    int documentDpi() const {return m_documentDpi;}
+    Q_INVOKABLE bool resizeCanvas(int x,int y,int width,int height,int dpi,bool deletePixels,bool selectedColor);
     Q_INVOKABLE bool flipImage(bool horizontal);
+    Q_INVOKABLE bool rotateImage(bool clockwise);
     bool liquifyActive() const {return m_liquifyActive;}
     bool liquifyBusy() const {return m_pendingLiquify!=0 || layerEditBusy();}
     bool liquifyCommitting() const {return m_liquifyCommitting;}
@@ -442,7 +475,7 @@ public:
     QVariantList selectedLayers() const;
     void pruneSelectedLayers();
     /// Eyedropper: sample the composited pixel at document coordinates. Read-only, no history.
-    Q_INVOKABLE QColor sampleDocumentPixel(qreal x, qreal y) const;
+    Q_INVOKABLE QColor sampleDocumentPixel(qreal x, qreal y);
     Q_INVOKABLE void setLayerProperties(quint64 id, bool visible, qreal opacity);
     Q_INVOKABLE bool setLayerFill(quint64 id, qreal fill);
     Q_INVOKABLE bool setLayerBlend(quint64 id, int blend);
@@ -507,6 +540,7 @@ signals:
     void computeChanged();
     void storageFinished(bool success);
     void stateChanged();
+    void canvasResizeFinished(bool success);
     void layerShortcutsChanged();
     void transformChanged();
     void historyScopeChanging(bool liquify);
@@ -532,6 +566,14 @@ signals:
     void fileFinished(bool success);
 private:
     void refreshCpuDisplayDemand();
+    void observeInteractiveEdit(quint64 sequence=0);
+    bool m_adjustmentActive=false,m_adjustmentFailed=false;
+    quint64 m_pendingAdjustment=0,m_adjustmentFinalRevision=0;
+    bool m_adjustmentMaterialized=false,m_adjustmentCommitRequested=false;
+    QVariantList m_adjustmentHistogram;
+    std::unique_ptr<PaintAdjustment> m_adjustmentSettings;
+    bool applyAdjustmentSettings(std::unique_ptr<PaintAdjustment> settings);
+    CompositionPacketPtr m_adjustmentBase,m_adjustmentFrame;
     CompositionPacketPtr m_compositionPacket;
     CompositionPacketPtr m_compositionEditBase,m_compositionEditFrame;
     QVector<quint64> m_compositionEditTargets;
@@ -543,6 +585,12 @@ private:
     bool m_compositionTransform=false,m_compositionFinalFallback=false;
     bool prepareCompositionTransform();
     void refreshCompositionTransform(const PaintTransform *geometry=nullptr);
+    bool preferTransformMeshPreview() const;
+    bool refreshTransformMeshPreview(const PaintTransform *geometry=nullptr);
+    bool flushTransformGeometry();
+    std::weak_ptr<CompositionCounters> m_transformPreviewDevice;
+    bool m_transformMeshPreview=false,m_transformMeshDirty=false;
+    quint64 m_transformMeshGeometry=0;
     bool prepareCompositionMove(bool pick);
     void refreshCompositionMove();
     void clearCompositionEdit();
@@ -603,15 +651,20 @@ private:
     bool synchronizeBrushCatalog(const QByteArray &state);
     bool m_ready = false, m_drawing = false, m_closing = false, m_modified = false, m_dropStroke = false;
     bool m_fileBusy = false, m_fileOpening = false, m_backendFailed = false;
+    QString m_untitledName;
+    int m_initialDpi=72;
     QUrl m_documentUrl, m_sourceUrl, m_fileUrl;
     quint64 m_fileId = 0;
     int m_width = 960, m_height = 640, m_undo = 0, m_redo = 0;
     quint64 m_active = 1;
     quint64 m_generation = 0, m_revision = 0, m_pendingNew = 0, m_pendingMutation = 0;
     int m_nextDefaultLayer = 1;
+    bool layerContentVisible(quint64 id) const;
+    bool selectedContentVisible() const;
     bool submitLayerAction(quint32 kind, const QByteArray &bytes = {});
     quint64 m_pendingCopy = 0;
     quint64 m_pendingLayer = 0;
+    quint64 m_pendingCanvasResize = 0;
     /// Sequence of an in-flight lasso/wand selection edit; non-zero keeps layer edits busy.
 
     QVariantList m_layers;
@@ -623,6 +676,7 @@ private:
     bool dropLayers(const QList<quint64> &ids, quint64 target, int placement);
     QString m_error;
     QColor m_secondaryColor=Qt::white;
+    int m_documentDpi=72;
     QColor m_color{"#2ea99d"};
     // Colour of the stroke in progress: recent colours only advance on a committed stroke.
     QColor m_strokeColor;
@@ -650,8 +704,12 @@ private:
     bool m_layerMoveGpuPresentation=false;
     quint64 m_layerMoveSource=0;
     ResidentPreviewPtr m_layerMoveAnchor;
+    bool m_transformClosing=false;
     bool m_transformActive=false,m_transformWarp=false,m_transformPublished=false,m_transformLinked=true;
     QVariantList m_transformInitialPoints;
+    bool m_transformInitialWarp=false;
+    int m_transformInitialInterpolation=2;
+    qreal m_transformInitialSkewH=0,m_transformInitialSkewV=0;
     qreal m_transformSkewH=0,m_transformSkewV=0;
     int m_transformInterpolation=2,m_transformReference=4;
     quint64 m_pendingTransform=0,m_lastTransform=0;

@@ -76,7 +76,7 @@ bool validScatter(const QJsonObject &data){
 }
 QVariantMap defaultDevice(){return {{"angleControl","fixed"},{"tiltRoundness",false},{"minimumRoundness",.01}};}
 bool validDevice(const QJsonObject &data){
-    const QStringList controls={"fixed","direction","pen-rotation","tilt"};
+    const QStringList controls={"fixed","direction","pen-rotation","tilt","initial-direction"};
     const auto value=data.value("minimumRoundness");const auto minimum=value.toDouble(-1);
     return data.size()==3 && data.value("angleControl").isString() && controls.contains(data.value("angleControl").toString()) && data.value("tiltRoundness").isBool() && value.isDouble() && std::isfinite(minimum) && minimum>=.01 && minimum<=1;
 }
@@ -562,7 +562,10 @@ bool BrushLibrary::useColor(const QString &color) {
     m_recentColors.prepend(normalized);
     while(m_recentColors.size()>12)m_recentColors.removeLast();
     emit recentColorsChanged();
-    queuePersistence();
+    // Recent swatches change neither preset arrays nor the executing catalog.
+    m_snapshotCache.clear();
+    if(!m_snapshotObjectCache.isEmpty())m_snapshotObjectCache["recentColors"]=QJsonArray::fromStringList(m_recentColors);
+    m_persistTimer.start();
     return true;
 }
 int BrushLibrary::index(const QString &id) const {for(int i=0;i<m_presets.size();++i)if(m_presets[i].id==id)return i;return -1;}
@@ -1093,11 +1096,22 @@ QVariantMap BrushLibrary::previewParameters(const Preset &p) {
     return {{"spacing",p.spacing},{"tip",tip}};
 }
 void BrushLibrary::refreshPreviewInputs(Preset &p) {
+    if(m_previewEditing){m_deferredPreviewIds.insert(p.id);return;}
     auto inputs=previewParameters(p);
     if(p.previewInputs==inputs)return;
     p.previewInputs=std::move(inputs);p.preview.clear();p.error.clear();p.token=++m_nextToken;p.requested=0;
 }
+void BrushLibrary::setPreviewEditing(bool editing) {
+    if(m_previewEditing==editing)return;
+    m_previewEditing=editing;
+    if(editing)return;
+    const auto changed=m_deferredPreviewIds;m_deferredPreviewIds.clear();
+    for(const auto &id:changed){const int at=index(id);if(at>=0)refreshPreviewInputs(m_presets[at]);}
+    emit selectedPreviewChanged();emit settingsChanged();
+    requestPreview(m_selected);
+}
 void BrushLibrary::requestPreview(const QString &id) {
+    if(m_previewEditing)return;
     const int i=index(id);if(i<0)return;auto &p=m_presets[i];
     if(!p.preview.isEmpty() || !p.error.isEmpty() || p.requested==p.token)return;
     p.previewInputs=previewParameters(p);p.requested=p.token;
@@ -1715,8 +1729,10 @@ bool BrushLibrary::restoreSelectionOnly(const QJsonObject &root,bool preserveSel
         for(int i=0;i<targets.size();++i){auto target=targets[i].toObject();if(!patch(target,incoming[i].toObject()))return false;targets[i]=target;}
         isolated["profiles"]=targets;expected["toolIsolation"]=isolated;
         expected["colorState"]=root.value("colorState");
+        expected["recentColors"]=root.value("recentColors");
     }
     if(expected!=root)return false;
+    const bool recentChanged=sharedParameters && expected.value("recentColors")!=m_snapshotObjectCache.value("recentColors");
     QStringList parameterChanges;
     const bool colorsChanged=sharedParameters && (m_foregroundColor!=QColor(root.value("colorState").toObject().value("foreground").toString()) || m_backgroundColor!=QColor(root.value("colorState").toObject().value("background").toString()));
     if(sharedParameters) {
@@ -1732,6 +1748,7 @@ bool BrushLibrary::restoreSelectionOnly(const QJsonObject &root,bool preserveSel
         }
         m_foregroundColor=QColor(root.value("colorState").toObject().value("foreground").toString());m_backgroundColor=QColor(root.value("colorState").toObject().value("background").toString());
     }
+    if(recentChanged){m_recentColors.clear();for(const auto &value:root.value("recentColors").toArray())m_recentColors.append(value.toString());}
     const bool changed=m_selected!=selected.toString();
     m_selected=selected.toString();
     for(int i=0;i<3;++i)m_toolProfiles[i].selected=selections[i].toString();
@@ -1741,6 +1758,7 @@ bool BrushLibrary::restoreSelectionOnly(const QJsonObject &root,bool preserveSel
     if(changed || !parameterChanges.isEmpty())m_catalogCache.clear();
     if(!parameterChanges.isEmpty())m_catalogObjectCache={};
     if(colorsChanged)emit activeColorsChanged();
+    if(recentChanged)emit recentColorsChanged();
     if(changed || !parameterChanges.isEmpty()){emit settingsChanged();emit selectedPreviewChanged();}
     for(const auto &id:parameterChanges)emit presetChanged(id);
     if(selectionChangedValue)emit selectionChanged();

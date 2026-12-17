@@ -3,21 +3,35 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Dialogs as FileDialogs
 import "../theme"
+import "../controls"
 
-Dialog {
+SettingsDialog {
     id: root
     objectName: "preferencesDialog"
     title: "首选项"
-    modal: true
-    parent: Overlay.overlay
-    anchors.centerIn: parent
-    width: 640
-    implicitHeight: 520
+    signal shortcutsRequested()
     property int section: 0
-    onOpened: {
+    property string selectedComputeDevice: "auto"
+    readonly property var sections: [
+        { name:"性能", icon:"settings", page:0 },
+        { name:"暂存盘", icon:"folder", page:4 },
+        { name:"历史", icon:"history", page:1 },
+        { name:"界面", icon:"dock", page:2 },
+        { name:"偏好", label:"手绘板与笔刷", icon:"brush", page:3 }
+    ]
+    onSectionChanged: viewport.contentY = 0
+    function syncComputeSelection() {
+        if (computeDevice)computeDevice.currentIndex = computeDevice.indexOfValue(root.selectedComputeDevice)
+    }
+    onSelectedComputeDeviceChanged: syncComputeSelection()
+    onPresented: {
+        renderMemory.value = PaintClient.renderSettings.memoryMiB
+        renderGpu.value = PaintClient.renderSettings.gpuMiB
         const values = PaintClient.storageSettings
         storageDirectory.text = values.directory || ""
-        storageMemory.currentIndex = Math.max(0, storageMemory.options.indexOf(Number(values.memoryMiB || 256)))
+        storageMemory.value = Number(values.memoryMiB)
+        selectedComputeDevice = PaintClient.computeDevice
+        syncComputeSelection()
         storageScratch.value = Number(values.scratchGiB || 8)
         storageReserve.value = values.reserveMiB === undefined ? 512 : Number(values.reserveMiB)
         historyLimit.value = PaintClient.historyLimit
@@ -25,174 +39,224 @@ Dialog {
         PaintClient.inspectStorage()
         PaintClient.inspectCompute()
     }
-    contentItem: ColumnLayout {
+    component Heading: Label {
+        font.pixelSize: 12
+        font.weight: Font.Medium
+        color: Theme.strongText
+    }
+    component Note: Label {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        wrapMode: Text.Wrap
+        font.pixelSize: 10
+        color: Theme.muted
+        lineHeight: 1.25
+    }
+    component Rule: Rectangle {
+        Layout.fillWidth: true
+        Layout.topMargin: 5; Layout.bottomMargin: 5
+        implicitHeight: 1; color: Theme.hover
+    }
+    component Option: CompactComboBox {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        implicitHeight: 30; leftPadding: 10
+        font.pixelSize: 11
+        background: Rectangle { color: Theme.raised; radius: 5; border.color: parent.popup.visible || parent.hovered ? Theme.controlEdge : Theme.menuRule }
+    }
+    component Amount: RowLayout {
+        property alias value: box.value
+        property alias from: box.from
+        property alias to: box.to
+        property alias stepSize: box.stepSize
+        required property string label
+        required property string unit
+        Layout.fillWidth: true
         spacing: 10
+        Label {id:valueCaption; text: parent.label; color: Theme.text; Layout.fillWidth: true }
+        CompactSpinBox {scrubLabel: valueCaption;
+            id: box
+            Accessible.name: parent.label
+            editable: true
+            font.pixelSize: 11
+            Layout.preferredWidth: 126; implicitHeight: 28
+            background: Rectangle { color: Theme.field; border.color: Theme.fieldEdge; radius: 5 }
+        }
+        Label { text: parent.unit; color: Theme.muted; Layout.preferredWidth: 30; font.pixelSize: 10 }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 18
+        anchors.topMargin: 56
+        spacing: 14
         RowLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 12
-            // Left sidebar: one entry per preference category.
-            Rectangle {
-                Layout.preferredWidth: 132; Layout.fillHeight: true
-                color: Theme.background; radius: 4; border.color: Theme.line
-                ColumnLayout {
-                    anchors.fill: parent; anchors.margins: 6; spacing: 4
-                    Repeater {
-                        model: ["性能", "历史", "界面", "偏好"]
-                        Button {
-                            required property int index
-                            required property string modelData
-                            objectName: "preferencesSection:" + modelData
-                            Layout.fillWidth: true; implicitHeight: 26; padding: 4
-                            text: modelData; font.pixelSize: 9
-                            checkable: true; checked: root.section === index
-                            palette.windowText: Theme.text
-                            background: Rectangle { color: parent.checked || parent.hovered ? Theme.selected : "transparent"; border.color: Theme.line; radius: 2 }
-                            contentItem: Text { text: parent.text; color: Theme.text; font.pixelSize: 9; verticalAlignment: Text.AlignVCenter; horizontalAlignment: Text.AlignLeft; leftPadding: 6 }
-                            onClicked: root.section = index
-                        }
-                    }
-                    Item { Layout.fillHeight: true }
-                }
-            }
-            // Right pane: only the selected category's controls, grouped and divided by rules.
-            Flickable {
-                Layout.fillWidth: true; Layout.fillHeight: true
-                clip: true; contentWidth: width; contentHeight: pane.implicitHeight
-                ScrollBar.vertical: ScrollBar { width: 6 }
-                ColumnLayout {
-                    id: pane
-                    width: parent.width; spacing: 10
-                    StackLayout {
-                        currentIndex: root.section
+            Layout.fillWidth: true; Layout.fillHeight: true
+            spacing: 14
+            ColumnLayout {
+                Layout.preferredWidth: 136; Layout.maximumWidth: 136
+                Layout.fillHeight: true
+                spacing: 4
+                Repeater {
+                    model: root.sections
+                    delegate: SettingsButton {
+                        id: nav
+                        required property var modelData
+                        objectName: "preferencesSection:" + modelData.name
                         Layout.fillWidth: true
-                        // 1) Performance: the working scratch-disk and cache settings plus stubs.
-                        ColumnLayout {
-                            spacing: 8
-                            Label { text: "计算硬件"; font.pixelSize: 10; color: Theme.accent }
-                            ComboBox {
-                                id: computeDevice; objectName: "computeDevice"
-                                Layout.fillWidth: true
-                                model: PaintClient.computeHardware
-                                textRole: "name"; valueRole: "id"
-                                enabled: !PaintClient.computeBusy && !PaintClient.drawing && !PaintClient.liquifyActive && !PaintClient.transformActive
-                                currentIndex: Math.max(0, indexOfValue(PaintClient.computeDevice))
+                        implicitHeight: 34
+                        flatAction: true
+                        text: modelData.label || modelData.name
+                        checked: root.section === modelData.page
+                        onClicked: root.section = modelData.page
+                        contentItem: Row {
+                            spacing: 10
+                            Icon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 15; height: 15; name: nav.modelData.icon
+                                color: nav.checked ? Theme.strongText : Theme.muted
                             }
                             Label {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: nav.text
+                                color: nav.checked || nav.hovered ? Theme.strongText : Theme.text
+                            }
+                        }
+                    }
+                }
+                Item { Layout.fillHeight: true }
+                SettingsButton {
+                    objectName: "preferencesShortcuts"
+                    Layout.fillWidth: true
+                    text: "键盘快捷键…"
+                    onClicked: root.shortcutsRequested()
+                }
+            }
+            Rectangle {
+                Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 500
+                color: Theme.background; radius: 5
+                Flickable {
+                    id: viewport
+                    objectName: "preferencesViewport"
+                    anchors.fill: parent; anchors.margins: 8
+                    clip: true
+                    contentWidth: width; contentHeight: pane.implicitHeight + 20
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ScrollBar { width: 6 }
+                    ColumnLayout {
+                        id: pane
+                        x: 12; y: 10; width: viewport.width - 24
+                        spacing: 0
+                        ColumnLayout {
+                            visible: root.section === 0
+                            Layout.fillWidth: true; spacing: 10
+                            Heading { text: "计算设备" }
+                            Option {
+                                id: computeDevice
+                                objectName: "computeDevice"
+                                model: PaintClient.computeHardware
+                                textRole: "name"; valueRole: "id"
+                                enabled: !PaintClient.computeBusy && !PaintClient.drawing && !PaintClient.liquifyActive && !PaintClient.transformActive && !PaintClient.layerEditBusy
+                                currentIndex: -1
+                                onModelChanged: Qt.callLater(root.syncComputeSelection)
+                                onCountChanged: Qt.callLater(root.syncComputeSelection)
+                                displayText: currentIndex >= 0 ? currentText : (count === 0 ? "正在读取计算硬件…" : "已保存的设备暂不可用")
+                                onActivated: root.selectedComputeDevice = currentValue
+                            }
+                            Note {
                                 objectName: "computeStatus"
-                                Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 9; color: Theme.muted
-                                text: PaintClient.computeStatus + "\n加速液化计算。硬件不可用时自动使用 CPU；原图与撤销记录保持。"
+                                text: "当前使用 " + PaintClient.computeStatus + "\n用于液化计算、画布及图层渲染与合成。保存后在各文档空闲时生效，无需重启。"
                             }
-                            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
-                            RowLayout {
-                                Layout.fillWidth:true
-                                Label {text:"长任务进度延迟";color:Theme.text;font.pixelSize:9;Layout.fillWidth:true}
-                                SpinBox {id:taskProgressDelay;objectName:"taskProgressDelay";from:0;to:10000;stepSize:100;editable:true}
-                                Label {text:"毫秒";color:Theme.muted;font.pixelSize:9}
-                            }
-                            Label {text:"计算超过此时间才显示进度；0 为立即显示。";color:Theme.muted;font.pixelSize:8;Layout.fillWidth:true}
-                            Label { text: "存储与缓存"; font.pixelSize: 10; color: Theme.accent }
-                            GridLayout {
-                                columns: 2; columnSpacing: 12; rowSpacing: 8; Layout.fillWidth: true
-                                Label { text: "像素驻留缓存"; color: Theme.text; font.pixelSize: 9 }
-                                ComboBox {
-                                    id: storageMemory; objectName: "storageMemory"
-                                    property var options: [64, 128, 256, 512, 1024]
-                                    model: ["64 MiB", "128 MiB", "256 MiB", "512 MiB", "1024 MiB"]
-                                    Layout.fillWidth: true; enabled: !PaintClient.storageBusy
-                                }
-                                Label { text: "单文档瓦片暂存上限"; color: Theme.text; font.pixelSize: 9 }
-                                SpinBox { id: storageScratch; objectName: "storageScratch"; from: 1; to: 64; editable: true; Layout.fillWidth: true; enabled: !PaintClient.storageBusy }
-                                Label { text: "保留磁盘空闲空间"; color: Theme.text; font.pixelSize: 9 }
-                                SpinBox { id: storageReserve; objectName: "storageReserve"; from: 0; to: 16384; editable: true; stepSize: 256; Layout.fillWidth: true; enabled: !PaintClient.storageBusy }
-                                Label { text: "暂存目录"; color: Theme.text; font.pixelSize: 9 }
-                                TextField { id: storageDirectory; objectName: "storageDirectory"; placeholderText: "默认：" + (PaintClient.storageInfo.systemDirectory || "系统临时目录"); Layout.fillWidth: true; enabled: !PaintClient.storageBusy; selectByMouse: true }
+                            Rule {}
+                            Heading { text: "渲染内存" }
+                            Amount { id: renderMemory; label: "内存预算"; unit: "MiB"; from: 512; to: 1048576; stepSize: 256 }
+                            Amount { id: renderGpu; label: "显存预算"; unit: "MiB"; from: 0; to: 1048576; stepSize: 128 }
+                            Note { text: "显存设为 0 时自动分配。内存预算在下次启动时生效。" }
+                            Rule {}
+                            Heading { text: "任务反馈" }
+                            Amount { id: taskProgressDelay; objectName: "taskProgressDelay"; label: "显示进度的延迟"; unit: "毫秒"; from: 0; to: 10000; stepSize: 100 }
+                            Note { text: "任务耗时超过此值才显示进度。设为 0 可立即显示。" }
+                        }
+                        ColumnLayout {
+                            visible: root.section === 4
+                            Layout.fillWidth: true; spacing: 10
+                            Heading { text: "暂存目录" }
+                            CompactTextField {
+                                id: storageDirectory; objectName: "storageDirectory"
+                                placeholderText: "默认：" + (PaintClient.storageInfo.systemDirectory || "系统临时目录")
+                                placeholderTextColor: Theme.muted
+                                horizontalAlignment: Text.AlignLeft
+                                Layout.fillWidth: true; Layout.minimumWidth: 0
+                                implicitHeight: 30; leftPadding: 10; rightPadding: 10; font.pixelSize: 11
+                                enabled: !PaintClient.storageBusy
+                                background: Rectangle { radius: 6; color: Theme.input }
                             }
                             RowLayout {
                                 Layout.alignment: Qt.AlignRight
-                                Button { objectName: "useSystemStorageDirectory"; text: "使用系统目录"; enabled: !PaintClient.storageBusy; onClicked: storageDirectory.text = "" }
-                                Button { text: "选择目录…"; enabled: !PaintClient.storageBusy; onClicked: folder.open() }
+                                SettingsButton { objectName: "useSystemStorageDirectory"; text: "使用系统目录"; enabled: !PaintClient.storageBusy; onClicked: storageDirectory.text = "" }
+                                SettingsButton { text: "选择目录…"; enabled: !PaintClient.storageBusy; onClicked: folder.open() }
                             }
-                            Label {
-                                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 8
-                                text: PaintClient.storageBusy ? "正在检查暂存盘…" : PaintClient.storageMessage.length > 0 ? PaintClient.storageMessage
-                                    : PaintClient.storageInfo.availableGiB === undefined ? "存储设置保存后，下次启动生效。"
-                                    : "目录所在盘可用 " + Number(PaintClient.storageInfo.availableGiB).toFixed(2) + " GiB；本次检查清理 " + Number(PaintClient.storageInfo.removedRuns || 0) + " 个残留目录。"
+                            Note {
+                                text: PaintClient.storageBusy ? "正在检查暂存盘…" : PaintClient.storageMessage ||
+                                      (PaintClient.storageInfo.availableGiB === undefined ? "暂存设置在下次启动时生效。"
+                                       : "当前磁盘可用 " + Number(PaintClient.storageInfo.availableGiB).toFixed(2) + " GiB，已清理 " + Number(PaintClient.storageInfo.removedRuns || 0) + " 个残留目录。")
                             }
-                            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
+                            Rule {}
+                            Heading { text: "缓存与空间" }
+                            Amount { id: storageMemory; objectName: "storageMemory"; label: "图块缓存"; unit: "MiB"; from: 64; to: 1048576; stepSize: 256; enabled: !PaintClient.storageBusy }
+                            Amount { id: storageScratch; objectName: "storageScratch"; label: "单文档瓦片暂存上限"; unit: "GiB"; from: 1; to: 64; enabled: !PaintClient.storageBusy }
+                            Amount { id: storageReserve; objectName: "storageReserve"; label: "预留磁盘空间"; unit: "MiB"; from: 0; to: 16384; stepSize: 256; enabled: !PaintClient.storageBusy }
+                            Note { text: "暂存目录和缓存设置保存后，下次启动生效。" }
                         }
-                        // 2) History: the working record limit plus stubs.
                         ColumnLayout {
-                            spacing: 8
-                            Label { text: "记录"; font.pixelSize: 10; color: Theme.accent }
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Label { text: "最大记录"; color: Theme.text; font.pixelSize: 9; Layout.fillWidth: true }
-                                SpinBox { id: historyLimit; objectName: "historyLimit"; from: 60; to: 1000; stepSize: 10; editable: true; implicitWidth: 110; enabled: !PaintClient.drawing }
-                                Button {
-                                    text: "应用"; enabled: !PaintClient.drawing
-                                    onClicked: { PaintClient.historyLimit = historyLimit.value; PaintClient.applyHistoryLimit() }
-                                }
+                            visible: root.section === 1
+                            Layout.fillWidth: true; spacing: 12
+                            Heading { text: "撤销与重做" }
+                            Amount { id: historyLimit; objectName: "historyLimit"; label: "历史记录上限"; unit: "步"; from: 60; to: 1000; stepSize: 10; enabled: !PaintClient.drawing }
+                            Note { text: "应用后会裁剪已打开文档中超出上限的最早记录。裁剪后的边界不再显示为“初始状态”。" }
+                            SettingsButton {
+                                text: "立即应用上限"; enabled: !PaintClient.drawing
+                                onClicked: { PaintClient.historyLimit = historyLimit.value; PaintClient.applyHistoryLimit() }
                             }
-                            Label {
-                                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 8
-                                text: "已在打开的文档上生效：超出上限的最旧记录会被裁剪，裁剪后的边界不再显示为“初始状态”。"
-                            }
-                            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
                         }
-                        // 3) Interface.
                         ColumnLayout {
-                            spacing: 8
-                            Label { text: "界面"; font.pixelSize: 10; color: Theme.accent }
-                            CheckBox {
+                            visible: root.section === 2
+                            Layout.fillWidth: true; spacing: 12
+                            Heading { text: "工作区" }
+                            CompactCheckBox {
                                 objectName: "developerConsoleToggle"
                                 text: "开发者控制台"
+                                font.pixelSize: 11
                                 checked: Workspace.developerConsole
                                 onToggled: Workspace.developerConsole = checked
                             }
-                            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
+                            Note { text: "显示或隐藏开发者控制台。更改立即生效。" }
                         }
                         ColumnLayout {
-                            spacing: 8
-                            Label { text: "手绘板输入"; font.pixelSize: 10; color: Theme.accent }
-                            ComboBox {
-                                objectName: "tabletInputApi"; Layout.fillWidth: true
-                                property var modes: ["auto", "windows-ink", "wintab"]
-                                model: ["自动（优先 WinTab，未检测到驱动则使用 Windows Ink）", "Windows Ink", "WinTab（适用于驱动关闭 Windows Ink）"]
-                                currentIndex: Math.max(0,modes.indexOf(PaintClient.tabletInputMode))
+                            visible: root.section === 3
+                            Layout.fillWidth: true; spacing: 12
+                            Heading { text: "手绘板输入" }
+                            Option {
+                                objectName: "tabletInputApi"
+                                readonly property var modes: ["auto", "windows-ink", "wintab"]
+                                model: ["自动（优先 WinTab）", "Windows Ink", "WinTab"]
+                                currentIndex: Math.max(0, modes.indexOf(PaintClient.tabletInputMode))
                                 onActivated: PaintClient.tabletInputMode = modes[currentIndex]
                             }
-                            Label {
-                                objectName: "tabletInputStatus"; Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 8
-                                text: "当前输入："+PaintClient.tabletInputBackend+"。更改后重启生效。WinTab 需要手绘板驱动提供支持。"
+                            Note {
+                                objectName: "tabletInputStatus"
+                                text: "当前输入 " + PaintClient.tabletInputBackend + "。更改后重启生效。自动模式在 WinTab 驱动不可用时使用 Windows Ink。"
                             }
-                            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
-                            Label { text: "笔刷系统"; font.pixelSize: 10; color: Theme.accent }
-                            Label { text: "笔刷系统隔离"; font.pixelSize: 9; color: Theme.text }
-                            ComboBox {
+                            Rule {}
+                            Heading { text: "画笔、橡皮与涂抹" }
+                            Option {
                                 objectName: "brushToolIsolation"
-                                Layout.fillWidth: true
-                                model: ["不隔离（共用笔刷参数）", "仅大小、不透明度、流量", "隔离（三个工具各自设置）"]
+                                model: ["共用笔刷参数", "仅独立设置大小、不透明度和流量", "各自独立设置全部参数"]
                                 currentIndex: PaintClient.brushLibrary.toolIsolation
                                 enabled: !PaintClient.drawing && PaintClient.brushLibraryReady
                                 onActivated: PaintClient.brushLibrary.toolIsolation = currentIndex
                             }
-                            Label {
-                                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 8
-                                text: "切换隔离级别时，以当前参数初始化三套设置。三个工具始终分别记住所选笔刷。笔刷名称、分组和资源库保持共用。设置自动保存。"
-                            }
-                        }
-                    }
-                    // Pending preferences carry their own "待支持" badge and are never interactive.
-                    Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
-                    Repeater {
-                        model: ["GPU 画布合成与多屏显示", "内存上限（文档自动回收）", "记录条数按总字节上限（自动压缩）", "主题与强调色", "界面缩放与字体", "快捷键自定义", "数位板映射"]
-                        component Pending: RowLayout {
-                            id: pendingRow
-                            required property string modelData
-                            Layout.fillWidth: true; spacing: 8
-                            Label { text: pendingRow.modelData; color: Theme.disabled; font.pixelSize: 9; Layout.fillWidth: true; elide: Text.ElideRight }
-                            Label { text: "待支持"; color: Theme.disabled; font.pixelSize: 8 }
+                            Note { text: "切换时用当前参数初始化三个工具。每个工具始终记住自己的笔刷，名称、分组和资源库共用。" }
                         }
                     }
                 }
@@ -200,22 +264,27 @@ Dialog {
         }
         RowLayout {
             Layout.fillWidth: true
-            Label {
-                Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 8
-                text: "标注“待支持”的项目尚未实现，不能设置。"
+            spacing: 12
+            Layout.topMargin: 4
+            Note {
+                text: PaintClient.storageBusy || PaintClient.computeBusy ? "正在处理设置…"
+                    : PaintClient.storageMessage || (root.section === 2 || root.section === 3 ? "本页更改自动保存" : "保存设置会应用所有页面的更改")
             }
-            Button {
+            SettingsButton { horizontalPadding: 17; text: "关闭"; onClicked: root.close() }
+            SettingsButton {
+                primary: true
+                horizontalPadding: 17
                 objectName: "saveStorageSettings"; text: "保存设置"; enabled: !PaintClient.storageBusy && !PaintClient.computeBusy && !PaintClient.drawing
                 onClicked: {
+                    PaintClient.saveRenderSettings(renderMemory.value, renderGpu.value)
                     PaintClient.historyLimit = historyLimit.value
                     PaintClient.longTaskDelay = taskProgressDelay.value
-                    PaintClient.saveStorageSettings(storageDirectory.text, storageMemory.options[storageMemory.currentIndex], storageScratch.value, storageReserve.value)
+                    PaintClient.saveStorageSettings(storageDirectory.text, storageMemory.value, storageScratch.value, storageReserve.value)
                     PaintClient.applyHistoryLimit()
-                    if (computeDevice.currentValue !== undefined && computeDevice.currentValue !== PaintClient.computeDevice)
-                        PaintClient.saveComputeDevice(computeDevice.currentValue)
+                    if (root.selectedComputeDevice !== PaintClient.computeDevice)
+                        PaintClient.saveComputeDevice(root.selectedComputeDevice)
                 }
             }
-            Button { text: "关闭"; onClicked: root.close() }
         }
     }
     FileDialogs.FolderDialog {

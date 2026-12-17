@@ -1,92 +1,203 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import DrawVerse 1.0
+import "../controls"
 import "../theme"
 
-// Read-only list of the shortcuts the application really binds today. Editing them is not
-// implemented, so the footer says so instead of offering controls that would do nothing.
-Dialog {
+SettingsDialog {
     id: root
     objectName: "keyboardShortcutsDialog"
     title: "键盘快捷键"
-    modal: true
-    parent: Overlay.overlay
-    anchors.centerIn: parent
-    width: 520
-    implicitHeight: 460
-    // Only the key column carries an objectName; the labels are plain text next to it.
-    readonly property var rows: [
-        ["文档", "新建画布", "Ctrl+N"],
-        ["文档", "打开…", "Ctrl+O"],
-        ["文档", "保存", "Ctrl+S"],
-        ["文档", "另存为 OpenRaster…", "Ctrl+Shift+S"],
-        ["编辑", "撤销", "Ctrl+Z"],
-        ["编辑", "重做", "Ctrl+Shift+Z"],
-        ["编辑", "自由变换", "Ctrl+T"],
-        ["视图", "放大／缩小画布", "Ctrl++ / Ctrl+-"],
-        ["变换", "确认／取消变换", "Enter / Esc"],
-        ["变换", "微调／快速微调", "方向键 / Shift+方向键"],
-        ["编辑", "首选项…", "Ctrl+K"],
-        ["编辑", "创建／释放剪贴蒙版", "Ctrl+Alt+G"],
-        ["图层", "拷贝／粘贴图层与组", "Ctrl+C / Ctrl+V"],
-        ["图层", "剪切图层／选区内容", "Ctrl+X"],
-        ["图层", "复制图层", "Ctrl+J"],
-        ["图层", "向下合并／合并图层／合并组", "Ctrl+E"],
-        ["图层", "从图层创建组", "Ctrl+G"],
-        ["图层", "删除图层／当前蒙版", "Delete"],
-        ["选择", "矩形选框", "M"],
-        ["选择", "椭圆选框", "Shift+M"],
-        ["选择", "全选", "Ctrl+A"],
-        ["选择", "取消选择", "Ctrl+D"],
-        ["选择", "反向选择", "Ctrl+Shift+I"],
-        ["工具", "移动工具", "V"],
-        ["工具", "画笔", "B"],
-        ["工具", "油漆桶", "G"],
-        ["工具", "魔棒", "W"],
-        ["工具", "涂抹", "R"],
-        ["工具", "橡皮擦", "E"],
-        ["工具", "吸色", "I / Alt 临时吸色"],
-        ["视图", "适合窗口", "F"],
-        ["视图", "取消当前笔触", "Esc"],
-        ["画布", "平移视图", "按住空格拖动"],
-        ["画布", "临时切换缩小／放大", "Alt＋滚轮"],
-        ["画布", "调整笔刷大小", "Ctrl＋拖动"],
-        ["数位板", "画笔轮廓／精确十字", "CapsLock"]
-    ]
-    contentItem: ColumnLayout {
+    property string editingId: ""
+    property string message: ""
+    property bool confirmingReset: false
+    readonly property var rows: ShortcutSettings.commands
+    readonly property string query: search.text.trim().toLowerCase()
+    readonly property var filtered: rows.filter(row =>
+        (!modified.checked || row.key !== row.defaultKey) &&
+        (category.currentIndex === 0 || row.category === category.currentText) &&
+        (row.label.toLowerCase().includes(query) || row.key.toLowerCase().includes(query)))
+
+    function stopRecording() {
+        editingId = ""
+        ShortcutSettings.recording = false
+        message = ""
+    }
+    function changeFilter() {
+        stopRecording()
+        confirmingReset = false
+        list.positionViewAtBeginning()
+    }
+    function assignKey(id, key) {
+        const error = ShortcutSettings.validate(id, key)
+        if (error) { message = error; return }
+        stopRecording()
+        confirmingReset = false
+        const offset = list.contentY
+        message = ShortcutSettings.assign(id, key)
+        list.contentY = Math.max(0, Math.min(offset, list.contentHeight - list.height))
+    }
+    escapeEnabled: !editingId
+    onDismissed: { stopRecording(); confirmingReset = false }
+    onPresented: search.forceActiveFocus()
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 18
+        anchors.topMargin: 56
         spacing: 10
-        Label {
-            Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.muted; font.pixelSize: 9
-            text: "以下为当前实际生效的快捷键；与菜单里显示的快捷键一致。自定义快捷键尚未实现。"
+        RowLayout {
+            spacing: 8
+            PanelSearchField {
+                id: search
+                objectName: "shortcutSearch"
+                Layout.fillWidth: true
+                implicitHeight: 30
+                leftPadding: 30
+                font.pixelSize: 11
+                placeholderText: "搜索命令或快捷键"
+                rowCount: list.count
+                onTextChanged: root.changeFilter()
+                background: Rectangle {
+                    radius: 6; color: Theme.input
+                    border.color: search.activeFocus ? Theme.controlEdge : Theme.line
+                    Icon { x: 9; anchors.verticalCenter: parent.verticalCenter; width: 14; height: 14; name: "search"; color: Theme.muted }
+                }
+            }
+            CompactComboBox {
+                id: category
+                objectName: "shortcutCategory"
+                implicitWidth: 112; implicitHeight: 30
+                font.pixelSize: 11
+                leftPadding: 10
+                model: ["全部分类", "文档", "编辑", "调整", "图层", "选择", "工具", "视图", "画布"]
+                background: Rectangle { radius: 5; color: Theme.raised; border.color: category.popup.visible || category.hovered ? Theme.controlEdge : Theme.menuRule }
+                onActivated: root.changeFilter()
+            }
+            SettingsButton {
+                id: modified
+                objectName: "shortcutModifiedOnly"
+                text: checked ? "✓ 仅看已修改" : "仅看已修改"
+                implicitHeight: 30
+                Layout.preferredWidth: 104
+                checkable: true
+                onToggled: root.changeFilter()
+            }
         }
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
-        ListView {
-            id: list
-            objectName: "shortcutList"
+        Rectangle {
             Layout.fillWidth: true; Layout.fillHeight: true
-            clip: true; spacing: 5
-            model: root.rows
-            ScrollBar.vertical: ScrollBar { width: 6 }
-            delegate: Item {
-                id: entry
-                required property var modelData
-                width: list.width; height: 22
-                Text { anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter; width: 36; text: entry.modelData[0]; color: Theme.muted; font.pixelSize: 8; elide: Text.ElideRight }
-                Text { anchors.left: parent.left; anchors.leftMargin: 44; anchors.right: keyBox.left; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; text: entry.modelData[1]; color: Theme.text; font.pixelSize: 9; elide: Text.ElideRight }
-                Rectangle {
-                    id: keyBox
-                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                    width: Math.max(46, keyText.implicitWidth + 12); height: 18
-                    color: Theme.input; border.color: Theme.line; radius: 2
-                    Text { id: keyText; objectName: "shortcutKey"; anchors.centerIn: parent; text: entry.modelData[2]; color: Theme.accent; font.pixelSize: 9 }
+            color: Theme.background; radius: 5
+            ColumnLayout {
+                anchors.fill: parent; anchors.margins: 6
+                spacing: 2
+                RowLayout {
+                    Layout.fillWidth: true; Layout.preferredHeight: 25
+                    Layout.leftMargin: 12; Layout.rightMargin: 12
+                    spacing: 8
+                    Label { text: "分类"; Layout.preferredWidth: 60; color: Theme.muted; font.pixelSize: 10 }
+                    Label { text: "命令"; Layout.fillWidth: true; color: Theme.muted; font.pixelSize: 10 }
+                    Label { text: "快捷键"; Layout.preferredWidth: 168; horizontalAlignment: Text.AlignHCenter; color: Theme.muted; font.pixelSize: 10 }
+                    Item { Layout.preferredWidth: 60 }
+                }
+                Rectangle { Layout.fillWidth: true; height: 1; color: Theme.hover }
+                ListView {
+                    id: list
+                    objectName: "shortcutList"
+                    Layout.fillWidth: true; Layout.fillHeight: true
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: root.filtered
+                    onMovementStarted: if (root.editingId) root.stopRecording()
+                    ScrollBar.vertical: ScrollBar { width: 6 }
+                    Label {
+                        anchors.centerIn: parent
+                        visible: list.count === 0
+                        text: modified.checked && !root.query && category.currentIndex === 0 ? "快捷键均为默认设置" : "没有匹配的命令"
+                        color: Theme.muted
+                    }
+                    delegate: Rectangle {
+                        id: entry
+                        required property var modelData
+                        readonly property bool recording: root.editingId === modelData.id
+                        readonly property bool changedKey: modelData.key !== modelData.defaultKey
+                        width: list.width; height: 35; radius: 5
+                        HoverHandler { id: rowHover }
+                        color: recording ? Theme.selected : rowHover.hovered ? Theme.raised : "transparent"
+                        RowLayout {
+                            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
+                            spacing: 8
+                            Label { text: entry.modelData.category; color: Theme.muted; font.pixelSize: 10; Layout.preferredWidth: 60 }
+                            Label { text: entry.modelData.label; color: Theme.strongText; Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight }
+                            SettingsButton {
+                                id: capture
+                                actionStyle: false
+                                objectName: "shortcutKey:" + entry.modelData.id
+                                Layout.preferredWidth: 168; implicitHeight: 25
+                                text: entry.recording ? "按下新组合…" : entry.modelData.key || "未设置"
+                                primary: entry.recording
+                                Accessible.name: entry.modelData.label + " " + text
+                                onClicked: {
+                                    root.confirmingReset = false
+                                    root.message = ""
+                                    root.editingId = entry.modelData.id
+                                    ShortcutSettings.recording = true
+                                    forceActiveFocus()
+                                }
+                                onActiveFocusChanged: if (!activeFocus && entry.recording) root.stopRecording()
+                                Keys.priority: Keys.BeforeItem
+                                Keys.onShortcutOverride: event => { if (entry.recording) event.accepted = true }
+                                Keys.onPressed: event => {
+                                    if (!entry.recording) return
+                                    event.accepted = true
+                                    if (event.isAutoRepeat) return
+                                    if (event.key === Qt.Key_Escape) { root.stopRecording(); return }
+                                    const key = ShortcutSettings.fromKey(event.key, event.modifiers)
+                                    if (key) root.assignKey(entry.modelData.id, key)
+                                }
+                            }
+                            Row {
+                                Layout.preferredWidth: 60
+                                IconButton {
+                                    objectName: "shortcutRestore:" + entry.modelData.id
+                                    width: 30; height: 28; padding: 7
+                                    glyph: "undo"; enabled: entry.changedKey
+                                    tooltip: "恢复默认键 " + entry.modelData.defaultKey
+                                    onClicked: root.assignKey(entry.modelData.id, entry.modelData.defaultKey)
+                                }
+                                IconButton {
+                                    objectName: "shortcutClear:" + entry.modelData.id
+                                    width: 30; height: 28; padding: 7
+                                    glyph: "close"; enabled: !!entry.modelData.key
+                                    tooltip: "清除快捷键"
+                                    onClicked: root.assignKey(entry.modelData.id, "")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.line }
-        RowLayout {
+        Label {
             Layout.fillWidth: true
-            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.disabled; font.pixelSize: 8; text: "自定义快捷键（待支持）" }
-            Button { objectName: "closeKeyboardShortcuts"; text: "关闭"; onClicked: root.close() }
+            wrapMode: Text.WordWrap; font.pixelSize: 10
+            color: root.message ? "#e5aa89" : Theme.muted
+            text: root.message || (root.confirmingReset ? "恢复默认会替换所有自定义快捷键。"
+                  : root.editingId ? "按下新的快捷键，或按 Esc 取消录入。"
+                  : "点击按键即可修改，自动保存。空格平移、Alt 吸色、Ctrl 拖动、缩放、确认、取消和方向键固定。")
+        }
+        RowLayout {
+            SettingsButton {
+                objectName: "resetKeyboardShortcuts"
+                text: root.confirmingReset ? "确认恢复全部默认" : "恢复全部默认"
+                onClicked: {
+                    root.stopRecording()
+                    if (root.confirmingReset) root.message = ShortcutSettings.reset()
+                    root.confirmingReset = !root.confirmingReset
+                }
+            }
+            SettingsButton { visible: root.confirmingReset; text: "取消"; flatAction: true; onClicked: root.confirmingReset = false }
+            Item { Layout.fillWidth: true }
+            SettingsButton { objectName: "closeKeyboardShortcuts"; text: "完成"; primary: true; Layout.preferredWidth: 80; onClicked: root.close() }
         }
     }
 }

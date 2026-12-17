@@ -15,7 +15,7 @@ pub const PAINT_INTERNAL_ERROR: PaintStatus = 9;
 pub const PAINT_BUFFER_TOO_SMALL: PaintStatus = 10;
 
 pub const PAINT_ABI_MAJOR: u32 = 1;
-pub const PAINT_ABI_MINOR: u32 = 86;
+pub const PAINT_ABI_MINOR: u32 = 97;
 
 #[path = "api_composition.rs"]
 mod composition;
@@ -700,6 +700,9 @@ pub struct PaintLayerAppearance {
 pub const PAINT_COMMAND_NEW_WHITE_DOCUMENT: u32 = 12;
 pub const PAINT_COMMAND_ADD_MASK: u32 = 13;
 pub const PAINT_COMMAND_AIRBRUSH_TICK: u32 = 14;
+/// New canvas. width/height in pixels, visible=1 for white or 0 for transparent,
+/// reserved[0] is the initial DPI (1..=12000), reserved[1] must be zero.
+pub const PAINT_COMMAND_NEW_CANVAS: u32 = 15;
 pub const PAINT_LAYER_MASK: u32 = 2;
 pub const PAINT_FEATURE_MASKS: u64 = 1024;
 pub const PAINT_FEATURE_CLIPPING: u64 = 2048;
@@ -836,6 +839,8 @@ pub const PAINT_TRANSFORM_ENABLE_RESIDENT: u32 = 8;
 /// ABI 1.66: atomic full-document reflection, including hidden/locked layers and selection.
 pub const PAINT_TRANSFORM_FLIP_IMAGE_HORIZONTAL: u32 = 9;
 pub const PAINT_TRANSFORM_FLIP_IMAGE_VERTICAL: u32 = 10;
+pub const PAINT_TRANSFORM_ROTATE_IMAGE_CW: u32 = 11;
+pub const PAINT_TRANSFORM_ROTATE_IMAGE_CCW: u32 = 12;
 /// ABI1.76: distinct reflection history labels, including pure free transforms.
 pub const PAINT_HISTORY_FLIP_HORIZONTAL: u32 = 39;
 pub const PAINT_HISTORY_FLIP_VERTICAL: u32 = 40;
@@ -1039,4 +1044,60 @@ pub struct PaintTaskProgress {
     pub completed: u64,
     pub total: u64,
     pub elapsed_ms: u64,
+}
+
+/// ABI 1.87. RGB LUT in display sRGB; HSL parameters in turns/-1..1.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PaintAdjustment {
+    pub struct_size: u32,
+    pub kind: u32,
+    pub parameters: [f32; 4],
+    pub lut: [[f32; 4]; 4097],
+}
+
+pub const PAINT_SESSION_ADJUSTMENT: u32 = 64;
+
+pub const PAINT_ADJUSTMENT_BEGIN: u32 = 0;
+pub const PAINT_ADJUSTMENT_UPDATE: u32 = 1;
+pub const PAINT_ADJUSTMENT_COMMIT: u32 = 2;
+pub const PAINT_ADJUSTMENT_CANCEL: u32 = 3;
+pub const PAINT_ADJUSTMENT_CURVES: u32 = 0;
+pub const PAINT_ADJUSTMENT_LEVELS: u32 = 1;
+pub const PAINT_ADJUSTMENT_HSL: u32 = 2;
+pub const PAINT_HISTORY_CURVES: u32 = 42;
+pub const PAINT_HISTORY_LEVELS: u32 = 43;
+pub const PAINT_HISTORY_HUE_SATURATION: u32 = 44;
+pub const PAINT_HISTORY_LAYER_ALPHA_SELECTION: u32 = 45;
+pub const PAINT_HISTORY_RESIZE_CANVAS: u32 = 46;
+pub const PAINT_HISTORY_ROTATE_CW: u32 = 47;
+pub const PAINT_HISTORY_ROTATE_CCW: u32 = 48;
+
+/// ABI1.95: current-selection operation kinds and stable history labels.
+pub const PAINT_SELECTION_PIXELS_FEATHER: u32 = 0;
+pub const PAINT_SELECTION_PIXELS_COPY_LAYER: u32 = 1;
+pub const PAINT_SELECTION_PIXELS_CUT_LAYER: u32 = 2;
+pub const PAINT_SELECTION_PIXELS_FILL: u32 = 3;
+pub const PAINT_SELECTION_PIXELS_STROKE: u32 = 4;
+pub const PAINT_SELECTION_PIXELS_STROKE_OUTSIDE: u32 = 5;
+pub const PAINT_SELECTION_PIXELS_STROKE_CENTER: u32 = 6;
+pub const PAINT_HISTORY_FEATHER_SELECTION: u32 = 49;
+pub const PAINT_HISTORY_COPY_SELECTION_LAYER: u32 = 50;
+pub const PAINT_HISTORY_CUT_SELECTION_LAYER: u32 = 51;
+pub const PAINT_HISTORY_FILL_SELECTION: u32 = 52;
+pub const PAINT_HISTORY_STROKE_SELECTION: u32 = 53;
+
+/// ABI1.93: integer canvas bounds, metadata DPI, destructive crop flag and linear straight fill.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct PaintCanvasResize {
+    pub struct_size: u32,
+    pub flags: u32,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub dpi: u32,
+    pub reserved: u32,
+    pub fill: [f32; 4],
 }

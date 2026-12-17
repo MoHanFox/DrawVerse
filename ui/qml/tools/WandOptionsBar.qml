@@ -33,8 +33,8 @@ RowLayout {
         Layout.preferredWidth:150;Layout.preferredHeight:24
         onActivated:index=>root.client.wandSampleSize=root.sizes[index]
     }
-    Label {text:"容差：";color:Theme.muted}
-    CompactSpinBox {tooltip:"容差越大，可匹配的颜色差异越大（0–255）。";objectName:"wandTolerance";from:0;to:255;editable:true;value:root.client.wandTolerance;Layout.preferredWidth:60;Layout.preferredHeight:24;onValueModified:root.client.wandTolerance=value}
+    Label {id:valueCaption; text:"容差：";color:Theme.muted}
+    CompactSpinBox {scrubLabel: valueCaption; tooltip:"容差越大，可匹配的颜色差异越大（0–255）。";objectName:"wandTolerance";from:0;to:255;editable:true;value:root.client.wandTolerance;Layout.preferredWidth:60;Layout.preferredHeight:24;onValueModified:root.client.wandTolerance=value}
     Repeater {
         model:[{key:"Antialias",note:"平滑选区边缘，减少锯齿。",title:"消除锯齿"},{key:"Contiguous",note:"仅选择与点击位置相连的相似颜色；关闭后选择整张画布中的相似颜色。",title:"连续"},{key:"AllLayers",note:"根据所有可见图层的合成颜色取样；选区不会改变图层像素。",title:"对所有图层取样"}]
         CompactCheckBox {

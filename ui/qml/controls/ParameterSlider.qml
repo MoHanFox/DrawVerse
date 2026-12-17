@@ -26,8 +26,8 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         spacing: 3
-        Label {objectName:root.sliderName+"Label";text:root.title;color:Theme.text;font.pixelSize:10;Layout.fillWidth:true;Layout.minimumWidth:0;elide:Text.ElideRight}
-        CompactSpinBox {
+        Label {id:valueCaption; objectName:root.sliderName+"Label";text:root.title;color:Theme.text;font.pixelSize:10;Layout.fillWidth:true;Layout.minimumWidth:0;elide:Text.ElideRight}
+        CompactSpinBox {scrubLabel: valueCaption;
             objectName: root.inputName
             Layout.preferredWidth: 66
             Layout.minimumWidth: 66
@@ -36,7 +36,7 @@ ColumnLayout {
             from: Math.round(root.from*root.precisionFactor)
             to: Math.round(root.to*root.precisionFactor)
             stepSize: root.precisionFactor
-            value: Math.round(root.value*root.precisionFactor)
+            value: Math.round((slider.pressed ? slider.editedValue : root.value)*root.precisionFactor)
             validator: root.decimals===0?integerValidator:decimalValidator
             textFromValue: function(value,locale) {return Number(value/root.precisionFactor).toFixed(root.decimals).replace(/(\.[0-9]*?)0+$/, "$1").replace(/\.$/, "")}
             valueFromText: function(text,locale) {return Math.round(Number(text)*root.precisionFactor)}
@@ -46,6 +46,7 @@ ColumnLayout {
         Label {visible:root.unit.length>0;text:root.unit;color:Theme.muted;font.pixelSize:9}
     }
     MappedSlider {
+        id: slider
         objectName: root.sliderName
         Layout.fillWidth: true
         from: root.from

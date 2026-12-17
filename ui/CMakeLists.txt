@@ -10,7 +10,7 @@ add_library(drawverse_ui STATIC
     src/documents/DocumentManager.h src/documents/DocumentManager.cpp
     src/workspace/DockTree.h src/workspace/DockTree.cpp
     src/platform/TabletInput.h src/platform/TabletInput.cpp
-    src/platform/UiResources.h src/platform/UiScale.h
+    src/platform/ShortcutSettings.h src/platform/ShortcutSettings.h src/platform/UiResources.h src/platform/UiScale.h
     src/platform/MenuSurface.h src/platform/MenuSurface.cpp
     src/platform/MenuBlurLayer.h src/platform/MenuBlurLayer.cpp
     src/engine/PaintCoreClient.h src/engine/PaintCoreClient.cpp
@@ -37,19 +37,28 @@ endif()
 
 # Keep the resource manifest and its rebuild dependencies in one place.
 set(_drawverse_ui_resources
-    qml/app/Main.qml qml/app/WelcomeScreen.qml qml/app/WorkspaceStatusBar.qml
+    qml/app/Main.qml qml/app/NewCanvasDialog.qml qml/app/WelcomeScreen.qml qml/app/WorkspaceStatusBar.qml
     qml/workspace/DockWorkspace.qml qml/workspace/DockTile.qml qml/workspace/DockDivider.qml qml/workspace/DockEdgePreview.qml qml/workspace/DockHintWindow.qml qml/workspace/FloatingPanel.qml qml/workspace/PanelGroup.qml qml/workspace/PanelFlyout.qml qml/workspace/PanelContent.qml
     qml/documents/DocumentArea.qml qml/documents/DocumentWindow.qml
-    qml/canvas/CanvasPane.qml qml/canvas/TaskProgressOverlay.qml qml/canvas/SelectionPresentation.qml qml/canvas/AdaptiveCursor.qml qml/canvas/TransformOverlay.qml qml/canvas/TransparencyGrid.qml qml/canvas/EyedropperRing.qml
+    qml/canvas/CanvasPane.qml qml/canvas/CanvasResizeOverlay.qml qml/canvas/TaskProgressOverlay.qml qml/canvas/SelectionPresentation.qml qml/canvas/AdaptiveCursor.qml qml/canvas/TransformOverlay.qml qml/canvas/TransparencyGrid.qml qml/canvas/EyedropperRing.qml
     qml/brushes/BrushLibraryPanel.qml qml/brushes/BrushSettingsPanel.qml qml/brushes/PressureCurveEditor.qml qml/brushes/SpeedCurveEditor.qml
     qml/brushes/BrushResourceThumbnail.qml qml/brushes/BrushResourcePicker.qml qml/brushes/BrushTipShapeControl.qml
     qml/layers/LayersPanel.qml qml/layers/LayerLock.qml qml/layers/LayerThumbnail.qml
     qml/color/HsvSlider.qml
-    qml/tools/ToolStrip.qml qml/tools/ToolVariantsPanel.qml qml/tools/SelectionOptionsBar.qml qml/tools/BucketOptionsBar.qml qml/tools/WandOptionsBar.qml qml/tools/SmudgeOptionsBar.qml qml/tools/LiquifyOptionsBar.qml qml/tools/TransformOptionsBar.qml
+    qml/tools/SelectionEditWindow.qml
+    qml/tools/AdjustmentWindow.qml
+    qml/tools/AdjustmentValue.qml
+    qml/tools/AdjustmentHistogram.qml
+    qml/tools/AdjustmentCurve.qml
+    qml/tools/AdjustmentColorSlider.qml
+    qml/tools/AdjustmentLevels.qml
+    qml/tools/ToolStrip.qml qml/tools/ToolVariantsPanel.qml qml/tools/SelectionOptionsBar.qml qml/tools/BucketOptionsBar.qml qml/tools/WandOptionsBar.qml qml/tools/SmudgeOptionsBar.qml qml/tools/LiquifyOptionsBar.qml qml/tools/TransformOptionsBar.qml qml/tools/CanvasResizeOptionsBar.qml
+    qml/preferences/SettingsDialog.qml qml/preferences/SettingsButton.qml
     qml/preferences/PreferencesPanel.qml qml/preferences/StoragePreferences.qml qml/preferences/KeyboardShortcutsDialog.qml
+    qml/controls/PanelRowModel.qml qml/controls/PanelSearchField.qml
     qml/controls/CompactCheckBox.qml qml/controls/CompactComboBox.qml qml/controls/CompactSlider.qml qml/controls/MappedSlider.qml qml/controls/ParameterSlider.qml qml/controls/PanelDialog.qml qml/controls/CompactSpinBox.qml qml/controls/CompactTextField.qml qml/controls/Icon.qml qml/controls/IconButton.qml qml/controls/ComboPopupWindow.qml qml/controls/LayerPercent.qml
-    qml/menus/GlassMenu.qml qml/menus/GlassMenuItem.qml qml/menus/SideMenuWindow.qml
-    qml/windows/PanelWindow.qml qml/windows/ResizeFrame.qml qml/windows/WindowOutline.qml
+    qml/menus/MenuRule.qml qml/menus/GlassMenu.qml qml/menus/GlassMenuItem.qml qml/menus/MenuPopupHost.qml
+    qml/windows/PanelWindow.qml qml/windows/ModalWindow.qml qml/windows/ResizeFrame.qml qml/windows/WindowOutline.qml
     qml/theme/Theme.qml
     qml/theme/qmldir qml/assets/logo.png qml/assets/transparency.png)
 # Keep existing qrc:/qml URLs and relative imports, but build bytecode rather
@@ -362,3 +371,9 @@ set_target_properties(qt_layer_move_baseline PROPERTIES WIN32_EXECUTABLE FALSE R
 qt_add_executable(qt_move_start_tracking EXCLUDE_FROM_ALL tests/move_start_tracking.cpp)
 target_link_libraries(qt_move_start_tracking PRIVATE drawverse_ui Qt6::Test)
 set_target_properties(qt_move_start_tracking PROPERTIES WIN32_EXECUTABLE FALSE RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
+
+qt_add_executable(qt_adjustment_tests tests/adjustment_tests.cpp)
+target_link_libraries(qt_adjustment_tests PRIVATE drawverse_ui Qt6::Test)
+set_target_properties(qt_adjustment_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>" WIN32_EXECUTABLE FALSE)
+add_test(NAME qt_adjustment_tests COMMAND qt_adjustment_tests)
+set_tests_properties(qt_adjustment_tests PROPERTIES TIMEOUT 90 ENVIRONMENT "QT_QUICK_BACKEND=software" ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Test>")

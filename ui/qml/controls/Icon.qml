@@ -5,10 +5,39 @@ import "../theme"
 Item {
     id: root
     property string name: "brush"
+    readonly property bool solidLayerIcon: name==="layerEye" || name==="layerFolder" || name==="layerAlpha"
+    readonly property bool toolGlyph: ["pressure","move","rectangleSelection","ellipseSelection","lassoSelection","polygonSelection","wand","brush","eraser","bucket","smudge","eyedropper","undo","redo"].includes(name)
+    readonly property string detailPath: ({
+        pressure:"M10 14L11.3 10.1L17.8 3.6L20.4 6.2L13.9 12.7ZM19 2.4L20.2 1.2Q20.8 .6 21.4 1.2L22.8 2.6Q23.4 3.2 22.8 3.8L21.6 5Z",
+        brush:"M9 13C5 12 5 16 4.5 18Q4 20 2 21C7 22 12 20 11 15Z",
+        bucket:"M3 12H20L12 20Q11 21 10 20ZM20 15Q16 21 20 21Q24 21 20 15Z",
+        eraser:"M8 8L13 3Q14 2 15 3L21 9Q22 10 21 11L16 16Z",
+        eyedropper:"M14 8L18.5 3.5C21 1 24 4 21.5 6.5L17 11ZM6 15H13L8 20L3 21Z",
+        wand:"M3 18L11 10L14 13L6 21Z"
+    })[name] || ""
     property color color: Theme.text
     implicitWidth: 20; implicitHeight: 20
     // Code-native vectors use a fixed view box; no font glyphs or icon-font dependency.
     readonly property var paths: ({
+        layerEye: "M1 12Q12 -1 23 12Q12 25 1 12ZM7 12A5 5 0 1 0 17 12A5 5 0 1 0 7 12ZM10 12A2 2 0 1 0 14 12A2 2 0 1 0 10 12Z",
+        layerFolder: "M2 5H10L12 7H22V20H2ZM4 7V10H20V9H11L9 7Z",
+        layerLock: "M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10M12 14V17",
+        layerMove: "M2 12H22M12 2V22M5 9L2 12L5 15M19 9L22 12L19 15M9 5L12 2L15 5M9 19L12 22L15 19",
+        layerAlpha: "M3 3H21V21H3ZM4 4H20V20H4ZM4 4H9V9H4ZM15 4H20V9H15ZM9 9H15V15H9ZM4 15H9V20H4ZM15 15H20V20H15Z",
+        layerAdd: "M3 3H21V21H3ZM7 12H17M12 7V17",
+        layerClip: "M5 4V12Q5 16 9 16H19M15 12L19 16L15 20",
+        layerUnlink: "M9 5L6 8Q2 12 6 16L8 18M15 19L18 16Q22 12 18 8L16 6M3 3L21 21",
+        warning: "M10.3 4Q12 1 13.7 4L22 18.5Q23 21 20.5 21H3.5Q1 21 2 18.5ZM12 9V14M12 17V17.3",
+        saveFile: "M4 3H16L21 8V21H3V3ZM7 3V10H16V3M7 21V14H17V21",
+        keyboard: "M2 5H22V19H2ZM5 9H6M9 9H10M13 9H14M17 9H18M5 12H6M9 12H10M13 12H14M17 12H18M8 15H16",
+        newPage: "M2 5H8M5 2V8M9 5H16L22 11V21H5V9M16 5V11H22",
+        clipboard: "M8 5H4V22H20V5H16M8 4H10Q12 0 14 4H16V7H8Z",
+        photo: "M2 4H22V20H2ZM2 16L8 10L17 19M13 15L17 11L22 16M16 8a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0",
+        savePreset: "M12 2V15M7 10L12 15L17 10M6 8H3V21H21V8H18",
+        scatter:"M3 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0M11 5a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M14 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0M5 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",
+        texture:"M4 4H20V20H4ZM4 12H20M12 4V20M4 9L9 4M15 20L20 15M4 15L7 12M12 7L15 4",
+        taper:"M3 19Q8 4 21 5Q12 9 11 16Q8 22 3 19Z",
+        strokeOutline:"M3 15L15 3L21 9L9 21H3ZM7 16L16 7",
         transform:"M4 4H20V20H4ZM4 4H7V7H4ZM17 4H20V7H17ZM4 17H7V20H4ZM17 17H20V20H17",
         warp:"M3 6Q12 1 21 6L19 18Q12 14 5 18ZM9 4L10 16M15 4L14 16M4 10Q12 6 20 10M5 14Q12 10 19 14M3 22Q12 17 21 22",
         link:"M9 8L6 8Q2 8 2 12Q2 16 6 16H9M15 8H18Q22 8 22 12Q22 16 18 16H15M7 12H17",
@@ -18,25 +47,29 @@ Item {
         liquifyBloat:"M12 9V2M9 5L12 2L15 5M12 15V22M9 19L12 22L15 19M9 12H2M5 9L2 12L5 15M15 12H22M19 9L22 12L19 15",
         liquifyTwirl:"M20 7Q18 1 10 3Q2 5 4 14Q6 22 16 19Q22 17 19 11Q17 7 12 9Q8 11 11 14Q13 16 15 13M16 5L20 7L22 3",
         liquifyReconstruct:"M4 9Q6 3 12 3Q20 3 21 12Q20 21 12 21Q5 21 3 16M4 9L2 5M4 9L9 8M8 12H16M12 8V16",
-        pressure:"M4 18Q9 20 13 14L20 3L23 6L15 17Q8 23 2 21M6 8L9 11M3 12L6 14",
-        move: "M12 2V22M2 12H22M8 6L12 2L16 6M8 18L12 22L16 18M6 8L2 12L6 16M18 8L22 12L18 16",
-        rectangleSelection: "M3 7V3H7M10 3H14M17 3H21V7M21 10V14M21 17V21H17M14 21H10M7 21H3V17M3 14V10",
-        ellipseSelection: "M4 7Q5 4 8 3M11 2H13M16 3Q19 4 20 7M21 10V14M20 17Q19 20 16 21M13 22H11M8 21Q5 20 4 17M3 14V10",
-        wand: "M2 19L12 9L15 12L5 22ZM9 12L12 15M15 2V6M13 4H17M21 6V10M19 8H23M6 3V7M4 5H8",
-        bucket: "M5 11L12 4L19 11L12 18ZM12 4V2M5 11L2 14M14 18Q14 22 17 22Q20 22 20 19M12 18L14 20",
-        smudge: "M7 21L3 14Q2 12 4 11L8 14V4Q8 1 11 2V10Q12 7 14 9Q16 8 18 11Q20 11 20 14L18 21ZM8 14L10 17M4 22H20",
-        polygonSelection: "M4 5L18 3L22 13L13 20L3 16Z M3 16L6 22",
+        pressure:"M13 5.5A9 9 0 1 0 18.5 11M9.5 9A5 5 0 1 0 15 14.5",
+        move: "M12 2V22M2 12H22M8.8 5.2L12 2L15.2 5.2M8.8 18.8L12 22L15.2 18.8M5.2 8.8L2 12L5.2 15.2M18.8 8.8L22 12L18.8 15.2",
+        rectangleSelection: "M3 6V3H6M10 3H14M18 3H21V6M21 10V14M21 18V21H18M14 21H10M6 21H3V18M3 14V10",
+        ellipseSelection: "M10 3Q12 2.5 14 3M17.5 4.6Q19 5.7 20 7.5M21 10.5Q21.3 12 21 13.5M20 16.5Q19 18.3 17.5 19.4M14 21Q12 21.5 10 21M6.5 19.4Q5 18.3 4 16.5M3 13.5Q2.7 12 3 10.5M4 7.5Q5 5.7 6.5 4.6",
+        wand: "M3 18L14 7L17 10L6 21ZM11 10L14 13M7 3V8M4.5 5.5H9.5M19 2V6M17 4H21M19 13V18M16.5 15.5H21.5",
+        bucket: "M3 11L11 3L20 12L12 20Q11 21 10 20L3 13Q2 12 3 11ZM5 2L12 9M3 12H20M20 15Q16 21 20 21Q24 21 20 15Z",
+        smudge: "M9 20L3.5 13.5C2 11.5 4 10 6 11.5L9 14V4A1.8 1.8 0 0 1 12.6 4V10L18.5 11.5Q21 12.2 20 16L18.5 20ZM3 21H6M13 10V12M16 11V13",
+        polygonSelection: "M4 15L6 5L18 3L21 13L12 19L4 15L7 21",
         selectionNew: "M4 4H18V18H4Z",
         selectionAdd: "M3 3H14V9H21V21H9V14H3Z",
         selectionSubtract: "M9 9H22V22H9Z",
         selectionIntersect: "M3 3H16V16H3Z M9 9H22V22H9Z M9 9H16V16H9Z",
         check: "M3 12L9 18L21 5",
-        lassoSelection: "M12 3Q4 3 3 9Q2 15 9 17Q14 18.5 19 17Q22 16 21 12M12 3Q19 3 20 8M9 17Q10 19 10 21M15 19Q16 21 15 22",
-        brush: "M9 14L17 3Q19 1 21 3Q23 5 21 7L12 16ZM9 14Q5 13 5 17Q5 20 2 21Q10 23 12 16",
-        eraser: "M3 15L13 3Q14 2 15 3L21 9Q22 10 21 11L12 21H8ZM8 10L17 19M12 21H22",
-        eyedropper: "M14 4L20 10M13 8L17 4Q19 2 21 4Q23 6 21 8L17 12M15 6L18 9M14 9L4 19L3 22L6 21L17 10",
-        undo: "M8 4L3 9L8 14M3 9H14Q21 9 21 16V20",
-        redo: "M16 4L21 9L16 14M21 9H10Q3 9 3 16V20",
+        lassoSelection: "M9 16C4 15 2 12 3 8C4 4 9 2 14 3C19 4 22 7 21 11C20 15 15 17 11 16C8 15 6 17 7 19C8 21 11 20 11 18C11 15 9 13 7 12M10 20Q12 22 16 21",
+        brush: "M9 13L17.8 3.2C20 1 23 4 20.8 6.2L11 15ZM9 13C5 12 5 16 4.5 18Q4 20 2 21C7 22 12 20 11 15M11 11L13 13",
+        eraser: "M3 13L13 3Q14 2 15 3L21 9Q22 10 21 11L11 21H8L3 16Q1.5 14.5 3 13ZM8 8L16 16M11 21H22",
+        eyedropper: "M12 6L18 12M14 8L18.5 3.5C21 1 24 4 21.5 6.5L17 11M13 7L4 16L3 21L8 20L17 11M6 15H13",
+        undo: "M8 4L3 9L8 14M3 9H13C19 9 21 12 21 16Q21 18 20 20",
+        redo: "M16 4L21 9L16 14M21 9H11C5 9 3 12 3 16Q3 18 4 20",
+        imageImport: "M13 4H3V21H21V14M3 17L9 11L14 16L17 13L21 17M19 2V11M15.5 7.5L19 11L22.5 7.5M9 7.5A1 1 0 1 1 7 7.5A1 1 0 1 1 9 7.5Z",
+        resetTip: "M4 4V10H10M4 10A8.5 8.5 0 1 1 5 17",
+        removeTexture: "M12 4H3V21H20V13M3 16L8 11L14 17L17 14L20 17M16 3L22 9M22 3L16 9",
+        importBrush: "M12 3V15M7 10L12 15L17 10M4 14V20H20V14",
         folder: "M3 6H10L12 8H21V20H3ZM3 6V4H10L12 6H21V8",
         trash: "M3 6H21M9 6V3H15V6M5 6L6 21H18L19 6M10 10V17M14 10V17",
         mask: "M3 5H21V19H3ZM16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12",
@@ -72,15 +105,20 @@ Item {
         scale: Math.min(root.width,root.height)/24
         Shape {
             anchors.fill: parent
-            ShapePath {
-                strokeColor:"transparent";strokeWidth:0
-                fillColor:root.name==="selectionSubtract"?root.color:"transparent"
-                PathSvg {path:"M3 3H16V9H9V16H3Z"}
+            id: glyphShape
+            Component.onCompleted: {
+                if ((root.toolGlyph || root.name.startsWith("layer") || ["warning","search","imageImport","resetTip","removeTexture"].includes(root.name)) && "preferredRendererType" in glyphShape)
+                    glyphShape.preferredRendererType = Shape.CurveRenderer
             }
             ShapePath {
-                strokeColor: root.color; strokeWidth: 1.6
+                strokeColor:"transparent";strokeWidth:0
+                fillColor:root.name==="selectionSubtract" || root.detailPath.length ? root.color : "transparent"
+                PathSvg {path:root.detailPath || "M3 3H16V9H9V16H3Z"}
+            }
+            ShapePath {
+                strokeColor: root.solidLayerIcon ? "transparent" : root.color; strokeWidth: root.name==="pressure" ? 1.25 : ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : root.toolGlyph ? 1.5 : 1.6
                 capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
-                fillColor: root.name==="selectionNew" || root.name==="selectionAdd" ? root.color : "transparent"
+                fillColor: root.solidLayerIcon || root.name==="selectionNew" || root.name==="selectionAdd" ? root.color : "transparent"
                 PathSvg { path: root.paths[root.name] || root.paths.page }
             }
         }

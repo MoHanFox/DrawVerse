@@ -106,9 +106,11 @@ fn engine(tool: WetTool) -> Engine {
     let document = Document::with_storage(128, 64, storage.options, storage.space.clone()).unwrap();
     let initial = publish(&document, 1, 1, 0, None, false);
     let shared = Arc::new(Shared {
+        display_sender: Default::default(),
         composition: crate::engine::composition::Service::default(),
         task_progress: Mutex::new(None),
         preview_assets: Mutex::new(Vec::new()),
+        transform_preview_assets: Mutex::new(Vec::new()),
         preview_selection: Mutex::new(None),
         move_preparation: Mutex::new(None),
         move_preparation_request: AtomicU64::new(0),

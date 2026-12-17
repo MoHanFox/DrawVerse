@@ -23,7 +23,7 @@ signals:
     void materialChanged();
 private:
     qreal m_radius=10;
-    QColor m_tint{QStringLiteral("#bf1c1e21")};
+    QColor m_tint{QStringLiteral("#bf242527")};
     bool m_topCornersOnly=false;
     bool m_topRightCornerOnly=false;
 };

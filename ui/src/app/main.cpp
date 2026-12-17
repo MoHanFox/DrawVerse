@@ -69,10 +69,10 @@ int main(int argc,char **argv) {
     app.setWindowIcon(QIcon(":/qml/assets/logo.png"));
     QQuickStyle::setStyle("Basic");
     QPalette palette;
-    palette.setColor(QPalette::Window,QColor("#1c1e21")); palette.setColor(QPalette::WindowText,QColor("#bababa"));
-    palette.setColor(QPalette::Base,QColor("#111214")); palette.setColor(QPalette::Text,QColor("#bababa"));
-    palette.setColor(QPalette::Button,QColor("#25262b")); palette.setColor(QPalette::ButtonText,QColor("#bababa"));
-    palette.setColor(QPalette::Highlight,QColor("#3b3d42")); palette.setColor(QPalette::HighlightedText,QColor("#23b5ee"));
+    palette.setColor(QPalette::Window,QColor("#242527")); palette.setColor(QPalette::WindowText,QColor("#c5c6c8"));
+    palette.setColor(QPalette::Base,QColor("#18191b")); palette.setColor(QPalette::Text,QColor("#c5c6c8"));
+    palette.setColor(QPalette::Button,QColor("#292a2c")); palette.setColor(QPalette::ButtonText,QColor("#c5c6c8"));
+    palette.setColor(QPalette::Highlight,QColor("#414245")); palette.setColor(QPalette::HighlightedText,QColor("#23b5ee"));
     app.setPalette(palette);
     qmlRegisterType<CanvasItem>("DrawVerse",1,0,"PaintCanvas");
     qmlRegisterType<ColorWheelItem>("DrawVerse",1,0,"ColorWheel");
@@ -146,6 +146,10 @@ Window {
         return 1;
 #endif
     }
+    // Once every document worker has stopped, hidden auxiliary windows
+    // must not veto the second close pass performed by QApplication::quit.
+    if(auto *manager=engine.rootObjects().first()->findChild<DocumentManager*>("documentManager"))
+        QObject::connect(manager,&DocumentManager::stopped,&app,[]{QCoreApplication::exit(0);},Qt::QueuedConnection);
     if(!testPath.isEmpty())QObject::connect(&client,&PaintCoreClient::stopped,&app,&QCoreApplication::quit);
     if(!benchmarkPath.isEmpty()) {
         startPaintingBenchmark(client,*qobject_cast<QQuickWindow*>(engine.rootObjects().first()),benchmarkPath);

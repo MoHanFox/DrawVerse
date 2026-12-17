@@ -16,9 +16,23 @@
 
 #define PAINT_ABI_MAJOR 1
 
-#define PAINT_ABI_MINOR 86
+#define PAINT_ABI_MINOR 97
 
 #define PAINT_ABI_PATCH 0
+
+#define PAINT_ADJUSTMENT_BEGIN 0
+
+#define PAINT_ADJUSTMENT_CANCEL 3
+
+#define PAINT_ADJUSTMENT_COMMIT 2
+
+#define PAINT_ADJUSTMENT_CURVES 0
+
+#define PAINT_ADJUSTMENT_HSL 2
+
+#define PAINT_ADJUSTMENT_LEVELS 1
+
+#define PAINT_ADJUSTMENT_UPDATE 1
 
 #define PAINT_BLEND_PASS_THROUGH 27
 
@@ -43,6 +57,12 @@
 #define PAINT_COMMAND_END_STROKE 4
 
 #define PAINT_COMMAND_LAYER_PROPERTIES 11
+
+/**
+ * New canvas. width/height in pixels, visible=1 for white or 0 for transparent,
+ * reserved[0] is the initial DPI (1..=12000), reserved[1] must be zero.
+ */
+#define PAINT_COMMAND_NEW_CANVAS 15
 
 #define PAINT_COMMAND_NEW_DOCUMENT 1
 
@@ -98,6 +118,11 @@
 #define PAINT_COMPOSITION_GROUPS 32
 
 #define PAINT_COMPOSITION_INFLUENCE 4
+
+/**
+ * ABI1.89: request.revision is a lower bound; READY key identifies the captured snapshot.
+ */
+#define PAINT_COMPOSITION_LATEST_SNAPSHOT 256
 
 #define PAINT_COMPOSITION_LINEAR_RGBA32F 4
 
@@ -382,6 +407,12 @@
 
 #define PAINT_HISTORY_CLIPPING 18
 
+#define PAINT_HISTORY_COPY_SELECTION_LAYER 50
+
+#define PAINT_HISTORY_CURVES 42
+
+#define PAINT_HISTORY_CUT_SELECTION_LAYER 51
+
 #define PAINT_HISTORY_DESELECT 5
 
 #define PAINT_HISTORY_DUPLICATE_LAYERS 27
@@ -389,6 +420,10 @@
 #define PAINT_HISTORY_ELLIPSE_SELECTION 20
 
 #define PAINT_HISTORY_ERASER 2
+
+#define PAINT_HISTORY_FEATHER_SELECTION 49
+
+#define PAINT_HISTORY_FILL_SELECTION 52
 
 /**
  * ABI1.76: distinct reflection history labels, including pure free transforms.
@@ -399,6 +434,8 @@
 
 #define PAINT_HISTORY_GROUP 14
 
+#define PAINT_HISTORY_HUE_SATURATION 44
+
 #define PAINT_HISTORY_INITIAL 0
 
 #define PAINT_HISTORY_INVERT_SELECTION 6
@@ -408,6 +445,8 @@
  */
 #define PAINT_HISTORY_LASSO_SELECTION 21
 
+#define PAINT_HISTORY_LAYER_ALPHA_SELECTION 45
+
 #define PAINT_HISTORY_LAYER_BLEND 10
 
 #define PAINT_HISTORY_LAYER_FILL 11
@@ -415,6 +454,8 @@
 #define PAINT_HISTORY_LAYER_LOCKS 12
 
 #define PAINT_HISTORY_LAYER_PROPERTIES 9
+
+#define PAINT_HISTORY_LEVELS 43
 
 #define PAINT_HISTORY_LIQUIFY 30
 
@@ -449,6 +490,12 @@
 
 #define PAINT_HISTORY_REPARENT 16
 
+#define PAINT_HISTORY_RESIZE_CANVAS 46
+
+#define PAINT_HISTORY_ROTATE_CCW 48
+
+#define PAINT_HISTORY_ROTATE_CW 47
+
 #define PAINT_HISTORY_SCOPE_DOCUMENT 0
 
 #define PAINT_HISTORY_SCOPE_LIQUIFY 1
@@ -460,6 +507,8 @@
 #define PAINT_HISTORY_SELECT_ALL 3
 
 #define PAINT_HISTORY_SMUDGE 26
+
+#define PAINT_HISTORY_STROKE_SELECTION 53
 
 #define PAINT_HISTORY_TRUNCATED 19
 
@@ -583,6 +632,23 @@
 
 #define PAINT_SELECTION_MASK 3
 
+#define PAINT_SELECTION_PIXELS_COPY_LAYER 1
+
+#define PAINT_SELECTION_PIXELS_CUT_LAYER 2
+
+/**
+ * ABI1.95: current-selection operation kinds and stable history labels.
+ */
+#define PAINT_SELECTION_PIXELS_FEATHER 0
+
+#define PAINT_SELECTION_PIXELS_FILL 3
+
+#define PAINT_SELECTION_PIXELS_STROKE 4
+
+#define PAINT_SELECTION_PIXELS_STROKE_CENTER 6
+
+#define PAINT_SELECTION_PIXELS_STROKE_OUTSIDE 5
+
 /**
  * ABI 1.12: rasterized shapes. The geometry fields stay the bounding box for old callers.
  */
@@ -597,6 +663,8 @@
 #define PAINT_SELECTION_STEP_INVERT 4
 
 #define PAINT_SELECTION_SUBTRACT 2
+
+#define PAINT_SESSION_ADJUSTMENT 64
 
 #define PAINT_SESSION_FAILED 4
 
@@ -668,6 +736,10 @@
 
 #define PAINT_TRANSFORM_REDO 6
 
+#define PAINT_TRANSFORM_ROTATE_IMAGE_CCW 12
+
+#define PAINT_TRANSFORM_ROTATE_IMAGE_CW 11
+
 #define PAINT_TRANSFORM_UNDO 5
 
 #define PAINT_TRANSFORM_UPDATE 1
@@ -678,7 +750,7 @@
 
 #define PAINT_WORKING_LINEAR_SRGB 1
 
-#define PROCESS_PLAN_BYTES ((512 * 1024) * 1024)
+#define PROCESS_PLAN_BYTES 8858370048
 
 #define PROCESS_READ_BYTES ((16 * 1024) * 1024)
 
@@ -909,6 +981,16 @@ typedef struct PaintLayerInfo {
   uint64_t name_length;
   uint64_t allocated_tiles;
 } PaintLayerInfo;
+
+/**
+ * ABI 1.87. RGB LUT in display sRGB; HSL parameters in turns/-1..1.
+ */
+typedef struct PaintAdjustment {
+  uint32_t struct_size;
+  uint32_t kind;
+  float parameters[4];
+  float lut[4097][4];
+} PaintAdjustment;
 
 typedef struct PaintBrushStrokeDesc {
   uint32_t struct_size;
@@ -1316,6 +1398,21 @@ typedef struct PaintCompositionRequest {
  * Same versioned packet as ABI 1.62; usable by move and liquify.
  */
 typedef struct PaintLiquifyPreviewInfo PaintResidentPreviewInfo;
+
+/**
+ * ABI1.93: integer canvas bounds, metadata DPI, destructive crop flag and linear straight fill.
+ */
+typedef struct PaintCanvasResize {
+  uint32_t struct_size;
+  uint32_t flags;
+  int32_t x;
+  int32_t y;
+  uint32_t width;
+  uint32_t height;
+  uint32_t dpi;
+  uint32_t reserved;
+  float fill[4];
+} PaintCanvasResize;
 
 typedef struct PaintHistorySelect {
   uint32_t struct_size;
@@ -2239,6 +2336,31 @@ PaintStatus paint_pressure_curve_samples(const uint8_t *json,
                                          float *out);
 
 /**
+ * ABI 1.87. action: BEGIN=0, UPDATE=1, COMMIT=2, CANCEL=3. kind: curves=0,
+ * levels=1, HSL=2. Only UPDATE accepts settings; all input is copied before queuing.
+ * # Safety
+ * Valid handles, readable sized settings on UPDATE, writable nonoverlapping sequence.
+ */
+PaintStatus paint_session_adjustment(struct PaintCore *core,
+                                     struct PaintSession *session,
+                                     uint32_t action,
+                                     uint32_t kind,
+                                     const struct PaintAdjustment *settings,
+                                     uint64_t *out_sequence);
+
+/**
+ * ABI 1.88. Read four 256-bin sampled source histograms (luma, R, G, B).
+ * Requires an active adjustment and exact publication. At most 262144 source samples.
+ * # Safety
+ * Writable output for 1024 floats, valid session handles; no overlapping arguments.
+ */
+PaintStatus paint_session_adjustment_histogram(struct PaintCore *core,
+                                               struct PaintSession *session,
+                                               uint64_t publication,
+                                               float *bins,
+                                               uint32_t count);
+
+/**
  * Begin paint, erase or smudge with a copied, validated procedural tip.
  * # Safety
  * Live handles and aligned readable sized descriptors/point and a nonoverlapping
@@ -2380,6 +2502,16 @@ PaintStatus paint_session_bucket_fill(struct PaintCore *core,
                                       struct PaintSession *session,
                                       const struct PaintBucketFill *request,
                                       uint64_t *out_sequence);
+
+/**
+ * Read DPI from the same immutable publication as session dimensions.
+ * # Safety
+ * Valid owned handles and writable output.
+ */
+PaintStatus paint_session_canvas_dpi(struct PaintCore *core,
+                                     struct PaintSession *session,
+                                     uint64_t publication,
+                                     uint32_t *out_dpi);
 
 /**
  * ABI 1.80: invalidate any queued or completed move preparation.
@@ -2863,6 +2995,8 @@ PaintStatus paint_session_read_layer_clipboard(struct PaintCore *core,
  * ABI 1.77: kind 2 = LE u32 width/height, four LE f32 identity UV coefficients,
  * then width*height R8 destination selection coverage (only with the selected flag).
  * ABI 1.78: kind 3 = LE u64 alternate source ID followed by its kind-1 static assets.
+ * ABI 1.91: kind 4 = alternate/identity source IDs (two LE u64, zero if absent).
+ * Full-resolution transform reads accept either source in the active pair.
  * Mesh reads require the exact revision; static assets only require source/generation.
  * Capacity probes write required only; insufficient buffers never receive partial bytes.
  * # Safety
@@ -2907,6 +3041,21 @@ PaintStatus paint_session_read_resident_preview(struct PaintCore *core,
                                                 uint8_t *buffer,
                                                 uint64_t capacity,
                                                 uint64_t *out_required);
+
+/**
+ * ABI1.90: opt-in source texture limits; old resident packets remain unchanged.
+ * # Safety
+ * Caller-memory capacity/lifetime contract is identical to read_resident_preview.
+ */
+PaintStatus paint_session_read_transform_preview_assets(struct PaintCore *core,
+                                                        struct PaintSession *session,
+                                                        uint64_t generation,
+                                                        uint64_t source_id,
+                                                        uint32_t max_edge,
+                                                        uint64_t max_bytes,
+                                                        uint8_t *buffer,
+                                                        uint64_t capacity,
+                                                        uint64_t *out_required);
 
 /**
  * Cancel pending work or release a ready/failed lease. Nonblocking: a worker
@@ -2956,6 +3105,16 @@ PaintStatus paint_session_resident_preview_info(struct PaintCore *core,
                                                 PaintResidentPreviewInfo *out_info);
 
 /**
+ * Resize canvas in one queued authoritative history transaction.
+ * # Safety
+ * Owned handles, initialized readable DTO and nonoverlapping writable sequence.
+ */
+PaintStatus paint_session_resize_canvas(struct PaintCore *core,
+                                        struct PaintSession *session,
+                                        const struct PaintCanvasResize *request,
+                                        uint64_t *out_sequence);
+
+/**
  * ABI 1.12: read one pixel of an already rendered viewport for the eyedropper. Read-only: the
  * sample never enters history, never marks dirty tiles and never bumps the revision. Coordinates
  * outside the rendered region are clamped to its edge.
@@ -2981,6 +3140,18 @@ PaintStatus paint_session_select_history(struct PaintCore *core,
                                          struct PaintSession *handle,
                                          const struct PaintHistorySelect *request,
                                          uint64_t *out_sequence);
+
+/**
+ * ABI 1.92: load a layer's intrinsic alpha (a mask's white coverage) as a selection.
+ * Operation is REPLACE, ADD, SUBTRACT or INTERSECT. Does not change the active layer.
+ * # Safety
+ * Valid handles and writable sequence; ownership follows contracts/ffi/abi.md.
+ */
+PaintStatus paint_session_select_layer_alpha(struct PaintCore *core,
+                                             struct PaintSession *session,
+                                             uint64_t layer,
+                                             uint32_t operation,
+                                             uint64_t *out_sequence);
 
 /**
  * Copy and enqueue a magic-wand selection.
@@ -3028,6 +3199,22 @@ PaintStatus paint_session_selection_mask(struct PaintCore *core,
                                          uint8_t *bytes,
                                          uint32_t capacity,
                                          uint32_t *out_length);
+
+/**
+ * ABI 1.95: current-selection operation: 0 feather, 1 copy layer, 2 cut layer,
+ * 3 fill, 4 inside stroke; ABI 1.96 adds 5 outside and 6 centered stroke; amount in pixels, straight linear RGBA.
+ * # Safety
+ * Valid session handles and writable sequence; standard session ownership applies.
+ */
+PaintStatus paint_session_selection_pixels(struct PaintCore *core,
+                                           struct PaintSession *session,
+                                           uint32_t kind,
+                                           double amount,
+                                           float red,
+                                           float green,
+                                           float blue,
+                                           float alpha,
+                                           uint64_t *out_sequence);
 
 /**
  * ABI 1.8: query one bounded selection step; inversion uses zero geometry.

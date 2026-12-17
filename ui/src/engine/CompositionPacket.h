@@ -7,9 +7,28 @@
 #include <QString>
 #include <QVector>
 #include <atomic>
+#include <algorithm>
+#include <array>
 #include <memory>
 #include <mutex>
 #include <optional>
+
+// Process-wide payload policy, configured before workers start; hard capability limits remain.
+struct CompositionBudget {
+    inline static std::atomic<quint64> memoryBytes{2048ull*1024*1024};
+    inline static std::atomic<quint64> cacheBytes{256ull*1024*1024};
+    inline static std::atomic<quint64> gpuBytes{1024ull*1024*1024};
+    inline static std::atomic<quint64> gpuReservedBytes{0};
+    inline static std::atomic<bool> automaticGpu{true};
+    // CPU page caching and immutable GPU source transport have different lifetimes.
+    // The source pool includes the displayed, replacement and in-flight packets.
+    static constexpr int maxTiles=65536;
+    static quint64 transportLimit(){return memoryBytes.load()/2;}
+    // CPU source leases may exceed GPU residency: the render node pages them.
+    static quint64 planPinLimit(){return std::min(transportLimit()/2,quint64(maxTiles)*65536);}
+    static quint64 cpuViewPixels(){return std::min<quint64>(16777216,(memoryBytes.load()-std::min(cacheBytes.load(),memoryBytes.load()/2))/64);}
+    static quint64 viewPixels(){return std::min<quint64>(16777216,gpuBytes.load()/4);}
+};
 
 // Supported window backends decide capability separately. An explicit override
 // remains available for CPU reference/recovery; tests may change it per case.
@@ -34,8 +53,15 @@ struct CompositionTransform {
     int node=-1;
     double scale=1;
 };
+struct CompositionAdjustment {
+    int node=-1,kind=0;
+    bool neutral=false;
+    std::array<float,4> parameters{};
+    QByteArray lut; // 4097 RGBA32F entries, immutable CPU transport
+};
 struct CompositionPacket {
     PaintCompositionInfo info{};
+    quint64 transportReadTiles=0;
     QVector<PaintCompositionNode> nodes;
     QVector<PaintCompositionOperation> operations;
     int surfaceCount=2,outputSurface=0;
@@ -49,13 +75,14 @@ struct CompositionPacket {
     QPoint presentationDelta;
     bool preview=false;
     std::shared_ptr<const CompositionTransform> transform;
+    std::shared_ptr<const CompositionAdjustment> adjustment;
 };
 using CompositionPacketPtr=std::shared_ptr<const CompositionPacket>;
 struct CompositionViewRequest {
     quint64 serial=0,epoch=0,generation=0;
     QRectF region;
     QSize pixels;
-    bool enabled=false;
+    bool enabled=false,retainSources=false;
 };
 // Correctness-only observer. A result belongs to one explicit immutable
 // packet and request version; normal presentation never creates this observer.
@@ -97,13 +124,13 @@ struct CompositionCounters {
     std::atomic<quint64> uploads{0},uploadBytes{0},passes{0},adoptions{0},revision{0},epoch{0},request{0},textureBytes{0};
     std::atomic<int> failures{0};
     std::atomic<int> testReadbacks{0};
-    std::atomic<quint64> composedPixels{0},lastDirtyArea{0};
+    std::atomic<quint64> composedPixels{0},lastDirtyArea{0},displayPixels{0},lastDisplayArea{0};
     std::atomic<quint64> nodeRevision{0},nodeRequest{0},nodeGeometry{0},nodeEpoch{0};
     std::atomic<quint64> handoffRevision{0};
-    std::atomic<int> preciseTransform{0};
+    std::atomic<int> preciseTransform{0},maxTextureEdge{0};
     std::atomic<qint64> lastUploadNs{0},lastSubmitNs{0};
     std::atomic<quint64> lastSubmitGeometry{0};
-    std::atomic<quint64> pipelineCreates{0};
+    std::atomic<quint64> pipelineCreates{0},adjustmentUpdates{0};
     std::atomic<quint64> geometryReuses{0},pageTableCreates{0},axisCreates{0},parameterBufferCreates{0},bindingCreates{0};
     // Set before attaching the Canvas in correctness tests only. Normal null.
     std::shared_ptr<CompositionReadback> readback;
@@ -114,7 +141,7 @@ struct CompositionCounters {
 class CompositionReader {
 public:
     ~CompositionReader();
-    void reset(PaintCore *core,PaintSession *session);
+    void reset(PaintCore *core,PaintSession *session,bool keepSources=false);
     CompositionPacketPtr poll(PaintCore *core,PaintSession *session,const PaintSessionInfo &state,
                               const CompositionViewRequest &view,QString &fallback);
 private:
@@ -123,4 +150,5 @@ private:
     quint64 m_lease=0,m_next=0,m_attemptRevision=~quint64(0),m_serial=0,m_epoch=0,m_generation=0;
     std::shared_ptr<CompositionPacket> m_packet;
     QHash<quint64,std::weak_ptr<const CompositionTileData>> m_cache;
+    QVector<CompositionPacketPtr> m_recent; // optional two-state immutable transport reuse
 };

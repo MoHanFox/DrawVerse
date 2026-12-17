@@ -24,6 +24,7 @@ GridLayout {
     Item {
         id: dial
         objectName: root.namePrefix+"TipDial"
+        Layout.alignment: Qt.AlignHCenter
         Layout.preferredWidth: 96
         Layout.preferredHeight: 96
         Layout.minimumWidth: 96
@@ -34,20 +35,28 @@ GridLayout {
         readonly property real handleX: -Math.sin(radians)*shortRadius
         readonly property real handleY: Math.cos(radians)*shortRadius
 
+        component DialShape: Shape {
+            antialiasing: true
+            id: dialShape
+            Component.onCompleted: {
+                if ("preferredRendererType" in dialShape) dialShape.preferredRendererType = Shape.CurveRenderer
+            }
+        }
         Rectangle {
+            antialiasing: true
             anchors.centerIn: parent
             width: 2*dial.extent+12; height: width; radius: width/2
             color: Theme.raised; border.color: Theme.categorySeparator
         }
         Rectangle {anchors.centerIn: parent; width: 2*dial.extent; height: 1; color: Theme.categorySeparator}
         Rectangle {anchors.centerIn: parent; height: 2*dial.extent; width: 1; color: Theme.categorySeparator}
-        Shape {
+        DialShape {
             anchors.centerIn: parent
             width: 2*dial.extent; height: width
             rotation: root.displayedAngle
             antialiasing: true
             ShapePath {
-                fillColor: "transparent"; strokeColor: Theme.text; strokeWidth: 1.5
+                fillColor: "transparent"; strokeColor: Theme.text; strokeWidth: 1.15
                 PathAngleArc {
                     centerX: dial.extent; centerY: dial.extent
                     radiusX: dial.extent; radiusY: dial.shortRadius
@@ -57,15 +66,15 @@ GridLayout {
         }
         Item {
             x: dial.center; y: dial.center; rotation: root.displayedAngle
-            Rectangle {width: dial.extent+3; height: 1.5; y: -height/2; color: Theme.accent}
-            Shape {
-                antialiasing: true
+            Rectangle {width: dial.extent; height: 1.2; y: -height/2; color: Theme.accent; antialiasing: true}
+            DialShape {
+                width: dial.extent+6; height: 10; y: -5
                 ShapePath {
-                    strokeWidth: 0; fillColor: Theme.accent
-                    startX: dial.extent+5; startY: 0
-                    PathLine {x: dial.extent-3; y: -4}
-                    PathLine {x: dial.extent-3; y: 4}
-                    PathLine {x: dial.extent+5; y: 0}
+                    strokeColor: "transparent"; fillColor: Theme.accent
+                    startX: dial.extent+5; startY: 5
+                    PathLine {x: dial.extent-3; y: 1.5}
+                    PathLine {x: dial.extent-3; y: 8.5}
+                    PathLine {x: dial.extent+5; y: 5}
                 }
             }
         }
@@ -76,7 +85,7 @@ GridLayout {
                 x: dial.center+modelData*dial.handleX-width/2
                 y: dial.center+modelData*dial.handleY-height/2
                 width: 10; height: 10; radius: 5
-                color: Theme.text; border.width: 1.5; border.color: Theme.accent
+                color: Theme.text; border.width: 1.25; border.pixelAligned: false; border.color: Theme.accent
                 antialiasing: true
             }
         }
@@ -124,8 +133,8 @@ GridLayout {
         spacing: 10
         RowLayout {
             Layout.fillWidth: true; spacing: 3
-            Label {text: "角度"; color: Theme.text; font.pixelSize: 10; Layout.fillWidth: true}
-            CompactSpinBox {
+            Label {id:angleCaption; text: "角度"; color: Theme.text; font.pixelSize: 10; Layout.fillWidth: true}
+            CompactSpinBox {scrubLabel: angleCaption;
                 objectName: root.namePrefix+"angleInput"
                 Layout.preferredWidth: 76; implicitHeight: 24
                 editable: true; from: -180; to: 180
@@ -137,8 +146,8 @@ GridLayout {
         }
         RowLayout {
             Layout.fillWidth: true; spacing: 3
-            Label {text: "圆度"; color: Theme.text; font.pixelSize: 10; Layout.fillWidth: true}
-            CompactSpinBox {
+            Label {id:roundnessCaption; text: "圆度"; color: Theme.text; font.pixelSize: 10; Layout.fillWidth: true}
+            CompactSpinBox {scrubLabel: roundnessCaption;
                 objectName: root.namePrefix+"roundnessInput"
                 Layout.preferredWidth: 76; implicitHeight: 24
                 editable: true; from: 1; to: 100

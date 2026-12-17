@@ -1,4 +1,5 @@
 import QtQuick
+import DrawVerse 1.0
 import QtQuick.Window
 import QtQuick.Controls
 import "../controls"
@@ -7,6 +8,7 @@ import "../theme"
 Rectangle {
     id: root
     objectName: "toolStrip"
+    readonly property var resizeEditor:canvasView && ("canvasResizeEditor" in canvasView)?canvasView.canvasResizeEditor:null
     property var canvasView
     function focusCanvas() {
         if(canvasView) {canvasView.forceActiveFocus();canvasView.Window.window.requestActivate()}
@@ -44,7 +46,7 @@ Rectangle {
                 rows.push({id:"rectangle",label:"矩形选框",icon:"rectangleSelection",pending:false,selected:PaintClient.marqueeShape===1,apply:function(){PaintClient.selectionTool=1}})
                 rows.push({id:"ellipse",label:"椭圆选框",icon:"ellipseSelection",pending:false,selected:PaintClient.marqueeShape===2,apply:function(){PaintClient.selectionTool=2}})
                 variants.entries=rows
-                variants.open()
+                variants.openBeside(selectionToolButton)
             }
             TapHandler {
                 objectName:"selectionToolVariantArea"
@@ -57,20 +59,20 @@ Rectangle {
             id:lassoButton;objectName:"lassoTool";width:26;height:26
             glyph:PaintClient.lassoShape===4?"polygonSelection":"lassoSelection"
             checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && (PaintClient.selectionTool===3||PaintClient.selectionTool===4);hasVariants:true
-            onClicked:{PaintClient.activateLasso();root.focusCanvas()} tooltip:"套索工具 · 右键切换子类"
+            onClicked:{PaintClient.activateLasso();root.focusCanvas()} tooltip:"套索工具 " + ShortcutSettings.bindings.lasso + " · 切换子类 " + ShortcutSettings.bindings.cycleLasso + " / 右键"
             function openVariants() {
                 lassoVariants.toolTitle="套索工具"
                 lassoVariants.entries=[
                     {id:"lasso",label:"套索",icon:"lassoSelection",pending:false,selected:PaintClient.lassoShape===3,apply:function(){PaintClient.selectionTool=3}},
                     {id:"polygon",label:"多边形套索",icon:"polygonSelection",pending:false,selected:PaintClient.lassoShape===4,apply:function(){PaintClient.selectionTool=4}}
                 ]
-                lassoVariants.open()
+                lassoVariants.openBeside(lassoButton)
             }
             TapHandler {acceptedButtons:Qt.RightButton;onTapped:lassoButton.openVariants()}
             ToolVariantsPanel {id:lassoVariants;objectName:"lassoVariantPanel";parent:root;canvasView:root.canvasView}
         }
         IconButton {objectName:"wandTool";width:26;height:26;glyph:"wand";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && PaintClient.selectionTool===5;onClicked:{PaintClient.activateWand();root.focusCanvas()} tooltip:"魔棒 W" }
-        Rectangle {width:24;height:1;color:Theme.line;anchors.horizontalCenter:parent.horizontalCenter}
+        Rectangle {width:24;height:1;color:Theme.toolDivider;anchors.horizontalCenter:parent.horizontalCenter}
         // Every slot clears the others: leaving a second tool active made the strip show the brush
         // while the bucket still owned the canvas.
         IconButton {objectName:"brushTool";width:26;height:26;glyph:"brush";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && !PaintClient.eraser && !PaintClient.moveTool && !PaintClient.selectionTool && !PaintClient.eyedropperTool && !PaintClient.bucketTool && !PaintClient.smudgeTool;onClicked:{PaintClient.activateBrush();root.focusCanvas()} tooltip:"画笔 B"}
@@ -79,9 +81,9 @@ Rectangle {
         IconButton {objectName:"bucketTool";width:26;height:26;glyph:"bucket";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && PaintClient.bucketTool;onClicked:{PaintClient.activateBucket();root.focusCanvas()} tooltip:"油漆桶 G"}
         IconButton {objectName:"smudgeTool";width:26;height:26;glyph:"smudge";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && PaintClient.smudgeTool;onClicked:{PaintClient.activateSmudge();root.focusCanvas()} tooltip:"涂抹 R"}
         IconButton {objectName:"eyedropperTool";width:26;height:26;glyph:"eyedropper";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && PaintClient.eyedropperTool;onClicked:{PaintClient.activateEyedropper();root.focusCanvas()} tooltip:"吸色 I · Alt 临时吸色"}
-        Rectangle {width:24;height:1;color:Theme.line;anchors.horizontalCenter:parent.horizontalCenter}
-        IconButton {width:26;height:26;glyph:"undo";enabled:!PaintClient.liquifyActive && PaintClient.undoDepth>0 && !PaintClient.drawing;onClicked:PaintClient.undo();tooltip:"撤销 Ctrl+Z"}
-        IconButton {width:26;height:26;glyph:"redo";enabled:!PaintClient.liquifyActive && PaintClient.redoDepth>0 && !PaintClient.drawing;onClicked:PaintClient.redo();tooltip:"重做 Ctrl+Shift+Z"}
+        Rectangle {width:24;height:1;color:Theme.toolDivider;anchors.horizontalCenter:parent.horizontalCenter}
+        IconButton {objectName:"undoTool";width:26;height:26;glyph:"undo";enabled:root.resizeEditor?root.resizeEditor.canUndo:!PaintClient.liquifyActive && PaintClient.undoDepth>0 && !PaintClient.drawing;onClicked:if(root.resizeEditor)root.resizeEditor.undo();else PaintClient.undo();tooltip:"撤销 " + ShortcutSettings.bindings.undo}
+        IconButton {objectName:"redoTool";width:26;height:26;glyph:"redo";enabled:root.resizeEditor?root.resizeEditor.canRedo:!PaintClient.liquifyActive && PaintClient.redoDepth>0 && !PaintClient.drawing;onClicked:if(root.resizeEditor)root.resizeEditor.redo();else PaintClient.redo();tooltip:"重做 " + ShortcutSettings.bindings.redo}
     }
     Rectangle {width:22;height:22;color:PaintClient.brushColor;border.color:Theme.line;anchors.bottom:parent.bottom;anchors.bottomMargin:12;anchors.horizontalCenter:parent.horizontalCenter}
 }

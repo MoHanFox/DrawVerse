@@ -53,6 +53,12 @@ QRect WorkspaceManager::availableScreenGeometry(QWindow *window) const {
     auto *screen=window?window->screen():QGuiApplication::primaryScreen();
     return screen?screen->availableGeometry():QRect{};
 }
+void WorkspaceManager::playWarningSound() {
+#ifdef Q_OS_WIN
+    ::MessageBeep(MB_ICONEXCLAMATION);
+#endif
+}
+
 void WorkspaceManager::watchMenuWindow(QWindow *window,bool visible) {
     if(window && window!=m_glassWindow && window->objectName()!="mainWindow")window->setProperty("drawverseMenuOpen",visible);
     m_menuWindows.removeAll(nullptr);
@@ -1143,4 +1149,11 @@ bool WorkspaceManager::restoreLayout() {
     emit dockMetricsChanged();
     if(migrated) saveLayout();
     emit groupsChanged(); return true;
+}
+
+void WorkspaceManager::setCanvasAdjusting(bool value){
+    if(value==m_canvasAdjusting)return;
+    if(value){m_canvasSavedIcons=m_iconGroups;for(const auto &g:m_groups)m_iconGroups.insert(g.id);}
+    else {m_iconGroups=m_canvasSavedIcons;m_canvasSavedIcons.clear();}
+    m_canvasAdjusting=value;emit canvasAdjustingChanged();emit groupsChanged();emit dockMetricsChanged();emit layoutChanged();
 }

@@ -12,7 +12,7 @@ ApplicationWindow {
     // The ComboBox keeps keyboard focus. Activating a separate fallback host
     // makes the owning ComboBox close its item popup in focusOutEvent.
     flags:Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-    color:Theme.surface;background:null
+    color:"transparent";background:null
     function preparePopup(){menu.parent=contentItem;menu.x=0;menu.y=0}
     function alignPopup(){
         const owner=anchorItem.Window.window;if(!owner)return

@@ -570,11 +570,52 @@ fn read_appearance(r: &mut impl Read) -> Result<crate::LayerAppearance> {
 fn encode_command(w: &mut impl Write, command: &Command) -> io::Result<()> {
     w.write_all(b"DVH7")?;
     match command {
+        Command::Canvas {
+            before_size,
+            after_size,
+            before,
+            after,
+            selection,
+        } => {
+            put_u8(w, 13)?;
+            for v in before_size.iter().chain(after_size) {
+                put_u32(w, *v)?;
+            }
+            for value in [&selection.0, &selection.1] {
+                let text = value.to_text();
+                put_u32(w, text.len() as u32)?;
+                w.write_all(text.as_bytes())?;
+            }
+            for layers in [before, after] {
+                put_u32(w, layers.len() as u32)?;
+                for (i, l) in layers.iter().enumerate() {
+                    encode_layer(w, i, l)?;
+                }
+            }
+            Ok(())
+        }
         Command::LayerEdit {
             before,
             after,
             selection,
         } => {
+            if before.iter().map(|l| l.id).ne(after.iter().map(|l| l.id)) {
+                if selection.is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "structural selection result",
+                    ));
+                }
+                // Full-forest result; keep tag 11's subset/same-ID contract intact.
+                put_u8(w, 14)?;
+                for nodes in [before, after] {
+                    put_u32(w, nodes.len() as u32)?;
+                    for (i, layer) in nodes.iter().enumerate() {
+                        encode_layer(w, i, layer)?;
+                    }
+                }
+                return Ok(());
+            }
             put_u8(w, 11)?;
             put_u8(w, u8::from(selection.is_some()))?;
             if let Some((a, b)) = selection {
@@ -693,6 +734,88 @@ fn decode_command<R: Read>(r: &mut CheckedReader<R>) -> Result<Command> {
         return Err(invalid());
     }
     match u8_value(r)? {
+        13 => {
+            let mut sizes = [[0; 3]; 2];
+            for size in &mut sizes {
+                for v in size.iter_mut() {
+                    *v = u32_value(r)?;
+                }
+                if size[0] == 0
+                    || size[1] == 0
+                    || size[0] > crate::MAX_DIMENSION
+                    || size[1] > crate::MAX_DIMENSION
+                    || !(1..=12000).contains(&size[2])
+                {
+                    return Err(invalid());
+                }
+            }
+            let mut selections = Vec::new();
+            for _ in 0..2 {
+                let n = u32_value(r)? as usize;
+                if n > 128 * 1024 * 1024 {
+                    return Err(invalid());
+                }
+                let mut text = vec![0; n];
+                r.read_exact(&mut text).map_err(storage_error)?;
+                let selection = crate::Selection::from_text(
+                    std::str::from_utf8(&text).map_err(storage_error)?,
+                )?;
+                selections.push(selection);
+            }
+            let selection = (selections.remove(0), selections.remove(0));
+            let mut sets = Vec::new();
+            for _ in 0..2 {
+                let n = u32_value(r)? as usize;
+                if n == 0 || n > 4096 {
+                    return Err(invalid());
+                }
+                let mut layers = Vec::new();
+                for i in 0..n {
+                    let (at, l) = decode_layer(r)?;
+                    if at != i {
+                        return Err(invalid());
+                    }
+                    layers.push(l);
+                }
+                sets.push(layers);
+            }
+            Ok(Command::Canvas {
+                before_size: sizes[0],
+                after_size: sizes[1],
+                before: sets.remove(0),
+                after: sets.remove(0),
+                selection,
+            })
+        }
+        14 => {
+            let mut sets = Vec::new();
+            for _ in 0..2 {
+                let count = u32_value(r)? as usize;
+                if count == 0 || count > 4096 {
+                    return Err(invalid());
+                }
+                let mut nodes = Vec::with_capacity(count);
+                for i in 0..count {
+                    let (index, layer) = decode_layer(r)?;
+                    if index != i {
+                        return Err(invalid());
+                    }
+                    nodes.push(layer);
+                }
+                crate::document::groups::validate(&nodes).map_err(|_| invalid())?;
+                sets.push(nodes);
+            }
+            let after = sets.pop().expect("after");
+            let before = sets.pop().expect("before");
+            if before.iter().map(|l| l.id).eq(after.iter().map(|l| l.id)) {
+                return Err(invalid());
+            }
+            Ok(Command::LayerEdit {
+                before,
+                after,
+                selection: None,
+            })
+        }
         11 => {
             let selection = if boolean(r)? {
                 let mut selections = Vec::new();

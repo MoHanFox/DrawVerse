@@ -33,13 +33,28 @@ Flickable {
             delegate:RowLayout {
                 id:parameter;required property var modelData;spacing:3
                 readonly property bool usable:!root.controller.liquifyBusy && !root.controller.drawing && (modelData.key!=="Speed" || root.controller.liquifyTool===1 || root.controller.liquifyTool===2)
-                Label {text:parameter.modelData.title;Layout.preferredWidth:24;color:parameter.usable?Theme.text:Theme.disabled;font.pixelSize:10}
-                MappedSlider {exponential:parameter.modelData.unit==="px";objectName:"liquify"+parameter.modelData.key;Layout.preferredWidth:44;enabled:parameter.usable;from:1;to:parameter.modelData.max;stepSize:1;value:root.controller[parameter.modelData.property];onMoved:root.controller[parameter.modelData.property]=Math.round(editedValue);tooltip:parameter.modelData.tip}
-                CompactSpinBox {objectName:"liquify"+parameter.modelData.key+"Input";Layout.preferredWidth:66;implicitHeight:22;editable:true;enabled:parameter.usable;from:1;to:parameter.modelData.max;value:root.controller[parameter.modelData.property];onValueModified:root.controller[parameter.modelData.property]=value;tooltip:parameter.modelData.tip}
-                Label {text:parameter.modelData.unit;color:Theme.muted;font.pixelSize:9;Layout.preferredWidth:12}
+                Label {id:valueCaption; text:parameter.modelData.title;Layout.preferredWidth:24;color:parameter.usable?Theme.text:Theme.disabled;font.pixelSize:10}
+                CompactSpinBox {
+                    visible:parameter.modelData.unit==="px"; enabled:visible && parameter.usable
+                    scrubLabel:visible ? valueCaption : null
+                    objectName:visible ? "liquifySizeInput" : ""
+                    Layout.preferredWidth:66; implicitHeight:20; editable:true
+                    from:1; to:parameter.modelData.max; value:root.controller[parameter.modelData.property]
+                    onValueModified:root.controller[parameter.modelData.property]=value
+                    tooltip:parameter.modelData.tip
+                }
+                Label {visible:parameter.modelData.unit==="px";text:"px";color:Theme.muted;font.pixelSize:9}
+                LayerPercent {
+                    visible:parameter.modelData.unit==="%"; enabled:visible && parameter.usable
+                    objectName:visible ? "liquify"+parameter.modelData.key : ""
+                    Layout.preferredWidth:60; minimumPercent:1; scrubLabel:visible ? valueCaption : null
+                    fraction:root.controller[parameter.modelData.property]/100
+                    onCommitted:amount=>root.controller[parameter.modelData.property]=Math.round(amount*100)
+                    tooltip:parameter.modelData.tip
+                }
             }
         }
-        IconButton {objectName:"liquifyPressure";glyph:"pressure";Layout.preferredWidth:28;Layout.preferredHeight:26;enabled:!root.controller.liquifyBusy && !root.controller.drawing;checkable:true;checked:root.controller.liquifyPressure;tooltip:checked?"压感已开启：压力控制液化强度":"压感已关闭：点击开启";onClicked:root.controller.liquifyPressure=!root.controller.liquifyPressure}
+        IconButton {objectName:"liquifyPressure";glyph:"pressure";implicitWidth:24;implicitHeight:24;padding:3;enabled:!root.controller.liquifyBusy && !root.controller.drawing;checkable:true;checked:root.controller.liquifyPressure;tooltip:checked?"压感已开启：压力控制液化强度":"压感已关闭：点击开启";onToggled:root.controller.liquifyPressure=checked}
         CompactCheckBox {objectName:"liquifyFocus";text:"专注图层";enabled:!root.controller.liquifyBusy && !root.controller.drawing;checked:root.controller.liquifyFocus;font.pixelSize:10;onClicked:{const value=checked;Qt.callLater(()=>root.controller.liquifyFocus=value)}
             tooltip:"临时隐藏其他图层；退出液化后恢复原来的图层显示"}
     }

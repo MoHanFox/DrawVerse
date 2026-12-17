@@ -11,7 +11,8 @@ Menu {
     property var cascadeParent:null
     property bool windowPopupsAvailable: false
     property var inputWindow:null
-    padding: 6
+    padding: 5
+    font.pixelSize: Theme.menuFontSize
     margins: 6
     // A menu closes when the user clicks elsewhere or presses Escape, never because the pointer moved
     // or the host briefly lost activation. The defaults (CloseOnReleaseOutside plus QQuickPopup's own
@@ -25,12 +26,12 @@ Menu {
             for(let i=0;i<cascadeParent.count;i++) {
                 const row=cascadeParent.itemAt(i)
                 if(row && row.subMenu===control) {
-                    sideWindow=sideFactory.createObject(control,{menu:control,anchorItem:row,originalParent:control.parent})
+                    sideWindow=popupHostFactory.createObject(control,{menu:control,anchorItem:row,originalParent:control.parent})
                     sideWindow.showMenu();break
                 }
             }
         } else if(topLevel && !windowPopupsAvailable && !sideWindow) {
-            sideWindow=sideFactory.createObject(control,{menu:control,anchorItem:control.parent,originalParent:control.parent,belowAnchor:true})
+            sideWindow=popupHostFactory.createObject(control,{menu:control,anchorItem:control.parent,originalParent:control.parent,belowAnchor:true})
             sideWindow.showMenu()
         }
     }
@@ -59,15 +60,21 @@ Menu {
     }
     background: MenuSurface {
         objectName: "menuGlassBackground"
-        radius: 0
+        radius: 6
         tint: Theme.menuGlass
+        Rectangle {
+            anchors.fill: parent
+            color: "transparent"
+            radius: 6
+            border.color: Theme.controlEdge
+        }
     }
     function popupBeside(panel) {
         if (sideWindow) { close(); return }
-        sideWindow=sideFactory.createObject(control,{menu:control,anchorItem:panel,originalParent:control.parent})
+        sideWindow=popupHostFactory.createObject(control,{menu:control,anchorItem:panel,originalParent:control.parent})
         sideWindow.showMenu()
     }
-    Component { id:sideFactory; SideMenuWindow {} }
+    Component { id:popupHostFactory; MenuPopupHost {} }
     onClosed: {
         if(inputWindow){Workspace.watchMenuWindow(inputWindow,false);inputWindow=null}
         if (!sideWindow) return

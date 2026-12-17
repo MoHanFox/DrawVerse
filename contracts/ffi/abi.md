@@ -1,4 +1,27 @@
-# C ABI 1.86.0 契约
+# C ABI 1.90.0 契约
+
+## ABI 1.90 — 按设备与预算缓存变换显示源
+
+新增可选 `paint_session_read_transform_preview_assets(core, session, generation, source_id, max_edge, max_bytes, buffer, capacity, out_required)`。仅支持无选区活动自由变换；generation/source 校验、容量查询/复制协议与旧resident读取一致。`max_edge` 必须大于0且不超过有符号32位图像边界，`max_bytes` 至少36；不受旧2048包或CPU renderer单次8192边/16M输出限制。返回与kind1相同的24字节三图尺寸头和连续sRGB RGBA8预乘数据。以原尺寸优先，只有超过调用者设备边界/总字节预算时才同比缩小；空分区1×1透明。内部按renderer既有有界块渲染至完整包，块大小不决定纹理尺寸。地址空间/分配失败返回明确limit错误。
+
+单会话独立缓存一个 `(source_id,max_edge,max_bytes)` 不可变包，容量查询和复制必须使用同组参数；更换参数或源替换缓存，退出释放。旧resident kind1/3及其2048上限保持。Qt仅在minor≥90且选择大图网格路线时调用新入口，尺寸取所属窗口QRhi上限，字节预算取剩余GPU payload与进程内存预算的保守份额，并为mip/并行显示/多份主机数据留空间。旧核心继续旧包。后台准备，提交仍在核心按原图和用户插值物化；不代表任意设备或任意图片都能原尺寸缓存。
+
+## ABI 1.89 — 有界最新显示快照
+
+PAINT_COMPOSITION_LATEST_SNAPSHOT=256为可协商请求能力，加入capabilities.features；请求带位时revision是同generation最低revision，reserve及actor捕获接受不早于它的当前修订，READY key.revision/publication一起标识实际不可变快照。未来revision仍BUSY，generation/device epoch/request顺序、取消/关闭、双租约及预算约束保持。旧请求不带位仍精确匹配，不静默改变旧语义。位在请求解析时从render limits.features移除，不进入计划required_features。version1/全部结构布局/state45/文档保持。
+
+
+## ABI 1.88 — 调整原图直方图及着色
+
+新增 `paint_session_adjustment_histogram(core,session,publication,bins,count)`。count须1024；输出依次为亮度/R/G/B各256个f32桶。BEGIN worker从原始目标层按固定步长最多采样262144个源像素，桶权重为alpha×选区覆盖，画布外不计入；小图完整扫描。直方图在整个会话固定，精确publication不匹配返回BUSY，无会话返回INVALID_ARGUMENT；只复制不可变桶，不读取冷页。buffer必须容纳1024个float，参数不可重叠。
+
+PaintAdjustment布局不变，parameters[3]由保留0扩展为HSL专用着色开关0/1，非HSL仍仅允许0。着色采用绝对色相及饱和度绝对值，在原HSL明度上调整明度后重建RGB。旧1.87输入保持合法。Qt常驻显示参数不进入文档，最终确认仍经原UPDATE/COMMIT。
+
+## ABI 1.87 — 原子图像调整会话
+
+新增独立 `paint_session_adjustment`，action 为 BEGIN0/UPDATE1/COMMIT2/CANCEL3，kind 为曲线0/色阶1/HSL2。UPDATE 接受 sized `PaintAdjustment`，其他动作要求 NULL。所有输入在返回前复制，OK 表示已排队，调用方以 completed_sequence 和 last_error_sequence 判断执行结果。BEGIN 捕获活动普通栅格层与选区；会话期间拒绝其他业务修改和硬件切换。
+
+PaintAdjustment 大小65576，kind偏移4、parameters偏移8、lut偏移24。parameters为色相圈数、饱和度/明度归一化值及保留0；LUT为4097个float4（RGB归一化值，第四通道保留1）。HSL仍要求有限合法LUT，但不使用其RGB。新增SESSION_ADJUSTMENT=64与历史42/43/44，旧DTO及文档/state不变。预览不修改历史与modified，确认原子保存候选的before/after，取消恢复原图；错误不发布半成品。
 
 ## ABI 1.86 — 完整栅格剪贴与精确Dissolve
 
@@ -30,7 +53,7 @@ paint_session_composition_operation按完整Ready key读取一条操作，输出
 
 ## ABI 1.82 — 无会话的共享变换显示几何
 
-`paint_transform_display_geometry`校验现有PaintTransform并返回独立version1的PaintTransformDisplayGeometry（104字节，inverse偏移24）：columns/rows、vertex_bytes、原核心行优先xyuv网格、非Warp逆投影矩阵；Warp逆矩阵为0。每边最多145顶点，总顶点字节≤336400；调用方float容量最多84100，NULL/0查询返回BUFFER_TOO_SMALL并填描述，不部分写顶点。无文档、IO、GPU对象、历史或Actor等待；调用方须遵守缓冲非重叠及f32对齐，返回后不保留指针。该数值入口不是显示完成或GPU能力承诺，计划协议仍version1，文档/state45格式不变。
+`paint_transform_display_geometry`校验现有PaintTransform并返回独立version1的PaintTransformDisplayGeometry（104字节，inverse偏移24）：columns/rows、vertex_bytes、原核心行优先xyuv网格、非Warp逆投影矩阵；Warp逆矩阵为0。严格仿射非Warp显示可返回2×2顶点，透视/Warp保留有界细分；调用方以返回的行列和字节数为准，不假定固定最小密度。最终原图Warp网格不受此显示简化影响。每边最多145顶点，总顶点字节≤336400；调用方float容量最多84100，NULL/0查询返回BUFFER_TOO_SMALL并填描述，不部分写顶点。无文档、IO、GPU对象、历史或Actor等待；调用方须遵守缓冲非重叠及f32对齐，返回后不保留指针。该数值入口不是显示完成或GPU能力承诺，计划协议仍version1，文档/state45格式不变。
 
 ## ABI 1.81 — 不可变显示计划传输（G1）
 
@@ -478,7 +501,7 @@ kind Open=1 / Save=2；format Auto=0 / PNG=1 / JPEG=2 / WebP=3 / OpenRaster=4。
 
 paint_core_create_with_storage(options, out_core) 先验证和检查暂存目录，成功才生成拥有 core，失败输出 NULL。配置不可变，所有后续文档/session、新建与导入继承此配置；创建新 core 或重启应用应用新设置。旧 paint_core_create 使用默认懒初始化存储，保持原调用兼容。销毁 core 仍要求先释放文档/session/订阅；存储后备可以由后台快照延长寿命。
 
-path_length=0 选择系统临时目录，此时不读取 path；否则绝对 OS 路径 UTF-8 1..32768 字节、禁止 NUL。初始化时自动创建缺失目录及其父目录；创建失败返回包含路径与原因的IO错误，不覆盖占用该路径的文件。resident_bytes 为 65536 的倍数，范围 65536..1073741824（64KiB..1GiB）；scratch_bytes 为单文档瓦片暂存区段预算，65552..68719476736（约64KiB..64GiB）；min_free_bytes 为文件系统保留空闲阈值，0..1099511627776（1TiB）。不是整个进程内存或所有文档总磁盘上限。磁盘历史的独立 4GiB 预算和 100 条限制不变。
+path_length=0 选择系统临时目录，此时不读取 path；否则绝对 OS 路径 UTF-8 1..32768 字节、禁止 NUL。初始化时自动创建缺失目录及其父目录；创建失败返回包含路径与原因的IO错误，不覆盖占用该路径的文件。resident_bytes 为 65536 的倍数，范围 65536..1099511627776（64KiB..1TiB）；瓦片按需分配，驻留上限不预分配；scratch_bytes 为单文档瓦片暂存区段预算，65552..68719476736（约64KiB..64GiB）；min_free_bytes 为文件系统保留空闲阈值，0..1099511627776（1TiB）。不是整个进程内存或所有文档总磁盘上限。磁盘历史的独立 4GiB 预算和 100 条限制不变。
 
 paint_storage_inspect(options, out_info) 不修改现有 core；在候选目录检查空间、尝试创建可写 run、检查并清理已失活的标记目录，返回可用字节、本次清理目录/字节与跳过数量。探测失败把有效 out_info 前缀清空。探测并非纯查询：可创建专用命名空间及清理符合条件的残留，不会恢复绘画；完成后删除自身探测 run。清理扫描有界，陌生内容/链接/无有效租约/锁定实例跳过，旧版本 Temp 散落文件不凭前缀删除。
 
@@ -682,3 +705,29 @@ kind2与kind1一样按generation/source身份读取，不要求最新revision；
 ## ABI1.79：选区内容编辑
 
 既有layer_action新增kind4 CLEAR_SELECTED_PIXELS与kind5 COPY_SELECTED_PIXELS，沿用非粘贴操作的IDs/零target/无bytes约束。两者要求当前有启用选区，无选区拒绝；kind5完成后沿用只读clipboard sequence查询，原kind0整层复制及duplicate保持。kind4按选区覆盖清除目标普通像素层（组递归子层，自身蒙版仅显式选中时编辑），保留图层ID/选区，一次原子LayerEdit历史；历史kind41清除选区内容。预算/锁定/读取失败不发布候选，空操作不增加历史。Qt最低ABI1.79；DTO/符号/能力位/state45/behavior37/VBR保持。
+
+
+## ABI1.91：选区变换不可变源对
+
+resident读取kind4为16字节，两个LE u64依次为请求源的备用源ID和原位源ID；当前变换无源对则均0。source_id必须属于当前publication的活动源或当前选区变换源对，generation必须匹配；过期返回BUSY。kind0仍严格要求活动源及revision；kind1/3与完整尺寸transform读取允许读取当前选区变换的任一不可变源，不因普通几何更新失效。kind2仍为液化目的选区。短容量仅写required、不写buffer；取消/确认/新文档后旧源不可再读取。源对只持有当前会话，旧kind0–3包格式、DTO、符号、state45与文档格式不变。
+
+## ABI1.92：图层透明度选区
+
+新增`paint_session_select_layer_alpha(core, session, layer, operation, out_sequence)`：layer为非零实际图层ID，operation为既有REPLACE/ADD/SUBTRACT/INTERSECT（0–3）；零ID/非法操作同步拒绝并把sequence置0，不存在的非零ID在FIFO执行时报错。只修改像素选区，不改变活动图层、图层多选、可见性或像素。沿用选区发布/读取与一次可撤销历史，新增历史kind45/PAINT_HISTORY_LAYER_ALPHA_SELECTION。选区历史往返继续复用合成像素。
+
+普通内容按原图alpha，忽略自身显示属性/蒙版；组独立合成子树；蒙版按白色可见覆盖1-alpha。应用偏移并裁剪画布、保留8位半透明，空层为启用但覆盖为零的选区。完整不透明矩形使用几何表示，其他沿既有16MiB蒙版和1MiB文本编码预算；读取、分配或预算失败不发布候选。旧PAINT_SELECTION_ALL仍选整画布，所有DTO布局、原符号、文档与state45保持，Qt最低ABI1.92。
+
+
+### ABI 1.93：调整画布
+
+`PaintCanvasResize` 为 48 字节、4 字节对齐的版本化 struct_size DTO；flags 仅 bit0 删除裁剪像素，reserved 必须 0。x/y 是旧文档坐标中的新左上角，width/height 为最终像素尺寸，dpi 为 1–12000 整数，fill 为线性 straight RGBA。宽高/原点沿核心一百万边界并受文档实际瓦片预算约束，所有输入在入队前验证。
+
+`paint_session_resize_canvas` 复制输入并返回真实队列序列；无 CPU/UI 直接修改，活动变换/液化和文件任务保持 BUSY。准备、页读取或历史存储失败原子回滚。确认单历史 kind46；不删除时保留画外源，删除时栅格清除框外内容及置入图原始引用，扩展填充仅新增区域。
+
+`paint_session_canvas_dpi` 按调用者提供的 publication 精确读取 DPI；publication 变化返回 BUSY，失败时输出重置为0。尺寸与 DPI 必须采用同次发布。原 DTO 布局和旧调用语义保持。
+
+### 2026-11-01：变换/液化预览与任务进度补充
+
+自由变换保留原选区及原确认/取消/撤销/重做语义。`paint_session_read_transform_preview_assets` 的既有协商纹理包也允许活动液化源（含 selected 源）；布局、预算/源/代际校验及旧 kind1/kind2 输出均不变。普通变换不设固定 4096 源边长，显示 mip 不替代权威像素。
+
+任务进度 TRANSFORM kind 仅用于最终确认，不用于进入、拖动更新、检查点、取消及变换内撤销重做；状态、计数与 72 字节 DTO 布局保持，读取不依赖文档发布。GUI 只对确认后的最终显示交接使用无百分比提示，不改变核心计算成功状态。

@@ -5,14 +5,15 @@ import "../theme"
 
 ApplicationWindow {
     id: host
-    objectName: "sideMenuWindow"
+    objectName: "menuPopupHost"
     required property var menu
     required property Item anchorItem
     required property Item originalParent
     property bool belowAnchor:false
+    property real anchorY: 8
     transientParent: anchorItem.Window.window
     flags: Qt.Popup | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-    color: Theme.surface
+    color: "transparent"
     background: null
     width: menu.implicitWidth
     height: menu.implicitHeight
@@ -34,8 +35,8 @@ ApplicationWindow {
         font=owner.font;palette=owner.palette
         const area=Workspace.availableScreenGeometry(owner)
         height=Math.min(menu.implicitHeight,area.height-12)
-        const right=anchorItem.mapToGlobal(Qt.point(anchorItem.width+4,8))
-        const left=anchorItem.mapToGlobal(Qt.point(-4,8))
+        const right=anchorItem.mapToGlobal(Qt.point(anchorItem.width+4,anchorY))
+        const left=anchorItem.mapToGlobal(Qt.point(-4,anchorY))
         const rightSpace=Math.max(1,area.x+area.width-6-right.x)
         const leftSpace=Math.max(1,left.x-area.x-6)
         const useRight=rightSpace>=width || rightSpace>=leftSpace
@@ -54,7 +55,8 @@ ApplicationWindow {
         menu.height=height
         visible=true
         requestActivate()
-        menu.popup(contentItem,Qt.point(0,0))
+        if (menu instanceof Menu) menu.popup(contentItem,Qt.point(0,0))
+        else { menu.x=0; menu.y=0; menu.open() }
     }
     onVisibleChanged: {
         Workspace.watchMenuWindow(host,visible)

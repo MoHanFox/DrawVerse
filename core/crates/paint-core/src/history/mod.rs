@@ -49,6 +49,18 @@ pub enum HistoryAction {
     FlipHorizontal = 39,
     FlipVertical = 40,
     ClearSelectionPixels = 41,
+    Curves = 42,
+    Levels = 43,
+    HueSaturation = 44,
+    LayerAlphaSelection = 45,
+    ResizeCanvas = 46,
+    RotateClockwise = 47,
+    RotateCounterclockwise = 48,
+    FeatherSelection = 49,
+    CopySelectionLayer = 50,
+    CutSelectionLayer = 51,
+    FillSelection = 52,
+    StrokeSelection = 53,
     /// Automatic release of clipped layers whose base went away.
     ReleaseClipping = 23,
 }
@@ -62,6 +74,13 @@ pub(crate) struct TileChange {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Command {
+    Canvas {
+        before_size: [u32; 3],
+        after_size: [u32; 3],
+        before: Vec<Layer>,
+        after: Vec<Layer>,
+        selection: (crate::Selection, crate::Selection),
+    },
     LayerEdit {
         selection: Option<(crate::Selection, crate::Selection)>,
         before: Vec<Layer>,
@@ -143,6 +162,16 @@ impl HistoryVerification {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static FORCE_ENCODED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// Codec failure tests explicitly select the fallback backend.
+#[cfg(test)]
+pub(crate) fn force_encoded_for_test(enabled: bool) {
+    FORCE_ENCODED.with(|flag| flag.set(enabled));
+}
+
 impl StoredCommand {
     #[cfg(test)]
     pub fn prepare(command: &Command, max_bytes: usize) -> Result<Self> {
@@ -170,7 +199,11 @@ impl StoredCommand {
         max_bytes: usize,
         pool: &Arc<crate::page_pool::PagePool>,
     ) -> Result<Self> {
-        if command.bytes() > max_bytes {
+        #[cfg(test)]
+        if FORCE_ENCODED.with(|flag| flag.get()) {
+            return Self::prepare_in(command, max_bytes, pool.storage());
+        }
+        if command.bytes() > max_bytes || matches!(command, Command::Stroke { .. }) {
             let retained = if let Command::Stroke { changes, .. } = command {
                 // Charge the change table plus a conservative allowance per
                 // tile reference for Tile/Page/cache bookkeeping. No pixel pins.
@@ -212,6 +245,32 @@ impl StoredCommand {
                     }
                 }
                 Some((bytes, managed))
+            } else if let Command::Canvas { before, after, .. } = command {
+                // Keep dimensions, selections and layer metadata in the history
+                // budget; pixel storage stays in the document's managed pages.
+                let mut pixel_bytes = 0usize;
+                let mut reference_bytes = 0usize;
+                let mut managed = true;
+                for layer in before.iter().chain(after) {
+                    pixel_bytes = pixel_bytes
+                        .saturating_add(layer.retained_tile_count().saturating_mul(TILE_BYTES));
+                    reference_bytes = reference_bytes.saturating_add(layer.name.len());
+                    for tile in layer
+                        .tiles
+                        .values()
+                        .chain(layer.placed.iter().flat_map(|p| p.source.tiles.values()))
+                    {
+                        reference_bytes = reference_bytes.saturating_add(512);
+                        managed &= tile.belongs_to(pool);
+                    }
+                }
+                Some((
+                    command
+                        .bytes()
+                        .saturating_sub(pixel_bytes)
+                        .saturating_add(reference_bytes),
+                    managed,
+                ))
             } else {
                 None
             };
@@ -283,6 +342,7 @@ impl Command {
     pub fn action(&self) -> HistoryAction {
         use HistoryAction::*;
         match self {
+            Self::Canvas { .. } => ResizeCanvas,
             Self::LayerEdit { .. } => Transform,
             Self::Stroke { .. } => Brush,
             Self::Selection { .. } => Selection,
@@ -329,7 +389,7 @@ impl Command {
     fn verify_tiles(&self, verified: &mut HistoryVerification) -> Result<()> {
         let mut verify = |tile: &Arc<Tile>| verified.verify(tile);
         match self {
-            Self::LayerEdit { before, after, .. } => {
+            Self::Canvas { before, after, .. } | Self::LayerEdit { before, after, .. } => {
                 for layer in before.iter().chain(after) {
                     for tile in layer
                         .tiles
@@ -379,6 +439,20 @@ impl Command {
     pub fn bytes(&self) -> usize {
         // Conservative bound: count both before and after even when shared by adjacent commands.
         let payload = match self {
+            Self::Canvas {
+                before,
+                after,
+                selection,
+                ..
+            } => {
+                selection.0.retained_bytes()
+                    + selection.1.retained_bytes()
+                    + before
+                        .iter()
+                        .chain(after)
+                        .map(|l| l.retained_tile_count() * TILE_BYTES + 2048)
+                        .sum::<usize>()
+            }
             Self::LayerEdit {
                 before,
                 after,

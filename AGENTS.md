@@ -1,5 +1,83 @@
 # DrawVerse
 
+- 删除最高质量模式2026-11-01：先确认8ef46a9已推送origin/develop；按用户要求删除设置入口/状态/getter/保存参数/后台质量消息/整图强制原尺寸分支，统一原关闭路径，仅留旧INI键清理。自由变换预算原图+mip保持，液化4096代理。旧配置跨进程3/预算1/QML设置1/GPU工具导航绘画6及大图取消独立1通过，混合初始化失败与退役模式夹具失败保留；标准Release已更新并D3D11冒烟0，无总check。见general-gpu-composition末节。
+
+- 变换进度/取消纠偏2026-11-01：用户要求只在最终确认显示进度，撤回BEGIN/UPDATE/取消/历史及准备等待提示；GUI轮询与确认收尾保持。普通缓存取消立即恢复初始几何/原位源并拒绝关闭期旧resident，权威事务/历史仍等待核心。定向验收及修正版程序见general-gpu-composition末节；标准EXE被用户进程占用保留。
+
+- 自适应变换预览2026-11-01：用户最终选择PhotoCraft策略，自由变换无固定4096上限，预算内留CPU原图、按缩放/DPR/网格伸长惰性生成并上传独立mip，会话内复用，静态背景不随拖动重绘；首次两源上传后开放框，原选区/确认/取消历史恢复。液化普通代理最长4096、最高按设备预算，选区mask旧协议保持。进度GUI独立50ms读取并含准备/收尾等待；FFI1/D3D11功能15/进度液化4及8888×5000 API3/窗口1通过，窗口帧P95约50ms仍未解决手感；原失败保留，无总check。标准Release更新，验收见general-gpu-composition末节。
+
+- 缓存变换会话2026-11-01：先以d4b52e8推送origin/develop当前状态；普通画质安全缓存就绪后输入只更新本地几何，检查点/确认/撤销重做前同步，旧回调拒绝回跳，仿射显示两三角形，透视/Warp与原图精度保持。核心36/原忽略3、公开5+1、会话20/后备2、原D3D11相关51/软件32、四ABI/Clippy/fmt/头通过。8888×5000完整QML窗口/API各12场景核心revision稳定；请求1ms非实体1000Hz，Warp帧间隔仍有较高值，无手感已解决结论。旧门槛4失败/冷准备超时/取样假设等原日志保留，无总check；deferred活动取样仍未就绪，确认后恢复。标准及旧review运行中保留，独立CachedTransformReview/D3D11冒烟0；见general-gpu-composition设计/验收末节。
+
+- 大画布稀疏变换跟手2026-11-01：用户确认普通画质；小目标在大文档改缓存网格，选区捕获跳过透明空瓦片并按实际生成量守预算。8888×5000/10% 完整QML六场景×普通/Warp，API与窗口鼠标各12功能通过，帧间隔P95约11.8–14.0/12.3–17.0ms，非实体/屏幕；大套索小笔触准备约2.6→0.8秒，大白层选区仍约2秒。核心35/原忽略3、公开5、D3D11相关52/软件10、四ABI/Clippy/fmt/头通过；原外角观察Warp误报/构建及宽正则Not Run保留。标准EXE占用，独立LargeCanvasTransformReview更新及D3D11冒烟0。见general-gpu-composition设计/验收末节，无总check/PhotoCraft配对。
+
+- 大图变换续修2026-11-01：用户确认绘画已解决；去选区BEGIN文档16M/物化16M/UI源4096门槛，范围扫描/既有格式覆盖分页，普通稀疏背景编码避免整图逐像素准备；真实预算及原子性保持。8888×5000白层无选区/全选确认撤销、白底/内容套索普通/Warp核心34+原忽略3、渲染6/公开5、D3D11相关9/软件3及四ABI/严格Clippy/头/fmt通过；调查失败保留，无总check/实体/PhotoCraft配对。标准EXE占用，独立build/bin/LargeCanvasTransformReview及D3D11冒烟0；见general-gpu-composition设计/验收末节。
+
+- 大文档分页2026-11-01：去整图8192/16M拒绝，1024工作页复用/按LOD脏块绘画，曲线与精确变换共用分页源；CPU pin去GPU容量重复约束。8888×5000非均匀PNG10981瓦片，自动/128MiB GPU计账约726/118MiB，小笔读8瓦片/damage32768；低预算曲线仍整轮换页，无实体/持续性能结论。D3D11新相关8功能、原根混合52、软件7/四ABI/嵌入shader及标准Release绘画冒烟通过；宽泛300秒运行含58失败主动停止原日志保留，无总check。设计/验收见general-gpu-composition同日末节；原节点/瓦片/CPU预算和输出协议保持。
+
+- 调整导航纠偏2026-10-30：恢复原缩放动画，禁用画布不截获空格、覆盖层失焦释放；越界遮罩视口内互斥分割。软件/D3D11原调整功能各1行扩展中间帧/250ms空格/越界几何通过，独立SelectionCanvasReview更新及D3D11冒烟0；标准EXE占用保留。见canvas-resize设计/验收末节，无实体/总check结论。
+
+- 调整草稿/三侧描边2026-10-30：ABI1.96追加居外/居中，原居内/羽化/填充事务保持。调整草稿独立撤销重做仅复用原工具条、编辑菜单与快捷键，不新增历史界面；中键/空格平移和滚轮缩放，确认单文档冷历史/取消无历史。核心7/公开七kind循环1、软件/D3D11各3功能、四ABI/Clippy/fmt/头通过。标准EXE占用，独立build/bin/SelectionCanvasReview及D3D11冒烟0。设计/验收见canvas-resize与selection-context-menu文档末节，无总check/实体/性能结论。
+
+
+- 实际4K历史显示缓存2026-10-30：参考本地PhotoCraft共享状态/有界源缓存，最近两CPU包及预算内GPU atlas空槽优先/LRU复用；编辑期间同epoch/generation保留，GPU ready后交接resident，旋转显示尺寸随对应像素切换。用户4096×2160 PNG三进程各五轮，undo/redo节点中位变换381.975/386.793→31.859/31.883ms、旋转415.152/431.924→47.886/48.182ms，液化约32ms持平；首次undo79–108ms、热轮零源读/上传，非实体/屏幕/PhotoCraft配对。本图GPU计账+160MiB受原预算约束。三操作独立抓图恢复通过，实际D3D11定向54/软件51及四ABI通过，标准Release更新并独立D3D11冒烟退出0；原编译/液化交接/初始上传夹具失败保留，核心冷校验保持，无总check。见general-gpu-composition设计/验收同日节。
+
+- 历史共享结果入口2026-10-30：见 `docs/document/history-storage-design.md` / `docs/validations/document/history-storage-validation.md` 同日节；普通Stroke含小笔触按PagePool引用计账，数据驱动存储替代action白名单，结构编码及故障原子性保持。
+
+- 选区操作与菜单2026-10-30：调整整组移到滤镜首项级联；右键羽化当前组合选区、复制/剪切选区建层、填充及内侧描边接核心单事务，三个同风格 ApplicationModal 窗口确认后修改、取消无历史，绑定所属画布。ABI1.95/历史49–53，完整森林 LayerEdit 内部tag14与冷页/编码后备，普通内容层及既有预算/锁保护；核心6/原选区3/历史跳转6、公开1、软件/D3D11各5功能、四ABI/Clippy/fmt/头及标准Release/D3D11冒烟通过。初始坐标/编码/测试夹具失败保留，无总check/实体或新性能结论；同期旋转等工作区改动独立保留。见docs/tools/selection-context-menu-design.md及对应验收。
+
+
+- 画布90度旋转2026-10-30：双向整文档精确置换、交换宽高/DPI保持、单条冷编码历史回退；ABI1.94新增transform11/12及history47/48。设计/验收见docs/tools/canvas-rotation-design.md及docs/validations/tools/canvas-rotation-validation.md；核心4、公开2、软件/D3D11各4功能、四ABI/严格Clippy/头/fmt通过，标准Release更新，无总check/性能/实体结论。
+
+- 统一调整画布2026-10-30：图像大小/裁剪合并为编辑→图像→调整画布，八手柄/九宫格/尺寸提示、像素/比例0:0/交换、DPI、默认保留裁剪像素与白色/前景扩展填充；进入收起面板并隐藏浮窗，确认单历史、取消无历史。ABI1.93新增48字节DTO与精确publication DPI读取，ORA dpi.txt与PNG pHYs保存。核心4/历史跳转6/IO2/公开1、软件/D3D11各4功能与四ABI/严格Clippy/头/fmt通过；宽泛history长测试主动中断，旧失败保留，无总check/实体性能结论。标准EXE运行中保留，独立build/bin/CanvasResizeReview交付。菜单前三项图层/图像/选择；选区右键仅接入现有五项，其余参考能力未实现。见docs/tools/canvas-resize-design.md及对应验收。
+
+- 图层透明度选区2026-10-30：保留全选/Ctrl+A整画布，选择菜单新增“选取不透明像素”；Ctrl缩略图替换，叠加Shift/Alt/两者添加/减去/相交，编辑目标/图层多选保持。原图8位alpha/孔洞/偏移裁剪，普通内容忽略自身显示属性/蒙版，组独立合成、蒙版取白覆盖；空层为启用空选区，9000²隐式白底保持几何，沿原蒙版/编码预算原子拒绝。ABI1.92新增入口/历史45，原DTO/state/文档不变；核心5/公开相关7、软件与D3D11各5功能、严格Clippy/fmt/头/四ABI及Release对象通过。标准EXE运行中保留，独立build/bin/LayerAlphaReview静态链接与实际D3D11冒烟0。初始夹具/错误状态断言/QML构建失败保留，其他并行工作区改动不纳入本模块提交，无总check/实体或新性能结论。见selection设计/验收2026-10-30节。
+
+- 选区变换跟手修复2026-10-29：ABI1.91发布原位/移动不可变源对，BEGIN去同步编码、先读网格，普通安全选区（含小层）按最新输入本地几何/原位切源；两源平分设备预算，无固定整图边长。用户4096×2160羽化持续输入旧30秒无源→硬/羽化普通/Warp最新节点551–906ms，仍有冷准备且非实体/屏幕。D3D11新17/原相关34及最后dense4、软件34、核心31/原4忽略、新actor1/公开1及原4/严格Clippy/四ABI通过，原夹具/编译失败保留，无总check。标准EXE被用户进程占用，独立build/bin/SelectedTransformReview静态新核心/UI及D3D11冒烟通过；详见general-gpu-composition末节。
+
+- 变换确认收尾2026-10-29：CPU三次插值复用double权重/同瓦片四像素定位，精度顺序及原图历史不变。用户4096×2160普通确认到节点1.56–1.64→两进程1.20–1.29秒、Warp1.68–1.73→1.25–1.35秒（非实体/屏幕/零延迟）。核心31/原4忽略、严格Clippy、四ABI、大图D3D11七项及原交接24项通过，标准Release构建更新；夹具偏移/测试类型初始失败保留，无总check。详见general-gpu-composition末节。
+
+- 大图变换进入修复2026-10-29：无选区BEGIN去旧2048预备，完整源先捕获网格避免连续输入revision失配反复复制，原尺寸单根瓦片直编码/显示查表去roundf。用户4096×2160原图首次最新位置节点3118→三进程225–236ms、原图RGBA8误差0；非实体/屏幕或零延迟，收尾未优化。核心/公开/四ABI/相关Clippy及大图9、常驻选区移动软件/D3D11各25通过；中间无改善/构建失败保留，无总check。独立build/bin/TransformStartupReview静态链接及D3D11冒烟通过，标准EXE未替换，预算仍按设备无固定整图边长。详见general-gpu-composition设计/验收末节。
+
+- 原尺寸变换缓存2026-10-29：ABI1.90按所属窗口QRhi/DXGI与内存预算协商完整源，分块准备不以4096/8192或16M限制整张纹理，通用合成未就绪时保守根栅格可尝试、核心权威分割。用户4096×1782 PNG缓存原图范围RGBA8误差0，9000宽实际D3D11完整上传复用通过；普通/Warp持续P95两进程12.14–12.30/9.31–9.94ms（非实体/屏幕/PhotoCraft配对），交接仍1.33–1.62秒。核心4/公开3/四ABI/Clippy/软件35/原常驻两后端各15及大图五行通过；旧批量拓扑超时与调查失败保留，拓扑独立通过，无总check。独立build/bin/FullResolutionTransformReview静态链接新核心及D3D11冒烟通过，标准EXE未替换；首次重复准备/统一跨resident在途预算仍待，详见general-gpu-composition末节。
+
+- PhotoCraft路线大图变换2026-10-29：普通画质可安全分离的大单根Normal层优先静态三图/mip/本地几何网格预览，最高画质保留原尺寸精确路径，最终原图六插值/历史不变。交互代理仍最长2048，非自适应细分/原图全尺寸mip。实际4096×2160四进程普通持续P95 6.37–10.88ms、Warp10.67–13.24ms；历史float版12.15/30–31ms非同期重建配对，Warp确认仍约2秒，无实体/屏幕结论。新大图四行、软件35/常驻两后端各15/四ABI通过；D3D扩展35通过1旧readback超时保留，原精确组独立27通过。标准EXE锁定，独立build/bin/MeshTransformReview已链接及D3D11冒烟通过；详见general-gpu-composition设计/验收末节，无全量。
+
+- 自定义快捷键：`docs/interface/custom-shortcuts-design.md` / `docs/validations/interface/custom-shortcuts-validation.md`；命令真值在 `ui/src/platform/ShortcutSettings.h`，菜单和各画布读取 bindings，录入/冲突/持久化定向验证见验收。
+
+- 大图取消边框/方向角稳定2026-10-29：关闭请求入队即隐藏独立控制层，拒绝尾随UPDATE/CHECKPOINT，像素revision交接保留；4096×2160 QML及原相关软件/D3D11各8、GPU关闭6行通过。初移0.75px抗抖锁向，绘制方向最短角差按距离平滑，原落点/其他方向动态保持；核心新2/device11/direction3/相关39、Clippy/fmt/头/Release/标准D3D11冒烟通过。标准build/bin/Release已更新，运行中TransformReview保留；无实体或总check。见transform-resident-preview与direction-angle-smoothing设计/验收。
+
+- 实际4K变换颜色核优化2026-10-29：GPU颜色权重改float，几何/覆盖仍double、原图物化不变。原图GUI API普通持续P95 30.43→12.15ms，Warp60.57→三进程30.22–31.07ms；非实体/PhotoCraft配对，首帧/秒级收尾仍待。D3D11原27项两次、新1024²三核5项通过，线性最大4.232e-6。标准EXE被运行进程锁定未更新，独立build/bin/TransformReview/drawverse.exe链接及实际D3D11冒烟通过；原LNK1104保留，无全量。详见general-gpu-composition验收末节。
+
+- 密集绘画预算修订2026-10-29：GPU源传输与CPU瓦片缓存解耦，按内存/GPU能力取预算；计划65536引用/128MiB元数据、唯一源atlas按硬件扩列小步增长，上传8MiB分批，导航保留同文档/设备Weak身份。用户4096×1782原图64MiB缓存下原提前回退复现；最终普通3层5376/最高5层8960瓦片绘画/导航/曲线均GPU，六笔各读1瓦片。核心11/公开11、四ABI/Clippy/fmt/头/shader/Release/D3D11冒烟及原25笔两后端通过；两项旧LOD断言及初次导航增量/构建失败保留。标准Release更新；非超显存分块合成/任意文档永不CPU/全量/实体性能结论，详见general-gpu-composition末节。
+
+- 实际原图变换诊断2026-10-29：用户4096×2160 PNG打开后走D3D11精确GPU；独立GUI几何API普通/Warp持续节点采用P95 30.433/60.567ms，Warp最终交接约3秒。trace窗口GPU帧P95 63.973ms、CPU记录2.575ms，指向GPU工作量；非单shader/实体/PhotoCraft配对结论。新增实际图/真实控制点诊断，无新生产修复，原生鼠标干扰失败保留；置入/显隐本轮未测。见general-gpu-composition验收末节。
+
+- 变换/显隐响应修订2026-10-29：共享网格横向插值/投影系数复用、UPDATE去全局状态通知，显隐即时元数据/短轮询、普通页表保留及有界damage，奇偶交接复制保留远端上层。核心25+公开7、软件/D3D11定向及新增显隐像素/历史/拓扑、四ABI/Clippy/fmt/头/Release/应用D3D11冒烟通过；原失败与DPR夹具纠偏保留。12原生配对进程有效，但普通持续P95及Warp首帧/长尾无稳定改善，不能称几个卡顿已全部解决。标准Release更新；详见general-gpu-composition验收末节，无总check/实体延迟结论。
+
+- 最新实际密集4K/换色收尾2026-10-29：用户PNG2176瓦片触发旧2048源身份整表清空，小笔读2176→1；完成包最多4096 Weak身份、在读硬界8192，像素预算不变。最近颜色仅补丁snapshot并沿可信共享投影，保留catalog/预设数组，外部JSON完整验证。实际图三笔未变数据身份/源增量/历史及96输入50更新、颜色5功能+软件2、原25笔独立复验通过；旧窗口失活/两项修复前失败保留。标准Release更新，实际D3D11冒烟退出0。同期其他任务编译等待/窗口干扰记录，不作精确倍数/实体/任意大图或全量结论，ABI1.89/state45保持。详见general-gpu-composition末节。
+
+- 最新GPU绘画交接2026-10-29：参考PhotoCraft活动笔触刷新，ABI1.89协商LATEST_SNAPSHOT=256按revision下界捕获并回传真实身份，旧精确语义/epoch/取消/预算保持；独立2ms活动显示邮箱轮询，后台其余服务原频率。两轮160输入GPU27/27→93/87更新，最大交付162/127→27/27ms，非实体或屏幕延迟。核心4/公开11、D3D11持续对照/25笔/4K及BUSY两行、软件25笔/四ABI通过。旧BUSY夹具pointer/原生zoom等待失败保留，按source身份及新request恢复复验。初次标准EXE占用、误跑旧测试日志保留，最终标准Release及GpuBrushReview更新，实际标准D3D11冒烟退出0。无全量/实体或独立消融结论，详见general-gpu-composition末节。
+
+- GPU绘画卡顿复查2026-10-29：用户确认资源复用未解决。新增持续160输入不等revision的CPU/GPU诊断，两进程CPU86/89更新、最大交付27/19ms；GPU27/27更新、162/127ms，最终历史/追平通过不代表性能通过。本地PhotoCraft对比指向活动笔触damage直刷与DrawVerse16ms后台/8ms核心/精确revision请求捕获重试链路差异；整栈/prefix及块资源另有差距，未分阶段归因。仅补诊断，无新生产修复或实体延迟结论，详见general-gpu-composition验收末节。
+
+- 最新GPU绘画资源复用2026-10-29：同拓扑普通绘画保留页表纹理/参数缓冲/SRB，只更新页表与增量源，布局/属性/编辑变化仍完整准备。最小D3D11连续25笔及4K连续24段/远端笔触两功能、软件25笔一功能通过，零新增相关资源/单瓦片/历史与CPU像素保持；4K默认夹具失败记录保留，显式开启后通过。Release构建并更新标准包，无全量/实体手感或前后性能结论。详见general-gpu-composition设计/验收末节。
+
+- 最新GPU设置框恢复2026-10-29：硬件列表异步到达后显式按已选ID同步ComboBox，去掉未找到强制CPU首项；实际auto/GPU未关闭，用户偏好未改。最高画质独立缺省关闭、显式已存值优先。按用户要求未跑测试，drawverse_runtime构建通过、标准Release更新；运行中的CanvasFixReview保留。设计/验收见general-gpu-composition末节。
+
+- 最新最高画质重启恢复：general-gpu-composition设计/验收2026-10-28末节；INI跨进程恢复的QString false在QML误判真值，renderSettings边界统一toBool，缺省仍开启。独立写/读进程的关闭/开启/缺省三行及跨文档同步通过，修复前两行失败保留；标准Release和CanvasFixReview已更新，标准D3D11冒烟通过。ABI/文档格式不变，无全量或新性能结论。
+
+- 最新长图预览/隐藏编辑/最高画质保存与绘画增量：general-gpu-composition设计/验收2026-10-28末节；长图棋盘显式裁剪，隐藏层/祖先内容编辑静默忽略，最高画质保存即生效并跨文档跟随。原生显示颜色转换按脏区保留，4K小笔触4096/8847360像素且CPU同尺寸通道差≤1、轴复用；定向软件/UI/D3D11及密集曲线通过，旧DPR/参考需求/矩阵夹具失败保留，无新全量或实体性能结论。用户运行Release锁定EXE，标准链接LNK1104保留；最新可运行包build/bin/CanvasFixReview及实际D3D11冒烟通过，未关闭用户进程或更新标准EXE；ABI/文档格式保持。
+
+- 2026-10-28最高质量/预算纠偏：general-gpu-composition设计/验收末节。CPU删除整次瓦片量96MiB拒绝，仍有界缓存/逐瓦片输出；内存/瓦片默认物理RAM一半且可输入，驻留1TiB按需上限。默认最高质量需GPU，整图原尺寸/lod0包括视口外；自动显存读Qt实际DXGI Budget留10%，删除4M/大图单节点及固定256/512MiB/2GiB显存门槛，不重复乘算共享目标在途帧。原协议/节点/源瓦片/16M输出/设备与选区后备保持，不能声称任意文档只因显存不足后备。核心7/存储1、GPU导航预算5/密集曲线及后备4/软件7/设置2/四ABI/Release/实际D3D11冒烟通过，标准Release已更新；旧失败保留，未跑总check/新性能/实体。
+
+
+- 2026-10-28预算/显示续接：general-gpu-composition设计/验收末节；Adjustment紧凑28px/9px标题、NonModal保留导航，Ctrl+M/L/U及快捷键分类。启动内存/瓦片/GPU三项预算约束传输/多通道与在途帧，超GPU预算CPU；CPU预算内最高16M/8192边保留4K原尺寸。预取不挤占可见像素、普通GPU导航重投影全源计划，普通floor LOD/超大稀疏原策略。定向最小验证与原失败详见验收；标准EXE被已有进程占用，独立产物build/bin/CompactReview，未跑总check或性能/实体结论。
+
+
+- 最新图像调整修订：`docs/tools/image-adjustments-design.md` / `docs/validations/tools/image-adjustments-validation.md`；可拖动ApplicationModal透明标题、无磁吸，独立曲线/直方图、色阶三角手柄、HSL彩轨及着色；关闭按钮默认透明/hover实红。D3D11无选区按原通用合成能力在目标源采样后调整，BEGIN中性预备，持续uniform/LUT且零源上传/回读，确认单历史并保留至主画布采用；选区/CPU/能力及故障走核心后备。核心4/算子10/GPU2、软件6/实际D3D11共21功能行、四ABI/相关Clippy/fmt/头/Release通过；原合成D3D11定向95项及56根/28组独立捕获校验通过，实际应用冒烟通过，标准build/bin/Release更新。ABI1.88新增有界原图直方图及着色语义，文档/state45保持；原失败保留，无大图代理/端到端性能/实体或总check结论。
+
+- 最新GPU统一开关：gpu-acceleration-design及general-gpu-composition验收2026-10-28末节；计算硬件CPU统一关闭文档合成/常驻编辑预览/液化数值计算，自动或指定GPU按能力启用，Qt窗口显卡仍独立。切换清预热/恢复CPU需求，多文档空闲跟随，活动编辑不提前采用。软件7/D3D11含原后备10功能、设置各2/原交互各10、四ABI/Release/实际D3D11冒烟通过，标准build/bin/Release更新。初始夹具及并发构建失败保留；无总check/新性能/实体结论，ABI/state/文档不变。
+
 - 最新自由变换边框/响应续查：general-gpu-composition设计23/验收24节；BEGIN成功即清除闲置/上一会话控制点和初始边界，核心确认前拒绝UPDATE，避免Ctrl+T错误边框先显。非通用GPU UPDATE后48ms内后台轮询临时2ms，随后恢复8/16ms，不新增整图任务或近似支持。软件/D3D11变换各12、后备各5、置入图真实QML拖动/快捷键/浮窗各3，最终D3D11精确合成变换24、四ABI/头/shader/Release/实际D3D11冒烟通过，标准build/bin/Release更新。无trace/抓图1024² GPU单次首移节点2.9995ms/对应帧7.6964ms、持续P95 4.3037ms；旧常驻三轮首12.119–17.971ms/持续P95 18.444–23.244ms，配对首帧及最大值更差，不称首帧改善或所有滞后消除。复杂CPU准备/收尾、额外轮询占用/实体/物理屏幕仍待；旧失败保持，ABI1.86/state45/文档不变，无新总check。
 
 - 最新首次移动开销检查：general-gpu-composition设计22/验收23节；确认BEGIN执行后原等待Actor下一8ms服务周期发布，移动/拾取/多目标BEGIN复用原权威发布函数立即确认成功或错误，保留分页守卫/核心目标确认/最终CPU与历史。三个配对诊断首次采用中位6.926→3.411ms；最终无trace/无抓图三进程首次1.497–2.264ms、对应帧提交2.647–3.719ms，就绪1.840–2.681ms，连续360输入均匹配，零干扰/丢弃/增量源上传/读回。旧97.389ms含92.040ms确认未复现且未归因，不能称永久解决；移动页表/轴/SRB仍重建，收尾约66–68ms与Warp/实体等边界保持。相关核心4/公开8、窗口移动软件/D3D11各20、最终故障/按需各5、四ABI/头/Clippy/fmt/Release与实际D3D11冒烟通过，标准build/bin/Release更新。新测试透明空层PICK无命中失败保留，改显式白底夹具后原断言通过。ABI1.86/state45/文档不变，未新增总check或无关矩阵，旧失败与未测保持。

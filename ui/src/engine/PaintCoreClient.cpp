@@ -1,5 +1,6 @@
 #include "platform/InteractionTrace.h"
 #include "platform/TabletInput.h"
+#include "platform/MemoryBudget.h"
 #include "brushes/BrushCurveModes.h"
 #include "engine/PaintCoreClient.h"
 #include <QtEndian>
@@ -26,6 +27,7 @@
 #include <vector>
 #include <cmath>
 #include <utility>
+#include <limits>
 
 Q_DECLARE_METATYPE(PaintSessionInfo)
 Q_DECLARE_METATYPE(CompositionPacketPtr)
@@ -63,6 +65,10 @@ struct BackendConnection {
     std::atomic_bool compositionPending{false};
     CompositionViewRequest compositionView;
     std::atomic_bool residentPreviewPending{false};
+    std::atomic_bool transformMeshAssets{false};
+    std::atomic_bool transformSourcePairSupported{false};
+    std::atomic<quint32> transformMaxEdge{0};
+    std::atomic<quint64> transformMaxBytes{0};
     std::atomic<quint64> fileJob{0};
 };
 struct BrushCatalogConnection {
@@ -79,13 +85,22 @@ public:
     explicit BackendWorker(std::shared_ptr<BackendConnection> connection, QString settingsFile,std::shared_ptr<BrushCatalogConnection> catalog) : m_catalog(std::move(catalog)),m_settingsFile(std::move(settingsFile)), m_connection(std::move(connection)) {
         m_timer = new QTimer(this); m_timer->setInterval(16);
         connect(m_timer, &QTimer::timeout, this, &BackendWorker::poll);
+        m_compositionTimer=new QTimer(this);m_compositionTimer->setInterval(2);
+        m_compositionTimer->setTimerType(Qt::PreciseTimer);
+        connect(m_compositionTimer,&QTimer::timeout,this,[this]{
+            if(!m_session || m_stopped){m_compositionTimer->stop();return;}
+            auto info=dto<PaintSessionInfo>();
+            if(paint_session_info(m_core,m_session,&info)==PAINT_OK)pollComposition(info);
+        });
     }
     void boot() {
         auto version = dto<PaintVersion>();
         if (!check(paint_core_version(&version))) return;
-        if (version.major != PAINT_ABI_MAJOR || version.minor < 79) {
-            emit failure(QStringLiteral("当前功能需要核心 ABI 1.79 或兼容后续版本")); return;
+        if (version.major != PAINT_ABI_MAJOR || version.minor < 93) {
+            emit failure(QStringLiteral("当前功能需要核心 ABI 1.93 或兼容后续版本")); return;
         }
+        m_fullResolutionResidentSupported=version.minor>=90;
+        m_connection->transformSourcePairSupported.store(version.minor>=91);
         auto settings = preferences();
         {QMutexLocker lock(&m_catalog->mutex);
             if(!m_catalog->library){
@@ -100,7 +115,7 @@ public:
         emit liquifyPreferences({{"tool",settings->value("liquify/tool",0)},{"size",settings->value("liquify/size",200)},{"strength",settings->value("liquify/strength",50)},{"density",settings->value("liquify/density",100)},{"speed",settings->value("liquify/speed",100)},{"pressure",settings->value("liquify/pressure",false)}});
         m_historyLimit = std::clamp(settings->value("history/limit", 100).toInt(), 10, 1000);
         m_saved = QVariantMap{{"directory", settings->value("storage/directory", "")},
-            {"memoryMiB", settings->value("storage/memoryMiB", 256)},
+            {"memoryMiB", settings->value("storage/memoryMiB", defaultMemoryMiB())},
             {"scratchGiB", settings->value("storage/scratchGiB", 8)},
             {"reserveMiB", settings->value("storage/reserveMiB", 512)}};
         QByteArray path; const auto options = storageOptions(m_saved, path);
@@ -111,6 +126,7 @@ public:
             emit failure(message); return;
         }
         m_active = m_saved;
+        m_active["memoryMiB"]=qulonglong(options.resident_bytes/(1024*1024));
         inspectStorage();
         auto caps = dto<PaintCapabilities>();
         if (!check(paint_core_capabilities(m_core, &caps))) return;
@@ -173,8 +189,9 @@ public:
         if(!m_session || m_stopped || (!force && m_computeClock.isValid() && m_computeClock.elapsed()<500))return;
         m_computeClock.restart();
         auto info=dto<PaintSessionInfo>();if(paint_session_info(m_core,m_session,&info)!=PAINT_OK)return;
-        const auto desired=preferences()->value("performance/computeDevice","auto").toString();
-        if((desired!=m_computeDevice) && !info.stroke_active && !(info.flags&(PAINT_SESSION_LIQUIFY|PAINT_SESSION_TRANSFORM))) {
+        const auto settings=preferences();
+        const auto desired=settings->value("performance/computeDevice","auto").toString();
+        if((desired!=m_computeDevice) && !info.stroke_active && !(info.flags&(PAINT_SESSION_LIQUIFY|PAINT_SESSION_TRANSFORM|PAINT_SESSION_LAYER_MOVE|PAINT_SESSION_ADJUSTMENT))) {
             const auto bytes=desired.toUtf8();quint64 sequence=0;
             if(paint_session_set_compute(m_core,m_session,reinterpret_cast<const uint8_t*>(bytes.constData()),quint64(bytes.size()),&sequence)==PAINT_OK) {
                 m_computeDevice=desired;m_computeSequence=sequence;
@@ -183,7 +200,7 @@ public:
         QString status=QStringLiteral("正在初始化计算硬件…");
         const bool busy=info.completed_sequence<m_computeSequence;
         if(!busy){uint64_t size=0;if(paint_session_compute_status(m_core,m_session,nullptr,0,&size)==PAINT_BUFFER_TOO_SMALL && size<=65536){QByteArray bytes(qsizetype(size),'\0');if(paint_session_compute_status(m_core,m_session,reinterpret_cast<uint8_t*>(bytes.data()),size,&size)==PAINT_OK)status=QString::fromUtf8(bytes);}}
-        emit computeState(m_computeHardware,desired,status,busy);
+        emit computeState(m_computeHardware,m_computeDevice,status,busy);
     }
     void saveStorage(const QVariantMap &values) { evaluateStorage(values, true); }
     void prepareBrushPreferences(QByteArray json) {
@@ -219,7 +236,7 @@ public:
     }
     void stop() {
         if (m_stopped) return;
-        m_stopped = true; m_timer->stop();
+        m_stopped = true; m_timer->stop();m_compositionTimer->stop();
         m_compositionReader.reset(m_core,m_session);
         if(!m_pendingWet.isEmpty()){m_pendingWet.clear();emit wetActionReady(false,QStringLiteral("后端已关闭"));}
         while(!m_pendingBrushPreferences.isEmpty()){pollBrushState();if(!m_pendingBrushPreferences.isEmpty())QThread::msleep(1);}
@@ -305,16 +322,7 @@ public:
         }
         emit brushFileReady(status==PAINT_OK?package:QByteArray{},status==PAINT_OK?QString{}:immediateError(status),exporting,abr);
     }
-    void pollTaskProgress() {
-        auto progress=dto<PaintTaskProgress>();
-        if(paint_session_task_progress(m_core,m_session,&progress)!=PAINT_OK)return;
-        QVariantMap values{{"state",progress.state},{"kind",progress.kind},{"phase",progress.phase},{"status",progress.status},
-            {"sequence",qulonglong(progress.sequence)},{"generation",qulonglong(progress.document_generation)},
-            {"stage",qulonglong(progress.stage)},{"completed",qulonglong(progress.completed)},{"total",qulonglong(progress.total)},{"elapsedMs",qulonglong(progress.elapsed_ms)}};
-        if(values!=m_lastTaskProgress){m_lastTaskProgress=values;emit taskProgress(values);}
-    }
 signals:
-    void taskProgress(QVariantMap values);
     void residentPreviewReady(ResidentPreviewPtr preview);
     void movePreparationReady(quint64 generation,quint64 revision,quint64 layer,quint64 request,ResidentPreviewAssetsPtr assets);
     void wetActionReady(bool success,QString error);
@@ -355,7 +363,7 @@ public:
         const auto memory = values.value("memoryMiB").toLongLong();
         const auto scratch = values.value("scratchGiB").toLongLong();
         const auto reserve = values.value("reserveMiB").toLongLong();
-        if (memory < 1 || memory > 1024 || scratch < 1 || scratch > 64 || reserve < 0 || reserve > 1048576) return options;
+        if (memory < 1 || memory > 1048576 || scratch < 1 || scratch > 64 || reserve < 0 || reserve > 1048576) return options;
         options.resident_bytes = static_cast<uint64_t>(memory) * 1024 * 1024;
         options.scratch_bytes = static_cast<uint64_t>(scratch) * 1024 * 1024 * 1024;
         options.min_free_bytes = static_cast<uint64_t>(reserve) * 1024 * 1024;
@@ -458,8 +466,8 @@ public:
         // One entry per HistoryAction discriminant, in order. A missing entry used to fail the whole
         // publish ("无法识别的历史操作"), which silently froze every later UI update, so the list must
         // cover every kind the core can report and the check below treats the rest as unknown text.
-        const QStringList names{QStringLiteral("初始状态"),QStringLiteral("画笔"),QStringLiteral("橡皮擦"),QStringLiteral("全选"),QStringLiteral("矩形选区"),QStringLiteral("取消选区"),QStringLiteral("反选"),QStringLiteral("新建图层"),QStringLiteral("删除图层"),QStringLiteral("图层属性"),QStringLiteral("混合模式"),QStringLiteral("图层填充"),QStringLiteral("图层锁定"),QStringLiteral("移动图层"),QStringLiteral("新建图层组"),QStringLiteral("取消图层组"),QStringLiteral("图层归组"),QStringLiteral("添加蒙版"),QStringLiteral("剪贴蒙版"),QString(),QStringLiteral("椭圆选区"),QStringLiteral("套索"),QStringLiteral("魔棒"),QStringLiteral("释放剪贴蒙版"),QStringLiteral("多边形套索"),QStringLiteral("油漆桶"),QStringLiteral("涂抹"),QStringLiteral("复制图层"),QStringLiteral("粘贴图层"),QStringLiteral("合并图层"),QStringLiteral("液化"),QStringLiteral("液化 · 推拉"),QStringLiteral("液化 · 膨大"),QStringLiteral("液化 · 扭曲"),QStringLiteral("液化 · 重建"),QStringLiteral("液化 · 重置"),QStringLiteral("置入图片"),QStringLiteral("自由变换"),QStringLiteral("栅格化图片"),QStringLiteral("水平翻转"),QStringLiteral("垂直翻转"),QStringLiteral("清除选区内容")};
-        const QStringList icons{"page","brush","eraser","rectangleSelection","rectangleSelection","rectangleSelection","rectangleSelection","plus","trash","layers","layers","layers","layers","move","folder","folder","folder","mask","layers","page","ellipseSelection","lassoSelection","wand","layers","polygonSelection","bucket","smudge","layers","layers","layers","liquify","liquifyPush","liquifyBloat","liquifyTwirl","liquifyReconstruct","undo","page","move","layers","move","move","eraser"};
+        const QStringList names{QStringLiteral("初始状态"),QStringLiteral("画笔"),QStringLiteral("橡皮擦"),QStringLiteral("全选"),QStringLiteral("矩形选区"),QStringLiteral("取消选区"),QStringLiteral("反选"),QStringLiteral("新建图层"),QStringLiteral("删除图层"),QStringLiteral("图层属性"),QStringLiteral("混合模式"),QStringLiteral("图层填充"),QStringLiteral("图层锁定"),QStringLiteral("移动图层"),QStringLiteral("新建图层组"),QStringLiteral("取消图层组"),QStringLiteral("图层归组"),QStringLiteral("添加蒙版"),QStringLiteral("剪贴蒙版"),QString(),QStringLiteral("椭圆选区"),QStringLiteral("套索"),QStringLiteral("魔棒"),QStringLiteral("释放剪贴蒙版"),QStringLiteral("多边形套索"),QStringLiteral("油漆桶"),QStringLiteral("涂抹"),QStringLiteral("复制图层"),QStringLiteral("粘贴图层"),QStringLiteral("合并图层"),QStringLiteral("液化"),QStringLiteral("液化 · 推拉"),QStringLiteral("液化 · 膨大"),QStringLiteral("液化 · 扭曲"),QStringLiteral("液化 · 重建"),QStringLiteral("液化 · 重置"),QStringLiteral("置入图片"),QStringLiteral("自由变换"),QStringLiteral("栅格化图片"),QStringLiteral("水平翻转"),QStringLiteral("垂直翻转"),QStringLiteral("清除选区内容"),QStringLiteral("曲线"),QStringLiteral("色阶"),QStringLiteral("色相/饱和度/明度"),QStringLiteral("选取不透明像素"),QStringLiteral("调整画布"),QStringLiteral("顺时针 90°"),QStringLiteral("逆时针 90°"),QStringLiteral("羽化选区"),QStringLiteral("通过复制创建图层"),QStringLiteral("通过剪切创建图层"),QStringLiteral("填充选区"),QStringLiteral("描边选区")};
+        const QStringList icons{"page","brush","eraser","rectangleSelection","rectangleSelection","rectangleSelection","rectangleSelection","plus","trash","layers","layers","layers","layers","move","folder","folder","folder","mask","layers","page","ellipseSelection","lassoSelection","wand","layers","polygonSelection","bucket","smudge","layers","layers","layers","liquify","liquifyPush","liquifyBloat","liquifyTwirl","liquifyReconstruct","undo","page","move","layers","move","move","eraser","layers","layers","layers","rectangleSelection",QStringLiteral("transform"),"transform","transform","rectangleSelection","layers","layers","bucket","brush"};
         for(uint32_t depth=0;depth<=info.undo_depth+info.redo_depth;++depth) {
             auto entry=dto<PaintHistoryEntry>();auto historyStatus=paint_session_history_entry(m_core,m_session,info.publication,depth,&entry);
             if(historyStatus==PAINT_BUSY)return false;if(!check(historyStatus))return false;
@@ -471,38 +479,59 @@ public:
                 {"title",entry.kind==PAINT_HISTORY_INITIAL && (info.flags&PAINT_SESSION_LIQUIFY)?QStringLiteral("液化起始状态"):entry.kind==PAINT_HISTORY_INITIAL && (info.flags&PAINT_SESSION_TRANSFORM)?QStringLiteral("变换起始状态"):entry.kind==PAINT_HISTORY_RELEASE_CLIPPING?QStringLiteral("释放剪贴蒙版"):known?names[entry.kind]:QStringLiteral("未知操作")},
                 {"icon",entry.kind==PAINT_HISTORY_RELEASE_CLIPPING?QStringLiteral("layers"):known?icons[entry.kind]:QStringLiteral("page")}});
         }
+        uint32_t canvasDpi=72;status=paint_session_canvas_dpi(m_core,m_session,info.publication,&canvasDpi);if(status==PAINT_BUSY)return false;if(!check(status))return false;
         auto transform=dto<PaintTransform>();status=paint_session_transform_info(m_core,m_session,info.publication,&transform);if(status==PAINT_BUSY)return false;if(!check(status))return false;QVariantList transformPoints;for(int i=0;i<16;++i)transformPoints.append(QPointF(transform.points[i*2],transform.points[i*2+1]));
         uint64_t committed[4096];uint32_t count=0;const auto committedStatus=paint_session_committed_strokes(m_core,m_session,info.publication,m_strokeCommitCursor,committed,4096,&count);
         if(committedStatus==PAINT_BUSY)return false;if(!check(committedStatus))return false;
         QVariantList committedStrokes;for(uint32_t i=0;i<count;++i)committedStrokes.append(QVariant::fromValue<qulonglong>(committed[i]));
+        QVariantList adjustmentHistogram;
+        if(info.flags&PAINT_SESSION_ADJUSTMENT){
+            float bins[1024];const auto histStatus=paint_session_adjustment_histogram(m_core,m_session,info.publication,bins,1024);
+            if(histStatus==PAINT_BUSY)return false;if(!check(histStatus))return false;
+            for(int c=0;c<4;c++){QVariantList channel;for(int i=0;i<256;i++)channel.append(bins[c*256+i]);adjustmentHistogram.append(QVariant(channel));}
+        }
         // Only queued metadata has a GUI acknowledgement. A stale publication
         // above must remain retryable, or poll() also stops delivering pixels.
         m_connection->metadataPending.store(true);
         InteractionTrace::point("move.worker.metadata.emit",double(info.completed_sequence));
-        emit metadata(info, layers,{{"enabled",summary.enabled!=0},{"steps",steps}},history,{{"points",transformPoints},{"warp",transform.warp!=0},{"interpolation",transform.interpolation},{"skewH",transform.skew_h},{"skewV",transform.skew_v}},committedStrokes); m_publication = info.publication;m_strokeCommitCursor=info.completed_sequence;
+        emit metadata(info, layers,{{"dpi",canvasDpi},{"enabled",summary.enabled!=0},{"steps",steps},{"adjustmentHistogram",adjustmentHistogram}},history,{{"points",transformPoints},{"warp",transform.warp!=0},{"interpolation",transform.interpolation},{"skewH",transform.skew_h},{"skewV",transform.skew_v}},committedStrokes); m_publication = info.publication;m_strokeCommitCursor=info.completed_sequence;
         return true;
     }
-    void transformInputActivity(){
+    void interactiveActivity(quint64 sequence){
         if(m_stopped)return;
-        m_transformInputClock.start();
-        m_timer->setInterval(2);
+        m_interactionClock.start();
+        // Changing an active timer's interval restarts its deadline. A stream
+        // of faster pointer events must not postpone the next frame forever.
+        if(m_timer->interval()!=2)m_timer->setInterval(2);
+        if(sequence)pollEditAcknowledgement(++m_editAckWatch,sequence,256);
     }
-    void watchCompositionAcknowledgement(quint64 sequence){
-        pollCompositionAcknowledgement(++m_compositionAckWatch,sequence,256);
-    }
-    void pollCompositionAcknowledgement(quint64 watch,quint64 sequence,int remaining){
-        if(m_stopped || !m_session || watch!=m_compositionAckWatch)return;
+    void pollEditAcknowledgement(quint64 watch,quint64 sequence,int remaining){
+        if(m_stopped || !m_session || watch!=m_editAckWatch)return;
         auto info=dto<PaintSessionInfo>();
-        if(paint_session_info(m_core,m_session,&info)==PAINT_OK && info.completed_sequence>=sequence && publish(info)){
+        if(paint_session_info(m_core,m_session,&info)==PAINT_OK && info.completed_sequence>=sequence && (info.publication==m_publication || publish(info))){
             InteractionTrace::point("move.worker.compositionAcknowledgement",double(sequence));return;
         }
         // Bounded asynchronous acknowledgement observation only. It never reads
         // pixels, waits for the actor, or replaces the ordinary recovery poll.
-        if(remaining>0)QTimer::singleShot(1,this,[this,watch,sequence,remaining]{pollCompositionAcknowledgement(watch,sequence,remaining-1);});
+        if(remaining>0)QTimer::singleShot(1,this,[this,watch,sequence,remaining]{pollEditAcknowledgement(watch,sequence,remaining-1);});
+    }
+    void pollComposition(const PaintSessionInfo &info){
+        CompositionViewRequest view;
+        {QMutexLocker lock(&m_connection->mutex);view=m_connection->compositionView;}
+        const bool active=info.stroke_active && view.enabled && view.generation==info.document_generation && !(info.flags & PAINT_SESSION_FAILED);
+        if(active && !m_compositionTimer->isActive())m_compositionTimer->start();
+        else if(!active)m_compositionTimer->stop();
+        if(!m_connection->compositionPending.load()){
+            QString fallback=m_compositionFallback;
+            auto packet=m_compositionReader.poll(m_core,m_session,info,view,fallback);
+            if(packet || fallback!=m_compositionFallback){
+                m_compositionFallback=fallback;m_connection->compositionPending=true;
+                emit compositionReady(std::move(packet),view.serial,fallback);
+            }
+        }
     }
     void poll() {
         if (!m_session || m_stopped) return;
-        pollTaskProgress();
         pollCompute();
         pollBrushState();
         pollWetAction();
@@ -568,19 +597,10 @@ public:
         }
         pollMovePreparation();
         pollResidentPreview();
-        if(!m_connection->compositionPending.load()){
-            CompositionViewRequest view;
-            {QMutexLocker lock(&m_connection->mutex);view=m_connection->compositionView;}
-            QString fallback=m_compositionFallback;
-            auto packet=m_compositionReader.poll(m_core,m_session,info,view,fallback);
-            if(packet || fallback!=m_compositionFallback){
-                m_compositionFallback=fallback;m_connection->compositionPending=true;
-                emit compositionReady(std::move(packet),view.serial,fallback);
-            }
-        }
-        // Only actual legacy/CPU transform input opens a short response window.
+        pollComposition(info);
+        // Input and fresh main-view requests open a bounded response window.
         // Return to the normal idle cadence without presenting unchanged pixels.
-        const int pollInterval=m_transformInputClock.isValid() && m_transformInputClock.elapsed()<48?2:(m_residentPreview?8:16);
+        const int pollInterval=m_interactionClock.isValid() && m_interactionClock.elapsed()<48?2:(m_residentPreview?8:16);
         if(m_timer->interval()!=pollInterval)m_timer->setInterval(pollInterval);
         for (uint32_t view = 0; view < 2; ++view) {
             // At most one queued QImage per view when the GUI is busy.
@@ -676,24 +696,57 @@ public:
         auto next=std::make_shared<ResidentPreviewFrame>();
         next->generation=info.document_generation;next->revision=info.revision;next->sourceId=info.source_id;
         next->columns=info.columns;next->rows=info.rows;next->documentSize=QSize(int(info.document_width),int(info.document_height));next->focus=(info.focus&1)!=0;next->forward=(info.focus&2)!=0;
-        const auto read=[&](quint32 kind,QByteArray &bytes,PaintStatus *result=nullptr) {
+        // Transform retains native source texels within the negotiated budget.
+        // Liquify independently uses a bounded ordinary-quality proxy.
+        const auto hardwareEdge=m_connection->transformMaxEdge.load();
+        const auto edge=next->forward?hardwareEdge:std::min(hardwareEdge,4096u);
+        auto currentInfo=dto<PaintSessionInfo>();
+        if(paint_session_info(m_core,m_session,&currentInfo)!=PAINT_OK)return;
+        const bool fullResolution=m_fullResolutionResidentSupported && edge &&
+            (next->forward || (currentInfo.flags&PAINT_SESSION_LIQUIFY));
+        quint64 alternateId=0,identityId=0;
+        if(next->forward && m_connection->transformSourcePairSupported.load()){
+            std::array<uint8_t,16> sources{};uint64_t required=0;
+            if(paint_session_read_resident_preview(m_core,m_session,info.document_generation,info.revision,info.source_id,4,
+                sources.data(),sources.size(),&required)!=PAINT_OK || required!=sources.size())return;
+            alternateId=qFromLittleEndian<quint64>(sources.data());identityId=qFromLittleEndian<quint64>(sources.data()+8);
+        }
+        next->transformIdentity=identityId && identityId==next->sourceId;
+        const auto budget=m_connection->transformMaxBytes.load()/(alternateId?2:1);
+        const auto read=[&](quint32 kind,QByteArray &bytes,PaintStatus *result=nullptr,quint64 source=0) {
+            if(!source)source=info.source_id;
             uint64_t required=0;
-            auto s=paint_session_read_resident_preview(m_core,m_session,info.document_generation,info.revision,info.source_id,kind,nullptr,0,&required);
+            auto s=kind==4?paint_session_read_transform_preview_assets(m_core,m_session,info.document_generation,source,edge,budget,nullptr,0,&required):
+                paint_session_read_resident_preview(m_core,m_session,info.document_generation,info.revision,info.source_id,kind,nullptr,0,&required);
             if(result)*result=s;
             if(s==PAINT_BUSY || s==PAINT_NOT_FOUND)return false;
-            if(s!=PAINT_BUFFER_TOO_SMALL || required>64ull*1024*1024){check(s);return false;}
+            if(s!=PAINT_BUFFER_TOO_SMALL || (required>(kind==4?budget:64ull*1024*1024) || required>quint64(std::numeric_limits<qsizetype>::max()))){check(s);return false;}
             bytes.resize(qsizetype(required));
-            s=paint_session_read_resident_preview(m_core,m_session,info.document_generation,info.revision,info.source_id,kind,reinterpret_cast<uint8_t*>(bytes.data()),required,&required);
+            s=kind==4?paint_session_read_transform_preview_assets(m_core,m_session,info.document_generation,source,edge,budget,reinterpret_cast<uint8_t*>(bytes.data()),required,&required):
+                paint_session_read_resident_preview(m_core,m_session,info.document_generation,info.revision,info.source_id,kind,reinterpret_cast<uint8_t*>(bytes.data()),required,&required);
             if(result)*result=s;
             return s==PAINT_OK;
         };
-        const auto decodeAssets=[](const QByteArray &assets,ResidentPreviewAssets &output){
+        // Capture the small exact-revision mesh BEFORE encoding immutable source
+        // images. Pointer input can advance revision throughout that expensive
+        // read; reading the mesh afterwards repeatedly discarded valid images
+        // until the pointer happened to pause. The GUI mesh path reprojects this
+        // captured UV range using its latest authoritative absolute geometry.
+        QByteArray mesh;
+        const auto count=quint64(next->columns)*next->rows;
+        if(next->columns<2 || next->rows<2 || count>257*257)return;
+        {
+            mesh.resize(qsizetype(count*16));uint64_t required=0;
+            if(paint_session_read_resident_preview(m_core,m_session,info.document_generation,info.revision,info.source_id,0,
+                reinterpret_cast<uint8_t*>(mesh.data()),uint64_t(mesh.size()),&required)!=PAINT_OK || required!=uint64_t(mesh.size()))return;
+        }
+        const auto decodeAssets=[](const QByteArray &assets,ResidentPreviewAssets &output,int edge=2048){
             if(assets.size()<24)return false;
             qsizetype offset=24;
             for(int i=0;i<3;++i){
                 const auto w=qFromLittleEndian<quint32>(assets.constData()+i*8),h=qFromLittleEndian<quint32>(assets.constData()+i*8+4);
                 const quint64 size=quint64(w)*h*4;
-                if(!w || !h || w>2048 || h>2048 || size>quint64(assets.size()-offset))return false;
+                if(!w || !h || w>quint32(edge) || h>quint32(edge) || size>quint64(assets.size()-offset))return false;
                 output.images[size_t(i)]=QImage(reinterpret_cast<const uchar*>(assets.constData()+offset),int(w),int(h),int(w*4),QImage::Format_RGBA8888_Premultiplied).copy();
                 if(output.images[size_t(i)].isNull())return false;
                 offset+=qsizetype(size);
@@ -709,7 +762,9 @@ public:
             if(m_movePreparation && m_movePreparation->sourceId==next->sourceId) {
                 static_cast<ResidentPreviewAssets&>(*next)=*m_movePreparation;
             }else{
-                QByteArray assets;if(!read(1,assets) || !decodeAssets(assets,*next))return;
+                InteractionTrace::Scope assetsTrace("transform.worker.sourceAssets");
+                QByteArray assets;if(!read(fullResolution?4:1,assets) || !decodeAssets(assets,*next,fullResolution?int(edge):2048))return;
+                next->fullResolution=fullResolution;
             }
             if(info.focus&PAINT_RESIDENT_PREVIEW_SELECTED){
                 QByteArray mask;if(!read(2,mask) || mask.size()<24)return;
@@ -720,19 +775,23 @@ public:
                 next->selection=QImage(int(w),int(h),QImage::Format_RGBA8888);if(next->selection.isNull())return;
                 for(quint32 y=0;y<h;++y){auto *row=next->selection.scanLine(int(y));for(quint32 x=0;x<w;++x){const auto value=quint8(mask[qsizetype(24+quint64(y)*w+x)]);row[x*4]=value;row[x*4+1]=value;row[x*4+2]=value;row[x*4+3]=255;}}
             }
-            if(next->forward){
+            if(next->forward && fullResolution && alternateId){
+                auto prepared=std::make_shared<ResidentPreviewAssets>();prepared->sourceId=alternateId;
+                prepared->transformIdentity=alternateId==identityId;prepared->fullResolution=true;prepared->meshPreview=true;
+                QByteArray packet;if(!read(4,packet,nullptr,alternateId) || !decodeAssets(packet,*prepared,int(edge)))return;
+                next->prepared=prepared;
+            }else if(next->forward && !fullResolution){
                 QByteArray packet;PaintStatus result=PAINT_OK;
                 if(read(3,packet,&result)){
                     if(packet.size()<32)return;
                     auto prepared=std::make_shared<ResidentPreviewAssets>();prepared->sourceId=qFromLittleEndian<quint64>(packet.constData());
                     if(!prepared->sourceId || prepared->sourceId==next->sourceId || !decodeAssets(packet.sliced(8),*prepared))return;
+                    prepared->transformIdentity=prepared->sourceId==identityId;
                     next->prepared=prepared;
                 }else if(result!=PAINT_NOT_FOUND)return;
             }
         }
-        QByteArray mesh;if(!read(0,mesh))return;
-        const auto count=quint64(next->columns)*next->rows;
-        if(next->columns<2 || next->rows<2 || count>257*257 || quint64(mesh.size())!=count*16)return;
+        if(quint64(mesh.size())!=count*16)return;
         next->vertices.resize(qsizetype(count));
         for(qsizetype i=0;i<qsizetype(count);++i)for(int k=0;k<4;++k){
             const auto bits=qFromLittleEndian<quint32>(mesh.constData()+i*16+k*4);
@@ -964,13 +1023,13 @@ public:
     QElapsedTimer m_computeClock;
     quint64 m_computeSequence=0;
     std::shared_ptr<BackendConnection> m_connection;
-    QVariantMap m_lastTaskProgress;
     QTimer *m_timer;
     PaintCore *m_core = nullptr;
     PaintSession *m_session = nullptr;
+    QTimer *m_compositionTimer=nullptr;
     CompositionReader m_compositionReader;
-    quint64 m_compositionAckWatch=0;
-    QElapsedTimer m_transformInputClock;
+    quint64 m_editAckWatch=0;
+    QElapsedTimer m_interactionClock;
     QString m_compositionFallback;
     quint64 m_layerCopySequence=0;
     ResidentPreviewPtr m_residentPreview;
@@ -981,11 +1040,22 @@ public:
     quint64 m_deliveredFile = 0;
     uint32_t m_flags = 0;
     PaintStatus m_errorStatus = PAINT_OK;
+    bool m_fullResolutionResidentSupported=false;
     bool m_stopped = false;
 };
 
 PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,std::shared_ptr<BrushCatalogConnection> brushCatalog) : QObject(parent), m_settingsFile(settingsFile), m_connection(std::make_shared<BackendConnection>()),m_brushCatalogConnection(brushCatalog?std::move(brushCatalog):std::make_shared<BrushCatalogConnection>()) {
     {auto settings=m_settingsFile.isEmpty()?std::make_unique<QSettings>(QSettings::IniFormat,QSettings::UserScope,"DrawVerse","DrawVerse"):std::make_unique<QSettings>(m_settingsFile,QSettings::IniFormat);m_longTaskDelay=std::clamp(settings->value("performance/taskProgressDelayMs",1000).toInt(),0,10000);}
+    {
+        const auto values=renderSettings();
+        CompositionBudget::memoryBytes=quint64(values["memoryMiB"].toInt())*1024*1024;
+        auto settings=m_settingsFile.isEmpty()?std::make_unique<QSettings>(QSettings::IniFormat,QSettings::UserScope,"DrawVerse","DrawVerse"):std::make_unique<QSettings>(m_settingsFile,QSettings::IniFormat);
+        CompositionBudget::cacheBytes=quint64(std::clamp(settings->value("storage/memoryMiB",defaultMemoryMiB()).toInt(),64,1048576))*1024*1024;
+        settings->remove("performance/highestQuality");settings->sync();
+        const auto gpu=values["gpuMiB"].toInt();
+        CompositionBudget::automaticGpu=gpu==0;
+        CompositionBudget::gpuBytes=gpu?quint64(gpu)*1024*1024:CompositionBudget::memoryBytes.load();
+    }
     connect(QGuiApplication::clipboard(),&QClipboard::dataChanged,this,&PaintCoreClient::stateChanged);
     // Focus changes can occur inside a QML enabled binding. Notify only the
     // shortcuts that depend on focus, without reentering document/busy bindings.
@@ -1110,7 +1180,22 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         if(changed)emit brushOutlineChanged();requestBrushOutlines();
     });
     connect(m_brushLibrary,&BrushLibrary::recentColorsChanged,this,&PaintCoreClient::recentColorsChanged);
-    connect(m_worker,&BackendWorker::taskProgress,this,[this](const QVariantMap &values){if(m_closing || m_computationProgress==values)return;m_computationProgress=values;emit computationProgressChanged();});
+    // Read only atomic task counters on the GUI clock. Source preparation and
+    // frame transfer can occupy the backend worker for seconds on large canvases.
+    auto *progressTimer=new QTimer(this);progressTimer->setInterval(50);
+    connect(progressTimer,&QTimer::timeout,this,[this,controlsVisible=false]() mutable {
+        if(m_closing)return;
+        const bool visible=transformControlsVisible();
+        if(visible!=controlsVisible){controlsVisible=visible;emit transformChanged();}
+        auto progress=dto<PaintTaskProgress>();
+        {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session || paint_session_task_progress(m_connection->core,m_connection->session,&progress)!=PAINT_OK)return;}
+        QVariantMap values{{"state",progress.state},{"kind",progress.kind},{"phase",progress.phase},{"status",progress.status},
+            {"sequence",qulonglong(progress.sequence)},{"generation",qulonglong(progress.document_generation)},
+            {"stage",qulonglong(progress.stage)},{"completed",qulonglong(progress.completed)},{"total",qulonglong(progress.total)},{"elapsedMs",qulonglong(progress.elapsed_ms)}};
+        // Display adoption has its own lifetime. Never turn a completed task
+        // back into a running progress dialog while its last frame is adopted.
+        if(m_computationProgress!=values){m_computationProgress=values;emit computationProgressChanged();}
+    });progressTimer->start();
     connect(m_worker,&BackendWorker::storageState,this,[this](QVariantMap saved,QVariantMap active,QVariantMap info,QString message) {
         m_storageSettings=std::move(saved); m_activeStorageSettings=std::move(active);
         m_storageInfo=std::move(info); m_storageMessage=std::move(message); emit storageChanged();
@@ -1120,24 +1205,35 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
     });
     connect(m_worker,&BackendWorker::computeState,this,[this](QVariantList hardware,QString device,QString status,bool busy) {
         if(m_computeHardware==hardware && m_computeDevice==device && m_computeStatus==status && m_computeBusy==busy)return;
-        m_computeHardware=std::move(hardware);m_computeDevice=std::move(device);m_computeStatus=std::move(status);m_computeBusy=busy;emit computeChanged();
+        const bool deviceChanged=m_computeDevice!=device;
+        m_computeHardware=std::move(hardware);m_computeDevice=std::move(device);m_computeStatus=std::move(status);m_computeBusy=busy;
+        if(deviceChanged){
+            clearLayerMovePreparation();
+            clearCompositionEdit();
+            emit frameChanged();
+            refreshCpuDisplayDemand();
+            requestLayerMovePreparation();
+        }
+        emit computeChanged();
     });
     connect(&m_thread, &QThread::started, m_worker, &BackendWorker::boot);
     connect(m_worker, &BackendWorker::metadata, this, [this](PaintSessionInfo info, QVariantList layers, QVariantMap selection, QVariantList history,QVariantMap transform,QVariantList committedStrokes) {
         InteractionTrace::Scope entryTrace("move.gui.metadataEntry");
         if(entryTrace.active)entryTrace.event.value=double(info.completed_sequence);
         m_connection->metadataPending.store(false);
+        m_adjustmentHistogram=selection.take("adjustmentHistogram").toList();
         const bool propertiesChanged = info.document_generation != m_generation
             || static_cast<int>(info.width) != m_width || static_cast<int>(info.height) != m_height
             || static_cast<int>(info.undo_depth) != m_undo || static_cast<int>(info.redo_depth) != m_redo
             || info.active_layer_id != m_active;
         const bool wasLiquify=m_liquifyActive,wasLiquifyBusy=liquifyBusy();
         const bool wasTransform=m_transformActive,wasTransformBusy=transformBusy();
+        const bool controlsWereVisible=transformControlsVisible();
         const bool wasReady = m_ready, wasModified = modified(), wasLayerBusy=layerEditBusy();
         const bool changedLayers = m_layers != layers;
         const bool activeChanged = info.active_layer_id != m_active;
         const bool changedGeneration = info.document_generation != m_generation;
-        if(changedGeneration){clearCompositionEdit();m_residentPreview.reset();m_blendPreviewLayer=0;m_layerThumbnails.clear();emit layerThumbnailsChanged();}
+        if(changedGeneration){m_transformMeshDirty=false;m_transformClosing=false;m_adjustmentBase.reset();m_adjustmentFrame.reset();m_adjustmentFinalRevision=0;clearCompositionEdit();m_residentPreview.reset();m_blendPreviewLayer=0;m_layerThumbnails.clear();emit layerThumbnailsChanged();}
         else if(m_blendPreviewLayer && (info.revision!=m_revision || info.active_layer_id!=m_active))clearLayerBlendPreview();
         if(changedGeneration) m_nextDefaultLayer=1;
         if(changedGeneration && !m_collapsedGroups.isEmpty()) {m_collapsedGroups.clear(); emit groupExpansionChanged();}
@@ -1145,15 +1241,28 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         const bool publishedTransform=(info.flags&PAINT_SESSION_TRANSFORM)!=0;
         if(publishedTransform && !m_transformPublished){
             m_transformInitialPoints=transform.value("points").toList();m_residentPreviewFloor=info.revision;
+            m_transformInitialWarp=transform.value("warp").toBool();m_transformInitialInterpolation=transform.value("interpolation").toInt();
+            m_transformInitialSkewH=transform.value("skewH").toDouble();m_transformInitialSkewV=transform.value("skewV").toDouble();
             // Placement opens inside the file worker: opt in after file-result delivery.
-            if(m_residentGpuPreviewAvailable && !m_compositionTransform && !m_compositionTransformCpu)QTimer::singleShot(0,this,[this]{if(m_transformActive && m_transformPublished && !m_compositionTransform && !m_compositionTransformCpu && m_pendingTransform<=m_completedSequence && m_residentGpuPreviewAvailable)submitTransform(PAINT_TRANSFORM_ENABLE_RESIDENT);});
+            if(residentGpuPreviewEnabled() && !m_compositionTransform && !m_compositionTransformCpu)QTimer::singleShot(0,this,[this]{if(m_transformActive && m_transformPublished && !m_compositionTransform && !m_compositionTransformCpu && m_pendingTransform<=m_completedSequence && residentGpuPreviewEnabled())submitTransform(PAINT_TRANSFORM_ENABLE_RESIDENT);});
             emit transformChanged();
         }
         m_transformPublished=publishedTransform;
+        if(publishedTransform && m_transformMeshPreview && info.completed_sequence>=m_pendingTransform && !m_residentPreview){
+            auto resident=dto<PaintResidentPreviewInfo>();QMutexLocker lock(&m_connection->mutex);
+            if(m_connection->session && paint_session_resident_preview_info(m_connection->core,m_connection->session,&resident)==PAINT_NOT_FOUND){
+                // The core can decline a split (opacity/masks/complex stacks).
+                // Keep the exact fallback usable instead of waiting for absent textures.
+                m_transformMeshPreview=false;m_connection->transformMeshAssets.store(false);
+            }
+        }
+        if(m_transformClosing && info.completed_sequence>=m_pendingTransform){m_transformClosing=false;}
         if(!publishedTransform && info.completed_sequence>=m_pendingTransform)m_compositionTransformCpu=false;
         if(!publishedTransform && m_transformActive && info.completed_sequence>=m_pendingTransform && m_afterTransform){auto action=std::move(m_afterTransform);QTimer::singleShot(0,this,std::move(action));}
         if(info.completed_sequence>=m_pendingTransform)m_transformActive=(info.flags&PAINT_SESSION_TRANSFORM)!=0;
-        if(info.completed_sequence>=m_lastTransform){const auto points=transform.value("points").toList();const bool warp=transform.value("warp").toBool();const int interpolation=transform.value("interpolation").toInt();const auto skewH=transform.value("skewH").toDouble(),skewV=transform.value("skewV").toDouble();if(points!=m_transformPoints || warp!=m_transformWarp || interpolation!=m_transformInterpolation || skewH!=m_transformSkewH || skewV!=m_transformSkewV){m_transformPoints=points;m_transformWarp=warp;m_transformInterpolation=interpolation;m_transformSkewH=skewH;m_transformSkewV=skewV;emit transformChanged();}}
+        if(!m_transformActive && !m_residentPreview){m_transformMeshPreview=false;m_connection->transformMeshAssets.store(false);}
+        if(controlsWereVisible!=transformControlsVisible())emit transformChanged();
+        if(!m_transformMeshDirty && info.completed_sequence>=m_lastTransform){const auto points=transform.value("points").toList();const bool warp=transform.value("warp").toBool();const int interpolation=transform.value("interpolation").toInt();const auto skewH=transform.value("skewH").toDouble(),skewV=transform.value("skewV").toDouble();if(points!=m_transformPoints || warp!=m_transformWarp || interpolation!=m_transformInterpolation || skewH!=m_transformSkewH || skewV!=m_transformSkewV){m_transformPoints=points;m_transformWarp=warp;m_transformInterpolation=interpolation;m_transformSkewH=skewH;m_transformSkewV=skewV;if(refreshTransformMeshPreview())emit frameChanged();emit transformChanged();}}
         if(m_compositionTransform && info.completed_sequence>=m_pendingTransform){
             if(publishedTransform){if(!m_compositionMoveConfirmed)m_compositionTargetNs=InteractionTrace::now();m_compositionMoveConfirmed=true;refreshCompositionTransform();}
             else {m_compositionFinalRevision=info.revision;}
@@ -1205,11 +1314,12 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         const bool progressGenerationChanged=m_generation!=info.document_generation;
         m_generation = info.document_generation;
         if(progressGenerationChanged)emit computationProgressChanged();
+        m_documentDpi=selection.value("dpi",72).toInt();
         m_revision = info.revision; m_width = static_cast<int>(info.width); m_height = static_cast<int>(info.height);
         // Closing metadata can precede the final pixels. Keep the resident
         // image until the primary frame can replace it without exposing the old frame.
         if(m_residentPreview && !m_liquifyActive && !m_layerMoveActive && !m_transformActive && m_frameRevisions[0]>=m_revision) {
-            m_residentPreview.reset();emit frameChanged();
+            m_residentPreview.reset();m_transformMeshPreview=false;m_connection->transformMeshAssets.store(false);emit frameChanged();
         }
         m_undo = static_cast<int>(info.undo_depth); m_redo = static_cast<int>(info.redo_depth);
         if (info.completed_sequence >= m_pendingMutation) m_pendingMutation = 0;
@@ -1217,6 +1327,20 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         // A lasso/wand edit is a busy layer edit too: keep the panel and painting idled until the
         // worker published the resulting selection.
 
+        if(m_pendingAdjustment && info.completed_sequence>=m_pendingAdjustment) {
+            m_adjustmentFailed=info.last_error_status!=PAINT_OK && info.last_error_sequence==m_pendingAdjustment;
+            m_pendingAdjustment=0;
+            m_adjustmentActive=(info.flags&PAINT_SESSION_ADJUSTMENT)!=0;
+            if(!m_adjustmentActive){
+                if(m_adjustmentBase && m_adjustmentCommitRequested && !m_adjustmentFailed)m_adjustmentFinalRevision=info.revision;
+                else {m_adjustmentBase.reset();m_adjustmentFrame.reset();}
+                m_adjustmentCommitRequested=false;m_adjustmentSettings.reset();emit frameChanged();
+            }else if(m_adjustmentCommitRequested){
+                if(m_adjustmentFailed)m_adjustmentCommitRequested=false;
+                else finishAdjustment(true);
+            }
+            emit stateChanged();
+        }
         m_active = info.active_layer_id;
         const bool historyLiquify=(info.flags&(PAINT_SESSION_LIQUIFY|PAINT_SESSION_TRANSFORM))!=0;
         if(historyLiquify!=m_historyLiquify){emit historyScopeChanging(historyLiquify);m_historyLiquify=historyLiquify;}
@@ -1252,7 +1376,11 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
             if(!m_selectedLayers.contains(selectedId)){m_selectedLayers={selectedId};emit selectedLayersChanged();}
         }
         if (changedLayers || activeChanged) pruneSelectedLayers();
-        if (wasLiquify!=m_liquifyActive || m_transformActive || wasTransform!=m_transformActive || wasTransformBusy!=transformBusy() || wasLiquifyBusy!=liquifyBusy() || propertiesChanged || wasReady != m_ready || wasModified != modified() || wasLayerBusy != layerEditBusy()) emit stateChanged();
+        if (wasLiquify!=m_liquifyActive || wasTransform!=m_transformActive || wasTransformBusy!=transformBusy() || wasLiquifyBusy!=liquifyBusy() || propertiesChanged || wasReady != m_ready || wasModified != modified() || wasLayerBusy != layerEditBusy()) emit stateChanged();
+        if(m_pendingCanvasResize && info.completed_sequence>=m_pendingCanvasResize){
+            const bool success=info.last_error_status==PAINT_OK || info.last_error_sequence!=m_pendingCanvasResize;
+            m_pendingCanvasResize=0;emit canvasResizeFinished(success);
+        }
         requestLayerMovePreparation();
     });
     connect(m_worker,&BackendWorker::thumbnailReady,this,[this](quint64 generation,quint64 revision,quint64 id,const QString &image) {
@@ -1267,7 +1395,8 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
     });
     connect(m_worker,&BackendWorker::residentPreviewReady,this,[this](ResidentPreviewPtr preview){
         m_connection->residentPreviewPending.store(false);
-        if(m_closing || m_pendingNew || preview->generation!=m_generation || preview->revision<m_residentPreviewFloor || (!m_liquifyActive && !m_layerMoveActive && !m_transformActive))return;
+        if(m_closing || m_pendingNew || preview->generation!=m_generation || preview->revision<m_residentPreviewFloor ||
+           (m_transformClosing && m_transformMeshPreview) || (!m_liquifyActive && !m_layerMoveActive && !m_transformActive))return;
         InteractionTrace::Scope trace("move.gui.acceptResident");
         if(trace.active)trace.event.value=double(preview->revision);
         InteractionTrace::point("move.gui.resident.source",double(preview->sourceId));
@@ -1276,7 +1405,9 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
            preview->columns==2 && preview->rows==2 && preview->vertices.size()==4 &&
            preview->sourceId==m_layerMoveSource)
             m_layerMoveAnchor=preview;
+        if(m_transformMeshPreview && m_transformActive){auto next=std::make_shared<ResidentPreviewFrame>(*preview);next->meshPreview=true;preview=std::move(next);}
         m_residentPreview=std::move(preview);
+        if(m_transformMeshPreview && m_transformActive && !m_transformClosing)refreshTransformMeshPreview();
         if(m_layerMoveAnchor)refreshLayerMovePresentation();else emit frameChanged();
     });
     connect(m_worker,&BackendWorker::movePreparationReady,this,[this](quint64 generation,quint64 revision,quint64 layer,quint64 request,ResidentPreviewAssetsPtr assets){
@@ -1309,7 +1440,7 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         m_connection->framePending[view].store(false);
         if (m_closing || m_pendingNew || generation != m_generation ||
             (m_requests[view] && request != m_requests[view]) || revision < m_frameRevisions[view]) return;
-        if(view==0 && m_residentPreview && (generation!=m_residentPreview->generation || (!m_liquifyActive && !m_layerMoveActive && !m_transformActive && revision>=m_revision)))m_residentPreview.reset();
+        if(view==0 && m_residentPreview && (generation!=m_residentPreview->generation || (!m_liquifyActive && !m_layerMoveActive && !m_transformActive && revision>=m_revision))){m_residentPreview.reset();m_transformMeshPreview=false;m_connection->transformMeshAssets.store(false);}
         // Selection-only publications advance the revision while keeping the same pixels.
         // Preserve QImage identity so CanvasItem also retains its scene graph texture.
         InteractionTrace::Scope trace("move.gui.acceptFrame");
@@ -1348,8 +1479,10 @@ PaintCoreClient::~PaintCoreClient() {
     m_brushLibrary->flushPersistence();
     // Window close uses asynchronous shutdown; this is a lifetime safety net.
     if (m_thread.isRunning()) {
-        QMetaObject::invokeMethod(m_worker, &BackendWorker::stop, Qt::BlockingQueuedConnection);
-        m_thread.quit(); m_thread.wait();
+        // shutdown() already queued stop. A second blocking invocation can
+        // wait forever once the first stop has quit the worker event loop.
+        if (!m_closing) QMetaObject::invokeMethod(m_worker, &BackendWorker::stop, Qt::QueuedConnection);
+        m_thread.wait();
     }
 }
 void PaintCoreClient::shutdown() {
@@ -1360,13 +1493,27 @@ void PaintCoreClient::shutdown() {
     if(m_hoverPose)paint_brush_pose_destroy(&m_hoverPose);if(m_strokePose)paint_brush_pose_destroy(&m_strokePose);
     emit stateChanged(); QMetaObject::invokeMethod(m_worker, &BackendWorker::stop, Qt::QueuedConnection);
 }
+void PaintCoreClient::observeInteractiveEdit(quint64 sequence) {
+    if(!m_worker || m_closing)return;
+    QMetaObject::invokeMethod(m_worker,[worker=m_worker,sequence]{
+        worker->interactiveActivity(sequence);
+    },Qt::QueuedConnection);
+}
 bool PaintCoreClient::submit(int type, const InputSample &sample, quint64 id, const QString &text, qreal amount, bool flag) {
     if (m_closing || !m_ready || m_liquifyActive) return false;
     clearLayerBlendPreview();
     auto command = dto<PaintCommand>(); command.kind = static_cast<uint32_t>(type); command.layer_id = id;
     const auto utf8 = text.toUtf8(); command.text = reinterpret_cast<const uint8_t *>(utf8.constData());
     command.text_length = static_cast<uint64_t>(utf8.size());
-    if (type == New || type == NewWhite) { command.width = static_cast<uint32_t>(id); command.height = static_cast<uint32_t>(amount); }
+    if (type == New || type == NewWhite) {
+        command.width = static_cast<uint32_t>(id);
+        command.height = static_cast<uint32_t>(amount);
+        if(m_initialDpi!=72) {
+            command.kind=PAINT_COMMAND_NEW_CANVAS;
+            command.visible=type==NewWhite;
+            command.reserved[0]=static_cast<uint32_t>(m_initialDpi);
+        }
+    }
     if (type == Properties) { command.visible = flag ? 1 : 0; command.opacity = static_cast<float>(amount); }
     if (type == Move || type == AirbrushTick || type == Begin) command.point = point(sample);
     if (type == Begin) {
@@ -1406,8 +1553,10 @@ bool PaintCoreClient::submit(int type, const InputSample &sample, quint64 id, co
         if ((type == Move || type == AirbrushTick || type == End) && (status == PAINT_LIMIT_EXCEEDED || status == PAINT_CANCELLED)) m_dropStroke = true;
         showError(error); return false;
     }
+    if(type==Properties)observeInteractiveEdit();
+    if(type==Undo || type==Redo)observeInteractiveEdit(sequence);
     if(type==End && m_strokeColor.isValid())m_pendingStrokeColors.insert(sequence,m_strokeColor);
-    if (type == New || type == NewWhite) { m_pendingNew = sequence; m_ready = false; emit stateChanged(); }
+    if (type == New || type == NewWhite) { m_initialDpi=72; m_pendingNew = sequence; m_ready = false; emit stateChanged(); }
     if(type==Select) { m_pendingLayer=sequence; emit stateChanged(); }
     if (type == End || type == Undo || type == Redo || type == Add || type == Remove || type == Properties || type == AddMask) {
         // Accepted edits must protect against an immediate New/Open/Close before
@@ -1521,10 +1670,10 @@ void PaintCoreClient::clearLayerMovePreparation() {
 void PaintCoreClient::requestLayerMovePreparation() {
     if(m_layerMoveActive)return;
     if(m_compositionPacket && m_compositionPacket->info.key.document_generation==m_generation &&
-       m_compositionPacket->info.key.revision==m_revision && compositionDisplayRequested()){
+       m_compositionPacket->info.key.revision==m_revision && gpuCompositionEnabled()){
         clearLayerMovePreparation();return;
     }
-    if(!m_ready || m_closing || m_pendingNew || !m_moveTool ||
+    if(!gpuAccelerationEnabled() || !m_ready || m_closing || m_pendingNew || !m_moveTool ||
        m_liquifyActive || m_transformActive || m_drawing || m_fileBusy || !m_active){
         clearLayerMovePreparation();
         return;
@@ -1563,7 +1712,12 @@ void PaintCoreClient::requestLayerMovePreparation() {
     if(status!=PAINT_OK)m_movePreparationPendingRequest=0;
 }
 CompositionPacketPtr PaintCoreClient::compositionPacket()const{
-    if(m_blendPreviewLayer || m_compositionFinalFallback || m_compositionTransformCpu)return {};
+    if(m_transformMeshPreview && (m_transformActive || (m_residentPreview && (!m_compositionPacket || m_compositionPacket->info.key.revision<m_revision))))return {};
+    if(!gpuCompositionEnabled() || m_blendPreviewLayer || m_compositionFinalFallback || m_compositionTransformCpu)return {};
+    if(m_adjustmentBase){
+        if(m_adjustmentFinalRevision && m_compositionPacket && m_compositionPacket->info.key.document_generation==m_generation && m_compositionPacket->info.key.revision>=m_adjustmentFinalRevision)return m_compositionPacket;
+        return m_adjustmentFrame?m_adjustmentFrame:m_adjustmentBase;
+    }
     if(m_compositionFinalRevision && m_compositionPacket && m_compositionPacket->info.key.document_generation==m_generation &&
        m_compositionPacket->info.key.revision>=m_compositionFinalRevision)return m_compositionPacket;
     if(m_compositionEditFrame)return m_compositionEditFrame;
@@ -1577,8 +1731,8 @@ void PaintCoreClient::clearCompositionEdit(){
 }
 bool PaintCoreClient::prepareCompositionMove(bool pick){
     if(m_compositionFinalRevision){m_compositionFinalFallback=true;m_compositionTransform=false;emit frameChanged();}
-    if(m_compositionEditBase || !m_compositionPacket || !m_residentGpuPreviewAvailable ||
-       !compositionDisplayRequested() ||
+    if(m_compositionEditBase || !m_compositionPacket || !residentGpuPreviewEnabled() ||
+       !gpuCompositionEnabled() ||
        m_compositionPacket->info.key.document_generation!=m_generation || m_compositionPacket->info.key.revision!=m_revision)return false;
     const auto targets=currentMoveTargets();
     if(!pick)for(auto id:targets){
@@ -1598,6 +1752,88 @@ bool PaintCoreClient::prepareCompositionTransform(){
     }
     clearCompositionEdit();return false;
 }
+void PaintCoreClient::setTransformPreviewLimits(int edge,quint64 availableGpuBytes){
+    if(m_transformActive || m_transformMeshPreview)return;
+    // Reserve up to 2x for cached mip levels (including one-pixel strips),
+    // concurrent display resources, and for the
+    // Rust packet, worker transfer, Qt host copy and bounded renderer scratch.
+    m_connection->transformMaxEdge.store(quint32(std::max(0,edge)));
+    m_connection->transformMaxBytes.store(std::min(CompositionBudget::memoryBytes.load()/4,availableGpuBytes/4));
+}
+bool PaintCoreClient::preferTransformMeshPreview() const {
+    // The three-image split is valid only for a single Normal root and a
+    // Normal foreground. Keep the exact compositor for every other stack.
+    if(!residentGpuPreviewEnabled() || !gpuCompositionEnabled() ||
+       (selectionEnabled() && !m_connection->transformSourcePairSupported.load()) ||
+       !m_connection->transformMaxEdge.load() || m_connection->transformMaxBytes.load()<(selectionEnabled()?72u:36u))return false;
+    const auto targets=currentMoveTargets();if(targets.size()!=1)return false;
+    // The general compositor can decline a large viewport while the cached
+    // source texture still fits the device. Core resident splitting remains
+    // authoritative; metadata permits only the conservative simple-root case.
+    if(!m_compositionPacket || m_compositionPacket->info.key.document_generation!=m_generation ||
+       m_compositionPacket->info.key.revision!=m_revision){
+        if(quint64(m_width)*m_height<=1024ull*1024 && !selectionEnabled())return false;
+        bool found=false;
+        for(const auto &entry:m_layers){const auto layer=entry.toMap();
+            if(layer.value("mask").toBool() && layer.value("parent").toULongLong()==targets.front())return false;
+            if(layer.value("id").toULongLong()==targets.front()){
+                if(layer.value("parent").toULongLong() || layer.value("blendMode").toUInt()!=0 ||
+                   layer.value("group").toBool() || layer.value("mask").toBool() || layer.value("image").toBool() || layer.value("clipped").toBool())return false;
+                found=true;
+            }else if(!found && layer.value("visible").toBool() &&
+                (layer.value("blendMode").toUInt()!=0 || layer.value("group").toBool() || layer.value("mask").toBool() || layer.value("clipped").toBool()))return false;
+        }
+        return found;
+    }
+    if(!m_compositionPacket->operations.isEmpty())return false;
+    bool found=false;
+    for(const auto &node:m_compositionPacket->nodes){
+        if(node.kind==PAINT_COMPOSITION_MASK)continue;
+        if(node.layer_id==targets.front()){
+            if(node.mask_index<quint32(m_compositionPacket->nodes.size()) || quint32(node.reserved)!=0)return false;
+            const quint64 area=std::max<quint64>(quint64(node.white_width)*node.white_height,quint64(node.tile_count)*4096);
+            if(area<=1024ull*1024 && quint64(m_width)*m_height<=1024ull*1024 && !selectionEnabled())return false;
+            found=true;
+        }else if(found && quint32(node.reserved)!=0)return false;
+    }
+    return found;
+}
+bool PaintCoreClient::refreshTransformMeshPreview(const PaintTransform *input){
+    if(!m_transformMeshPreview || !m_transformActive || m_transformClosing || !m_transformPublished ||
+       !m_residentPreview || !m_residentPreview->forward || m_residentPreview->vertices.isEmpty() ||
+       m_transformPoints.size()!=16)return false;
+    auto geometry=dto<PaintTransform>();geometry.warp=m_transformWarp;geometry.interpolation=m_transformInterpolation;
+    geometry.skew_h=m_transformSkewH;geometry.skew_v=m_transformSkewV;
+    for(int i=0;i<16;++i){const auto p=m_transformPoints[i].toPointF();geometry.points[i*2]=p.x();geometry.points[i*2+1]=p.y();}
+    if(input)geometry=*input;
+    auto display=dto<PaintTransformDisplayGeometry>();QVector<std::array<float,4>> vertices(m_residentPreview->vertices.size());
+    auto status=paint_transform_display_geometry(&geometry,&display,reinterpret_cast<float*>(vertices.data()),quint64(vertices.size())*4);
+    if(status==PAINT_BUFFER_TOO_SMALL){
+        vertices.resize(qsizetype(display.vertex_bytes/16));
+        status=paint_transform_display_geometry(&geometry,&display,reinterpret_cast<float*>(vertices.data()),quint64(vertices.size())*4);
+    }
+    if(status!=PAINT_OK)return false;
+    vertices.resize(qsizetype(display.vertex_bytes/16));
+    // Source UV endpoints include the transparent guard and any original
+    // placement bounds. Reproject current input, never a delayed callback's xy.
+    const auto first=m_residentPreview->vertices.front(),last=m_residentPreview->vertices.back();
+    for(auto &v:vertices){v[2]=first[2]+v[2]*(last[2]-first[2]);v[3]=first[3]+v[3]*(last[3]-first[3]);}
+    auto next=std::make_shared<ResidentPreviewFrame>(*m_residentPreview);
+    if(next->prepared){
+        bool identity=m_transformInitialPoints.size()==16 && bool(geometry.warp)==m_transformInitialWarp &&
+            int(geometry.interpolation)==m_transformInitialInterpolation && geometry.skew_h==m_transformInitialSkewH && geometry.skew_v==m_transformInitialSkewV;
+        for(int i=0;i<16 && identity;++i){const auto p=m_transformInitialPoints[i].toPointF();identity=geometry.points[i*2]==p.x() && geometry.points[i*2+1]==p.y();}
+        if(next->transformIdentity!=identity){
+            const auto alternate=next->prepared;
+            next->prepared=std::make_shared<ResidentPreviewAssets>(*next);
+            static_cast<ResidentPreviewAssets&>(*next)=*alternate;
+        }
+    }
+    next->meshPreview=true;next->meshNearest=geometry.interpolation==0;next->geometrySequence=++m_transformMeshGeometry;
+    next->columns=display.columns;next->rows=display.rows;next->vertices=std::move(vertices);
+    m_residentPreview=std::move(next);
+    return true;
+}
 void PaintCoreClient::refreshCompositionTransform(const PaintTransform *geometry){
     if(!m_compositionTransform || !m_compositionMoveConfirmed || m_transformInitialPoints.size()!=16 || m_transformPoints.size()!=16)return;
     auto t=CompositionTransform::allocate();
@@ -1614,7 +1850,7 @@ void PaintCoreClient::refreshCompositionTransform(const PaintTransform *geometry
     if(m_compositionEditFrame && m_compositionEditFrame->transform &&
        m_compositionEditFrame->transform->sourceBounds==t->sourceBounds &&
        std::memcmp(&m_compositionEditFrame->transform->geometry,&t->geometry,sizeof(PaintTransform))==0)return;
-    if(t->sourceBounds.isEmpty() || t->sourceBounds.width()>4096 || t->sourceBounds.height()>4096 ||
+    if(t->sourceBounds.isEmpty() ||
        std::abs(top.x())>1048576 || std::abs(top.y())>1048576){m_compositionFinalFallback=true;emit frameChanged();return;}
     t->display=dto<PaintTransformDisplayGeometry>();t->vertices=QByteArray(145*145*16,Qt::Uninitialized);
     const auto status=paint_transform_display_geometry(&t->geometry,&t->display,reinterpret_cast<float*>(t->vertices.data()),84100);
@@ -1670,18 +1906,37 @@ void PaintCoreClient::refreshCompositionMove(){
     emit frameChanged();
 }
 void PaintCoreClient::compositionPrimaryAdopted(quint64 generation,quint64 epoch,quint64 revision){
+    if(generation!=m_generation)return;
+    {QMutexLocker lock(&m_connection->mutex);if(epoch!=m_connection->compositionView.epoch)return;}
+    if(m_residentPreview && !m_liquifyActive && !m_layerMoveActive && !m_transformActive && revision>=m_revision){
+        m_residentPreview.reset();m_transformMeshPreview=false;m_connection->transformMeshAssets.store(false);emit frameChanged();
+    }
+    if(m_adjustmentFinalRevision && generation==m_generation && revision>=m_adjustmentFinalRevision){
+        {QMutexLocker lock(&m_connection->mutex);if(epoch!=m_connection->compositionView.epoch)return;}
+        m_adjustmentBase.reset();m_adjustmentFrame.reset();m_adjustmentFinalRevision=0;emit frameChanged();return;
+    }
     if(!m_compositionFinalRevision || generation!=m_generation || revision<m_compositionFinalRevision)return;
     {QMutexLocker lock(&m_connection->mutex);if(epoch!=m_connection->compositionView.epoch)return;}
     InteractionTrace::point("move.composition.finalPrimaryAdopted",double(revision));
     clearCompositionEdit();emit frameChanged();
 }
 void PaintCoreClient::setCompositionDevice(quint64 epoch,bool enabled){
+    if(!enabled)flushTransformGeometry();
+    if(m_adjustmentBase && (!enabled || m_adjustmentBase->info.key.device_epoch!=epoch)){
+        m_adjustmentBase.reset();m_adjustmentFrame.reset();m_adjustmentFinalRevision=0;emit stateChanged();emit frameChanged();
+    }
     m_compositionDeviceAvailable=enabled;
-    enabled=enabled && compositionDisplayRequested() && !m_closing && m_ready && !m_transformActive && !m_liquifyActive && !m_layerMoveActive && !m_blendPreviewLayer;
+    const bool retainSources=enabled && gpuCompositionEnabled() && !m_closing &&
+        (m_transformActive || m_liquifyActive || m_layerMoveActive);
+    enabled=enabled && gpuCompositionEnabled() && !m_closing && m_ready && !m_transformActive && !m_liquifyActive && !m_layerMoveActive && !m_blendPreviewLayer;
+    const QRectF targetRegion=m_requestedRegions[0];
+    const QSize targetPixels=m_requestedPixels[0];
+    enabled=enabled && targetPixels.width()<=8192 && targetPixels.height()<=8192 &&
+        quint64(targetPixels.width())*targetPixels.height()<=CompositionBudget::viewPixels();
     {
         QMutexLocker lock(&m_connection->mutex);auto &view=m_connection->compositionView;
-        if(view.epoch!=epoch || view.enabled!=enabled || view.generation!=m_generation || view.region!=m_requestedRegions[0] || view.pixels!=m_requestedPixels[0]){
-            ++view.serial;view.epoch=epoch;view.enabled=enabled;view.generation=m_generation;view.region=m_requestedRegions[0];view.pixels=m_requestedPixels[0];
+        if(view.epoch!=epoch || view.enabled!=enabled || view.retainSources!=retainSources || view.generation!=m_generation || view.region!=targetRegion || view.pixels!=targetPixels){
+            ++view.serial;view.epoch=epoch;view.enabled=enabled;view.retainSources=retainSources;view.generation=m_generation;view.region=targetRegion;view.pixels=targetPixels;
             if(!enabled || (m_compositionPacket && m_compositionPacket->info.key.document_generation!=m_generation))m_compositionPacket.reset();
         }
     }
@@ -1692,7 +1947,7 @@ void PaintCoreClient::refreshCpuDisplayDemand(){
     const auto packet=compositionPacket();
     quint64 epoch=0;bool enabled=false;
     {QMutexLocker lock(&m_connection->mutex);epoch=m_connection->compositionView.epoch;enabled=m_connection->compositionView.enabled;}
-    const bool gpu=m_compositionDeviceAvailable && compositionDisplayRequested() && qEnvironmentVariableIntValue("DRAWVERSE_CPU_DISPLAY_REFERENCE")!=1 &&
+    const bool gpu=m_compositionDeviceAvailable && gpuCompositionEnabled() && qEnvironmentVariableIntValue("DRAWVERSE_CPU_DISPLAY_REFERENCE")!=1 &&
         packet && packet->info.key.document_generation==m_generation && packet->info.key.device_epoch==epoch &&
         (enabled || (m_compositionEditBase && !m_compositionFinalFallback));
     for(int view=0;view<2;++view){
@@ -1718,8 +1973,8 @@ void PaintCoreClient::requestViewport(int view, QRectF region, QSize pixels, boo
     if (enabled) {
         if (!std::isfinite(region.x()) || !std::isfinite(region.y()) || !std::isfinite(region.width()) ||
             !std::isfinite(region.height()) || region.isEmpty() || pixels.isEmpty()) return;
-        const double ratio = std::min({1., 4096. / pixels.width(), 4096. / pixels.height(),
-            std::sqrt(4194304. / (static_cast<double>(pixels.width()) * pixels.height()))});
+        const double ratio = std::min({1., 8192. / pixels.width(), 8192. / pixels.height(),
+            std::sqrt(double(CompositionBudget::cpuViewPixels()) / (static_cast<double>(pixels.width()) * pixels.height()))});
         pixels = {std::max(1, static_cast<int>(pixels.width() * ratio)), std::max(1, static_cast<int>(pixels.height() * ratio))};
     }
     if (m_requests[view] && m_viewEnabled[view] == enabled && m_requestedRegions[view] == region && m_requestedPixels[view] == pixels) return;
@@ -1738,13 +1993,14 @@ void PaintCoreClient::requestViewport(int view, QRectF region, QSize pixels, boo
         if (status != PAINT_OK && status != PAINT_BUSY) error = immediateError(status);
     }
     if (status == PAINT_OK) {
+        if(view==0 && viewport.enabled)observeInteractiveEdit();
         m_requests[view] = request; m_requestedRegions[view] = region; m_requestedPixels[view] = pixels; m_viewEnabled[view] = enabled;
         if (!enabled) { m_frames[view] = {}; m_regions[view] = {}; emit frameChanged(); }
         if(view==0 && enabled && m_compositionEditBase &&
            (m_compositionEditBase->region!=region || m_compositionEditBase->pixels!=pixels)){
             const double scale=std::min(region.width()/pixels.width(),region.height()/pixels.height());
-            const int lod=scale>=1?int(std::ceil(std::log2(scale))):0;
-            if(pixels.width()>4096 || pixels.height()>4096 || quint64(pixels.width())*pixels.height()>4194304 || lod>6){
+            const int lod=scale>=1?int(std::floor(std::log2(scale))):0;
+            if(pixels.width()>8192 || pixels.height()>8192 || quint64(pixels.width())*pixels.height()>CompositionBudget::viewPixels() || lod>6){
                 m_compositionFinalFallback=true;m_compositionEditFallbackReason=QStringLiteral("CPU: composition edit viewport budget");
             }else{
                 // The bounded source plan contains every visible layer tile,
@@ -1759,6 +2015,24 @@ void PaintCoreClient::requestViewport(int view, QRectF region, QSize pixels, boo
                 if(m_compositionEditFrame)m_compositionEditFrame=project(m_compositionEditFrame);
             }
             emit frameChanged();
+        }
+        if(view==0 && enabled && m_adjustmentBase && (m_adjustmentBase->region!=region || m_adjustmentBase->pixels!=pixels)){
+            const double scale=std::min(region.width()/pixels.width(),region.height()/pixels.height());const int lod=scale>=1?int(std::floor(std::log2(scale))):0;
+            if(pixels.width()>8192 || pixels.height()>8192 || quint64(pixels.width())*pixels.height()>CompositionBudget::viewPixels() || lod>6){
+                m_adjustmentBase.reset();m_adjustmentFrame.reset();m_adjustmentFinalRevision=0;emit stateChanged();
+            }else{
+                const auto project=[&](const CompositionPacketPtr &source){auto next=std::make_shared<CompositionPacket>(*source);next->region=region;next->pixels=pixels;next->lod=lod;next->geometrySequence=++m_compositionGeometry;return CompositionPacketPtr(std::move(next));};
+                m_adjustmentBase=project(m_adjustmentBase);if(m_adjustmentFrame)m_adjustmentFrame=project(m_adjustmentFrame);
+            }
+            emit frameChanged();
+        }
+        if(view==0 && enabled && m_compositionPacket && !m_compositionEditBase && !m_adjustmentBase &&
+           m_compositionPacket->info.key.revision==m_revision && quint64(pixels.width())*pixels.height()<=CompositionBudget::viewPixels()){
+            auto next=std::make_shared<CompositionPacket>(*m_compositionPacket);
+            next->region=region;next->pixels=pixels;
+            const double scale=std::min(region.width()/pixels.width(),region.height()/pixels.height());
+            next->lod=scale>=1?std::clamp(int(std::floor(std::log2(scale))),0,6):0;
+            next->geometrySequence=++m_compositionGeometry;m_compositionPacket=std::move(next);emit frameChanged();
         }
         requestLayerMovePreparation();
     } else if (!error.isEmpty()) showError(error);
@@ -1788,7 +2062,7 @@ void PaintCoreClient::inspectCompute() {
     if(m_worker)QMetaObject::invokeMethod(m_worker,[worker=m_worker]{worker->inspectCompute();},Qt::QueuedConnection);
 }
 bool PaintCoreClient::saveComputeDevice(const QString &id) {
-    if(id.isEmpty() || id.size()>1024 || m_closing || m_drawing || m_liquifyActive || m_transformActive || m_computeBusy || !m_worker)return false;
+    if(id.isEmpty() || id.size()>1024 || m_closing || m_drawing || m_liquifyActive || m_transformActive || m_layerMoveActive || m_adjustmentActive || m_computeBusy || !m_worker)return false;
     m_computeBusy=true;emit computeChanged();
     QMetaObject::invokeMethod(m_worker,[worker=m_worker,id]{worker->saveCompute(id);},Qt::QueuedConnection);
     return true;
@@ -1900,6 +2174,7 @@ void PaintCoreClient::setBucketAntialias(bool value) {if(value==m_bucketAntialia
 void PaintCoreClient::setBucketContiguous(bool value) {if(value==m_bucketContiguous)return;m_bucketContiguous=value;emit bucketOptionsChanged();}
 void PaintCoreClient::setBucketAllLayers(bool value) {if(value==m_bucketAllLayers)return;m_bucketAllLayers=value;emit bucketOptionsChanged();}
 bool PaintCoreClient::bucketFill(QPointF position) {
+    if(!layerContentVisible(m_active))return false;
     if(!m_bucketTool || !m_ready || m_liquifyActive || m_transformActive || m_drawing || layerEditBusy() || m_fileBusy || m_closing)return false;
     if(!std::isfinite(position.x()) || !std::isfinite(position.y()) || position.x()<0 || position.y()<0 || position.x()>=m_width || position.y()>=m_height)return false;
     auto request=dto<PaintBucketFill>();request.x=static_cast<uint32_t>(position.x());request.y=static_cast<uint32_t>(position.y());
@@ -1963,6 +2238,26 @@ bool PaintCoreClient::editSelectionPath(const QVector<QPointF> &points,int opera
 }
 
 bool PaintCoreClient::selectAll(){return submitSelection(PAINT_SELECTION_ALL);}
+bool PaintCoreClient::selectLayerPixels(quint64 id,int operation) {
+    if(!m_ready || m_liquifyActive || m_transformActive || m_drawing || layerEditBusy() || m_fileBusy || m_closing || operation<0 || operation>3)return false;
+    uint64_t sequence=0;PaintStatus status;QString error;
+    {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;
+        status=paint_session_select_layer_alpha(m_connection->core,m_connection->session,id?id:m_active,static_cast<uint32_t>(operation),&sequence);
+        if(status!=PAINT_OK)error=immediateError(status);}
+    if(status!=PAINT_OK){showError(error);return false;}
+    m_pendingLayer=m_pendingMutation=sequence;m_modified=true;emit stateChanged();return true;
+}
+bool PaintCoreClient::selectionPixels(int kind,qreal amount,int color,qreal opacity) {
+    if(!selectionEnabled()){showError(QStringLiteral("请先创建选区"));return false;}
+    if(!m_ready || m_liquifyActive || m_transformActive || m_drawing || layerEditBusy() || m_fileBusy || m_closing || kind<0 || kind>6){showError(QStringLiteral("画布正在处理其他操作，请稍后重试"));return false;}
+    QColor c=color==1?QColor(Qt::white):color==2?QColor(Qt::black):m_color;
+    uint64_t sequence=0;
+    QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;
+    const auto status=paint_session_selection_pixels(m_connection->core,m_connection->session,static_cast<uint32_t>(kind),amount,linear(c.redF()),linear(c.greenF()),linear(c.blueF()),float(c.alphaF()*opacity),&sequence);
+    lock.unlock();
+    if(status!=PAINT_OK){showError(immediateError(status));return false;}
+    m_pendingLayer=m_pendingMutation=sequence;m_modified=true;emit stateChanged();return true;
+}
 bool PaintCoreClient::clearSelection(){return submitSelection(PAINT_SELECTION_CLEAR);}
 bool PaintCoreClient::invertSelection(){return submitSelection(PAINT_SELECTION_INVERT);}
 void PaintCoreClient::persistLiquifyOptions() {
@@ -1981,15 +2276,17 @@ bool PaintCoreClient::submitLiquifyControl(quint32 kind) {
     uint64_t sequence=0;PaintStatus status;QString error;
     {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;status=paint_session_liquify(m_connection->core,m_connection->session,kind,nullptr,&sequence);if(status!=PAINT_OK)error=immediateError(status);}
     if(status!=PAINT_OK){showError(error);return false;}
+    if(kind==PAINT_LIQUIFY_UNDO || kind==PAINT_LIQUIFY_REDO)observeInteractiveEdit(sequence);
     m_pendingLiquify=sequence;
     m_liquifyCommitting=kind==PAINT_LIQUIFY_COMMIT;
     if(kind==PAINT_LIQUIFY_BEGIN || kind==PAINT_LIQUIFY_BEGIN_DEFERRED){m_residentPreviewFloor=m_revision+1;m_residentPreview.reset();m_liquifyActive=true;m_liquifyFocus=false;emit liquifyOptionsChanged();}
     emit stateChanged();return true;
 }
 bool PaintCoreClient::beginLiquify() {
+    if(!layerContentVisible(m_active))return false;
     if(m_liquifyActive)return false;
     for(const auto &value:m_layers){const auto l=value.toMap();if(l.value("id").toULongLong()==m_active && (l.value("group").toBool() || l.value("effectiveLocks").toUInt())) {showError(QStringLiteral("液化需要未锁定的像素图层或蒙版"));return false;}}
-    clearLayerBlendPreview();clearError();return submitLiquifyControl(m_residentGpuPreviewAvailable && m_computeDevice!="cpu"?PAINT_LIQUIFY_BEGIN_DEFERRED:PAINT_LIQUIFY_BEGIN);
+    clearLayerBlendPreview();clearError();return submitLiquifyControl(residentGpuPreviewEnabled()?PAINT_LIQUIFY_BEGIN_DEFERRED:PAINT_LIQUIFY_BEGIN);
 }
 void PaintCoreClient::setLiquifyFocus(bool value){if(value==m_liquifyFocus || !m_liquifyActive)return;if(submitLiquifyControl(value?PAINT_LIQUIFY_FOCUS_ON:PAINT_LIQUIFY_FOCUS_OFF)){m_liquifyFocus=value;emit liquifyOptionsChanged();}}
 bool PaintCoreClient::resetLiquify(){return m_liquifyActive && submitLiquifyControl(PAINT_LIQUIFY_RESET);}
@@ -2005,7 +2302,23 @@ bool PaintCoreClient::submitLiquifyDab(const InputSample &from,const InputSample
     {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;status=paint_session_liquify(m_connection->core,m_connection->session,PAINT_LIQUIFY_DAB,&request,&sequence);if(status!=PAINT_OK)error=immediateError(status);}
     if(status!=PAINT_OK){showError(error);return false;}m_lastLiquifyDab=sequence;return true;
 }
+bool PaintCoreClient::layerContentVisible(quint64 id) const {
+    // A child of a hidden group is hidden even when its own eye is enabled.
+    for(int depth=0;id && depth<=m_layers.size();++depth){
+        QVariantMap node;
+        for(const auto &value:m_layers)if(value.toMap().value("id").toULongLong()==id){node=value.toMap();break;}
+        if(node.isEmpty() || !node.value("visible").toBool())return false;
+        id=node.value("parent").toULongLong();
+    }
+    return id==0;
+}
+bool PaintCoreClient::selectedContentVisible() const {
+    if(!layerContentVisible(m_active))return false;
+    for(auto id:m_selectedLayers)if(!layerContentVisible(id))return false;
+    return true;
+}
 bool PaintCoreClient::beginStroke(const InputSample &s) {
+    if(!layerContentVisible(m_active))return false;
     if (!m_ready || m_drawing || m_wetActionBusy || layerEditBusy() || m_pendingLiquify) return false;
     if(m_brushLibrary->brushSelectionBlocksPainting())return false;
     if(m_liquifyActive) {m_dropStroke=false;m_hasLiquifyPending=false;m_liquifyLast=s;m_liquifyClock.restart();if(!submitLiquifyStrokeMarker(PAINT_LIQUIFY_STROKE_BEGIN))return false;if(!submitLiquifyDab(s,s,16)){submitLiquifyStrokeMarker(PAINT_LIQUIFY_STROKE_END);return false;}m_drawing=true;emit stateChanged();return true;}
@@ -2076,11 +2389,13 @@ void PaintCoreClient::setLongTaskDelay(int value) {
 bool PaintCoreClient::selectHistory(int depth) {
     if(!m_ready || m_closing || m_drawing || m_fileBusy || layerEditBusy() || m_layerMoveActive || m_pendingLiquify || m_pendingTransform>m_completedSequence || depth<0 || depth>m_undo+m_redo)return false;
     if(depth==m_undo)return true;
+    if(m_transformMeshDirty){showError(QStringLiteral("请先结束当前变换拖动"));return false;}
     auto request=dto<PaintHistorySelect>();request.depth=static_cast<uint32_t>(depth);request.document_generation=m_generation;request.revision=m_revision;
     request.scope=m_transformActive?PAINT_HISTORY_SCOPE_TRANSFORM:m_liquifyActive?PAINT_HISTORY_SCOPE_LIQUIFY:PAINT_HISTORY_SCOPE_DOCUMENT;
     uint64_t sequence=0;PaintStatus status;QString error;
     {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;status=paint_session_select_history(m_connection->core,m_connection->session,&request,&sequence);if(status!=PAINT_OK)error=immediateError(status);}
     if(status!=PAINT_OK){showError(error);return false;}
+    observeInteractiveEdit(sequence);
     m_pendingLayer=sequence;
     if(m_transformActive){m_lastTransform=sequence;m_pendingTransform=sequence;m_residentPreviewFloor=m_revision+1;}
     else if(m_liquifyActive){m_pendingLiquify=sequence;m_residentPreviewFloor=m_revision+1;}
@@ -2090,8 +2405,9 @@ bool PaintCoreClient::selectHistory(int depth) {
 void PaintCoreClient::undo() { if (m_ready && !m_drawing && !m_layerMoveActive) {if(m_transformActive)submitTransform(PAINT_TRANSFORM_UNDO);else if(m_liquifyActive)submitLiquifyControl(PAINT_LIQUIFY_UNDO);else submit(Undo);} }
 void PaintCoreClient::redo() { if (m_ready && !m_drawing && !m_layerMoveActive) {if(m_transformActive)submitTransform(PAINT_TRANSFORM_REDO);else if(m_liquifyActive)submitLiquifyControl(PAINT_LIQUIFY_REDO);else submit(Redo);} }
 
-QColor PaintCoreClient::sampleDocumentPixel(qreal x, qreal y) const {
-    if(!m_connection || m_closing || !std::isfinite(x) || !std::isfinite(y)) return {};
+QColor PaintCoreClient::sampleDocumentPixel(qreal x, qreal y) {
+    if(!m_connection || m_closing || !std::isfinite(x) || !std::isfinite(y) || !flushTransformGeometry()) return {};
+    if(m_transformMeshPreview && (m_completedSequence<m_lastTransform || m_frameRevisions[0]<m_revision))return {};
     float rgba[4]={0,0,0,0};
     QMutexLocker lock(&m_connection->mutex);
     if(!m_connection->session) return {};
@@ -2230,14 +2546,15 @@ bool PaintCoreClient::beginLayerMove(QPointF position,bool pick) {
     InteractionTrace::Scope trace("move.begin");
     if(!m_ready || m_closing || m_fileBusy || m_drawing || m_liquifyActive || m_transformActive || layerEditBusy())return false;
     if(pick && (!std::isfinite(position.x()) || !std::isfinite(position.y()) || position.x()<0 || position.y()<0 || position.x()>=m_width || position.y()>=m_height))return false;
+    if(!selectedContentVisible())return false;
     const auto targets=currentMoveTargets();
     const bool composition=prepareCompositionMove(pick);
-    const bool prepared=m_residentGpuPreviewAvailable && !pick && m_movePreparationCompleted &&
+    const bool prepared=residentGpuPreviewEnabled() && !pick && m_movePreparationCompleted &&
         m_movePreparation && m_movePreparationGeneration==m_generation &&
         m_movePreparationRevision==m_revision &&
         (m_movePreparationIds.size()>1 || m_movePreparationLayer==m_active) &&
         m_movePreparationIds==targets;
-    const bool deferred=!composition && (prepared || (pick && m_residentGpuPreviewAvailable));
+    const bool deferred=!composition && (prepared || (pick && residentGpuPreviewEnabled()));
     const auto kind=pick?(deferred?PAINT_LAYER_MOVE_PICK_DEFERRED:PAINT_LAYER_MOVE_PICK):(deferred?PAINT_LAYER_MOVE_BEGIN_DEFERRED:PAINT_LAYER_MOVE_BEGIN);
     uint64_t sequence=0;
     PaintStatus status;QString error;
@@ -2251,16 +2568,18 @@ bool PaintCoreClient::beginLayerMove(QPointF position,bool pick) {
     m_layerMoveActive=true;m_layerMoveStarting=true;m_layerMoveClosing=false;
     m_layerMoveGpuPresentation=deferred;m_layerMoveSource=prepared?m_movePreparation->sourceId:0;m_layerMoveAnchor.reset();
     m_residentPreviewFloor=m_revision+1;m_residentPreview.reset();m_layerMoveTimer->start();
-    if(composition)QMetaObject::invokeMethod(m_worker,[worker=m_worker,sequence]{worker->watchCompositionAcknowledgement(sequence);},Qt::QueuedConnection);
+    observeInteractiveEdit(sequence);
     emit stateChanged();return true;
 }
 void PaintCoreClient::updateLayerMove(QPoint delta) {
     if(!m_layerMoveActive || m_layerMoveClosing || m_layerMoveFinish)return;
     if(delta==m_layerMoveDelta)return;
     InteractionTrace::point("move.changedDelta.x",delta.x());
+    const bool firstCpuUpdate=m_layerMoveSubmittedKind!=PAINT_LAYER_MOVE_UPDATE && !m_layerMoveGpuPresentation && !m_compositionEditBase;
     m_layerMoveDelta=delta;m_layerMoveDirty=true;
     refreshCompositionMove();
     refreshLayerMovePresentation();
+    if(firstCpuUpdate)flushLayerMove();
 }
 void PaintCoreClient::refreshLayerMovePresentation() {
     if(!m_layerMoveGpuPresentation || !m_layerMoveAnchor || !m_residentPreview ||
@@ -2287,7 +2606,11 @@ void PaintCoreClient::finishLayerMove(QPoint delta,bool commit) {
     refreshLayerMovePresentation();flushLayerMove();
 }
 void PaintCoreClient::flushLayerMove() {
-    if(!m_layerMoveActive || m_layerMoveStarting || m_layerMoveClosing || m_completedSequence<m_layerMoveSequence || (!m_layerMoveDirty && !m_layerMoveFinish))return;
+    if(!m_layerMoveActive || m_layerMoveStarting || m_layerMoveClosing || (!m_layerMoveDirty && !m_layerMoveFinish))return;
+    // COMMIT carries the last absolute delta. The actor queues it after UPDATE,
+    // so release need not wait for that preview to travel back through Qt.
+    if(m_completedSequence<m_layerMoveSequence &&
+       !(m_layerMoveFinish && m_layerMoveSubmittedKind==PAINT_LAYER_MOVE_UPDATE))return;
     // The first resident packet is the core-confirmed zero-delta baseline.
     // Closing never waits for a display asset, including a quick press/release.
     if(m_layerMoveGpuPresentation && !m_layerMoveAnchor && !m_layerMoveFinish)return;
@@ -2306,9 +2629,10 @@ void PaintCoreClient::flushLayerMove() {
     if(status!=PAINT_OK){showError(error);m_layerMoveFinish=true;m_layerMoveCommit=false;return;}
     m_layerMoveSubmittedKind=kind;
     m_layerMoveSequence=sequence;m_layerMoveDirty=false;
+    if(!m_layerMoveFinish && !m_compositionEditBase && !m_layerMoveGpuPresentation)observeInteractiveEdit();
     if(m_layerMoveFinish){
         m_layerMoveClosing=true;if(m_layerMoveCommit && !delta.isNull())m_pendingMutation=sequence;
-        if(m_compositionEditBase)QMetaObject::invokeMethod(m_worker,[worker=m_worker,sequence]{worker->watchCompositionAcknowledgement(sequence);},Qt::QueuedConnection);
+        observeInteractiveEdit(sequence);
     }
 }
 bool PaintCoreClient::moveLayer(quint64 id,int dx,int dy) {
@@ -2319,6 +2643,7 @@ bool PaintCoreClient::moveLayer(quint64 id,int dx,int dy) {
       if(status!=PAINT_OK) error=immediateError(status);
     }
     if(status!=PAINT_OK) { showError(error); return false; }
+    observeInteractiveEdit(sequence);
     m_pendingLayer=m_pendingMutation=sequence; m_modified=true; emit stateChanged(); return true;
 }
 bool PaintCoreClient::pickLayer(QPointF point,int dx,int dy) {
@@ -2330,6 +2655,7 @@ bool PaintCoreClient::pickLayer(QPointF point,int dx,int dy) {
      status=paint_session_pick_layer(m_connection->core,m_connection->session,
          uint32_t(std::floor(point.x())),uint32_t(std::floor(point.y())),dx,dy,&sequence);}
     if(status!=PAINT_OK)return false;
+    observeInteractiveEdit(sequence);
     m_pendingLayer=sequence;if(dx || dy)m_pendingMutation=sequence;emit stateChanged();return true;
 }
 QString PaintCoreClient::tabletInputMode() const {
@@ -2378,6 +2704,7 @@ bool PaintCoreClient::canMergeLayers() const {
     return false;
 }
 bool PaintCoreClient::submitLayerAction(quint32 kind,const QByteArray &bytes) {
+    if((kind==PAINT_LAYER_ACTION_CLEAR_SELECTED_PIXELS || kind==PAINT_LAYER_ACTION_CUT_SELECTED_PIXELS) && !selectedContentVisible())return false;
     if(!m_ready || m_liquifyActive || m_transformActive || m_drawing || layerEditBusy() || m_fileBusy || m_closing)return false;
     clearLayerBlendPreview();
     std::vector<uint64_t> ids(m_selectedLayers.begin(),m_selectedLayers.end());
@@ -2542,7 +2869,7 @@ void PaintCoreClient::newDocument(int w, int h) {
     }
 }
 QString PaintCoreClient::documentName() const {
-    return m_sourceUrl.isEmpty() ? QStringLiteral("未命名") : QFileInfo(m_sourceUrl.toLocalFile()).fileName();
+    return m_sourceUrl.isEmpty() ? (m_untitledName.isEmpty()?QStringLiteral("未命名"):m_untitledName) : QFileInfo(m_sourceUrl.toLocalFile()).fileName();
 }
 bool PaintCoreClient::openDocument(const QUrl &path) { return submitFile(path, PAINT_FILE_OPEN, PAINT_FILE_AUTO); }
 bool PaintCoreClient::inspectBrushSource() {
@@ -2696,6 +3023,18 @@ bool PaintCoreClient::inspectStorage() {
     QMetaObject::invokeMethod(m_worker,[worker=m_worker]{worker->inspectStorage();},Qt::QueuedConnection);
     return true;
 }
+QVariantMap PaintCoreClient::renderSettings() const {
+    auto settings=m_settingsFile.isEmpty()?std::make_unique<QSettings>(QSettings::IniFormat,QSettings::UserScope,"DrawVerse","DrawVerse"):std::make_unique<QSettings>(m_settingsFile,QSettings::IniFormat);
+    return {{"memoryMiB",std::clamp(settings->value("performance/memoryMiB",defaultMemoryMiB()).toInt(),512,1048576)},
+            {"gpuMiB",std::clamp(settings->value("performance/gpuMiB",0).toInt(),0,1048576)}};
+}
+bool PaintCoreClient::saveRenderSettings(int memoryMiB,int gpuMiB) {
+    if(memoryMiB<512 || memoryMiB>1048576 || gpuMiB<0 || gpuMiB>1048576)return false;
+    auto settings=m_settingsFile.isEmpty()?std::make_unique<QSettings>(QSettings::IniFormat,QSettings::UserScope,"DrawVerse","DrawVerse"):std::make_unique<QSettings>(m_settingsFile,QSettings::IniFormat);
+    settings->setValue("performance/memoryMiB",memoryMiB);settings->setValue("performance/gpuMiB",gpuMiB);settings->sync();
+    if(settings->status()!=QSettings::NoError)return false;
+    emit storageChanged();return true;
+}
 bool PaintCoreClient::saveStorageSettings(const QString &directory,int memoryMiB,int scratchGiB,int reserveMiB) {
     if (m_closing || m_storageBusy) return false;
     const QVariantMap values{{"directory",directory},{"memoryMiB",memoryMiB},{"scratchGiB",scratchGiB},{"reserveMiB",reserveMiB}};
@@ -2706,11 +3045,13 @@ bool PaintCoreClient::saveStorageSettings(const QString &directory,int memoryMiB
 
 bool PaintCoreClient::placeImage(const QUrl &path){return submitFile(path,PAINT_FILE_PLACE,PAINT_FILE_AUTO);}
 bool PaintCoreClient::submitTransform(quint32 kind,const PaintTransform *geometry){
+    if(kind!=PAINT_TRANSFORM_UPDATE && kind!=PAINT_TRANSFORM_COMMIT && kind!=PAINT_TRANSFORM_CANCEL && kind!=PAINT_TRANSFORM_CHECKPOINT && !selectedContentVisible())return false;
+    if(kind!=PAINT_TRANSFORM_UPDATE && kind!=PAINT_TRANSFORM_BEGIN && kind!=PAINT_TRANSFORM_CANCEL && !flushTransformGeometry())return false;
     InteractionTrace::Scope trace("transform.submit");
     InteractionTrace::point("transform.submit.kind",kind);
     if(!m_ready || m_closing || m_fileBusy || m_drawing || (kind==PAINT_TRANSFORM_BEGIN && (m_liquifyActive || m_transformActive || layerEditBusy())))return false;
     uint64_t sequence=0;PaintStatus status;QString error;
-    {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;if(kind==PAINT_TRANSFORM_BEGIN){QList<quint64> ids=m_selectedLayers;if(ids.isEmpty())ids={m_active};QVector<uint64_t> targets;for(auto id:ids)targets.append(id);status=(m_residentGpuPreviewAvailable && !m_compositionTransform && !m_compositionTransformCpu?paint_session_begin_transform_layers_deferred:paint_session_begin_transform_layers)(m_connection->core,m_connection->session,targets.data(),targets.size(),&sequence);}else status=paint_session_transform(m_connection->core,m_connection->session,kind,geometry,&sequence);if(status!=PAINT_OK)error=immediateError(status);}
+    {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;if(kind==PAINT_TRANSFORM_BEGIN){QList<quint64> ids=m_selectedLayers;if(ids.isEmpty())ids={m_active};QVector<uint64_t> targets;for(auto id:ids)targets.append(id);status=(residentGpuPreviewEnabled() && !m_compositionTransform && !m_compositionTransformCpu?paint_session_begin_transform_layers_deferred:paint_session_begin_transform_layers)(m_connection->core,m_connection->session,targets.data(),targets.size(),&sequence);}else status=paint_session_transform(m_connection->core,m_connection->session,kind,geometry,&sequence);if(status!=PAINT_OK)error=immediateError(status);}
     if(status!=PAINT_OK){
         // Invalid intermediate handles keep the last valid geometry; the next move can recover.
         if(kind!=PAINT_TRANSFORM_UPDATE || status!=PAINT_INVALID_ARGUMENT || !error.contains("degenerate or crossed transform"))showError(error);
@@ -2718,30 +3059,92 @@ bool PaintCoreClient::submitTransform(quint32 kind,const PaintTransform *geometr
     }m_lastTransform=sequence;
     if(trace.active)trace.event.value=double(sequence);
     if(kind!=PAINT_TRANSFORM_UPDATE)m_pendingTransform=sequence;
-    if(kind==PAINT_TRANSFORM_BEGIN){m_transformPoints.clear();m_transformInitialPoints.clear();m_transformPublished=false;m_transformActive=true;m_residentPreviewFloor=m_revision+1;m_residentPreview.reset();emit transformChanged();}
-    if(kind==PAINT_TRANSFORM_COMMIT || kind==PAINT_TRANSFORM_RASTERIZE || kind==PAINT_TRANSFORM_FLIP_IMAGE_HORIZONTAL || kind==PAINT_TRANSFORM_FLIP_IMAGE_VERTICAL)m_pendingMutation=sequence;
-    if(kind==PAINT_TRANSFORM_FLIP_IMAGE_HORIZONTAL || kind==PAINT_TRANSFORM_FLIP_IMAGE_VERTICAL)m_pendingLayer=sequence;
+    if(kind==PAINT_TRANSFORM_BEGIN){m_transformMeshDirty=false;m_transformClosing=false;m_transformPoints.clear();m_transformInitialPoints.clear();m_transformPublished=false;m_transformActive=true;m_residentPreviewFloor=m_revision+1;m_residentPreview.reset();emit transformChanged();}
+    if(kind==PAINT_TRANSFORM_CANCEL)m_transformMeshDirty=false;
+    if(kind==PAINT_TRANSFORM_COMMIT || kind==PAINT_TRANSFORM_RASTERIZE || kind==PAINT_TRANSFORM_FLIP_IMAGE_HORIZONTAL || kind==PAINT_TRANSFORM_FLIP_IMAGE_VERTICAL || kind==PAINT_TRANSFORM_ROTATE_IMAGE_CW || kind==PAINT_TRANSFORM_ROTATE_IMAGE_CCW)m_pendingMutation=sequence;
+    if(kind==PAINT_TRANSFORM_FLIP_IMAGE_HORIZONTAL || kind==PAINT_TRANSFORM_FLIP_IMAGE_VERTICAL || kind==PAINT_TRANSFORM_ROTATE_IMAGE_CW || kind==PAINT_TRANSFORM_ROTATE_IMAGE_CCW)m_pendingLayer=sequence;
     if(kind==PAINT_TRANSFORM_UPDATE && !m_compositionTransform)
-        QMetaObject::invokeMethod(m_worker,[worker=m_worker]{worker->transformInputActivity();},Qt::QueuedConnection);
-    if(m_compositionTransform && kind!=PAINT_TRANSFORM_UPDATE){
-        if(kind==PAINT_TRANSFORM_BEGIN)m_compositionBeginSequence=sequence;
-        QMetaObject::invokeMethod(m_worker,[worker=m_worker,sequence]{worker->watchCompositionAcknowledgement(sequence);},Qt::QueuedConnection);
+        observeInteractiveEdit();
+    if(kind!=PAINT_TRANSFORM_UPDATE){
+        if(m_compositionTransform && kind==PAINT_TRANSFORM_BEGIN)m_compositionBeginSequence=sequence;
+        observeInteractiveEdit(sequence);
     }
-    emit stateChanged();return true;
+    // UPDATE changes geometry only; transformChanged is emitted by the caller.
+    // Avoid invalidating every state-bound QML control on each pointer sample.
+    if(kind!=PAINT_TRANSFORM_UPDATE)emit stateChanged();return true;
 }
 bool PaintCoreClient::beginTransform(){
-    clearLayerBlendPreview();const bool planned=m_compositionPacket && compositionDisplayRequested();
-    prepareCompositionTransform();m_compositionTransformCpu=planned && !m_compositionTransform;
+    if(!selectedContentVisible())return false;
+    clearLayerBlendPreview();const bool planned=m_compositionPacket && gpuCompositionEnabled();
+    if(const auto device=m_transformPreviewDevice.lock()){
+        const auto budget=CompositionBudget::gpuBytes.load(),reserved=CompositionBudget::gpuReservedBytes.load();
+        setTransformPreviewLimits(device->maxTextureEdge.load(),budget-std::min(budget,reserved));
+    }
+    m_transformMeshPreview=preferTransformMeshPreview();
+    m_connection->transformMeshAssets.store(m_transformMeshPreview);
+    if(!m_transformMeshPreview)prepareCompositionTransform();
+    m_compositionTransformCpu=planned && !m_compositionTransform && !m_transformMeshPreview;
     if(submitTransform(PAINT_TRANSFORM_BEGIN))return true;
-    if(m_compositionTransform)clearCompositionEdit();m_compositionTransformCpu=false;return false;
+    if(m_compositionTransform)clearCompositionEdit();m_compositionTransformCpu=false;m_transformMeshPreview=false;m_connection->transformMeshAssets.store(false);return false;
 }
-bool PaintCoreClient::updateTransform(const QVariantList &points,bool warp,int interpolation,qreal skewH,qreal skewV){if(!m_transformActive || !m_transformPublished || points.size()!=16)return false;auto g=dto<PaintTransform>();g.warp=warp;g.interpolation=interpolation;g.skew_h=qIsFinite(skewH)?skewH:m_transformSkewH;g.skew_v=qIsFinite(skewV)?skewV:m_transformSkewV;for(int i=0;i<16;++i){const auto p=points[i].toPointF();g.points[i*2]=p.x();g.points[i*2+1]=p.y();}if(!submitTransform(PAINT_TRANSFORM_UPDATE,&g))return false;m_transformPoints=points;m_transformWarp=warp;m_transformInterpolation=interpolation;m_transformSkewH=g.skew_h;m_transformSkewV=g.skew_v;refreshCompositionTransform(&g);emit transformChanged();return true;}
-bool PaintCoreClient::checkpointTransform(){return m_transformActive && submitTransform(PAINT_TRANSFORM_CHECKPOINT);}
+bool PaintCoreClient::flushTransformGeometry(){
+    if(!m_transformMeshDirty)return true;
+    auto geometry=dto<PaintTransform>();geometry.warp=m_transformWarp;geometry.interpolation=m_transformInterpolation;
+    geometry.skew_h=m_transformSkewH;geometry.skew_v=m_transformSkewV;
+    for(int i=0;i<16;++i){const auto p=m_transformPoints[i].toPointF();geometry.points[i*2]=p.x();geometry.points[i*2+1]=p.y();}
+    if(!submitTransform(PAINT_TRANSFORM_UPDATE,&geometry))return false;
+    m_transformMeshDirty=false;return true;
+}
+bool PaintCoreClient::updateTransform(const QVariantList &points,bool warp,int interpolation,qreal skewH,qreal skewV){
+    if(!m_transformActive || m_transformClosing || !m_transformPublished || points.size()!=16)return false;
+    auto geometry=dto<PaintTransform>();geometry.warp=warp;geometry.interpolation=interpolation;
+    geometry.skew_h=qIsFinite(skewH)?skewH:m_transformSkewH;geometry.skew_v=qIsFinite(skewV)?skewV:m_transformSkewV;
+    for(int i=0;i<16;++i){const auto p=points[i].toPointF();geometry.points[i*2]=p.x();geometry.points[i*2+1]=p.y();}
+    const bool local=m_transformMeshPreview && residentGpuPreviewEnabled() &&
+        !m_cpuSamplingRequired && !transformBusy() && m_residentPreview && m_residentPreview->forward && !m_residentPreview->vertices.isEmpty();
+    // A cached session owns immutable pixels. Validate and display absolute input
+    // locally; only history boundaries need another authoritative actor update.
+    if(local && m_transformMeshDirty && warp==m_transformWarp && interpolation==m_transformInterpolation &&
+       geometry.skew_h==m_transformSkewH && geometry.skew_v==m_transformSkewV && m_transformPoints.size()==16){
+        // QPointF equality can be fuzzy. Only skip identical absolute inputs.
+        bool same=true;
+        for(int i=0;i<16 && same;++i){
+            const auto p=m_transformPoints[i].toPointF();
+            same=geometry.points[i*2]==p.x() && geometry.points[i*2+1]==p.y();
+        }
+        if(same)return true;
+    }
+    if(local){if(!refreshTransformMeshPreview(&geometry))return false;}
+    else if(!submitTransform(PAINT_TRANSFORM_UPDATE,&geometry))return false;
+    m_transformMeshDirty=local;
+    m_transformPoints=points;m_transformWarp=warp;m_transformInterpolation=interpolation;
+    m_transformSkewH=geometry.skew_h;m_transformSkewV=geometry.skew_v;
+    refreshCompositionTransform(&geometry);if(!local)refreshTransformMeshPreview();
+    if(m_transformMeshPreview)emit frameChanged();emit transformChanged();return true;
+}
+bool PaintCoreClient::checkpointTransform(){return m_transformActive && !m_transformClosing && submitTransform(PAINT_TRANSFORM_CHECKPOINT);}
 bool PaintCoreClient::finishTransform(bool commit){
-    if(!m_transformActive || !submitTransform(commit?PAINT_TRANSFORM_COMMIT:PAINT_TRANSFORM_CANCEL))return false;
+    if(!m_transformActive || m_transformClosing || !submitTransform(commit?PAINT_TRANSFORM_COMMIT:PAINT_TRANSFORM_CANCEL))return false;
+    if(!commit && m_transformMeshPreview && m_transformInitialPoints.size()==16){
+        // Restore cached original pixels immediately. The actor and primary
+        // compositor can acknowledge cancellation without holding this picture.
+        auto initial=dto<PaintTransform>();initial.warp=m_transformInitialWarp;initial.interpolation=m_transformInitialInterpolation;
+        initial.skew_h=m_transformInitialSkewH;initial.skew_v=m_transformInitialSkewV;
+        for(int i=0;i<16;++i){const auto p=m_transformInitialPoints[i].toPointF();initial.points[i*2]=p.x();initial.points[i*2+1]=p.y();}
+        if(refreshTransformMeshPreview(&initial))emit frameChanged();
+    }
+    m_transformClosing=true;emit transformChanged();
     if(!commit && m_compositionTransform){auto frame=std::make_shared<CompositionPacket>(*m_compositionEditBase);frame->preview=true;frame->geometrySequence=++m_compositionGeometry;frame->editSequence=m_compositionBeginSequence;m_compositionEditFrame=std::move(frame);emit frameChanged();}
     return true;
 }
+bool PaintCoreClient::resizeCanvas(int x,int y,int width,int height,int dpi,bool deletePixels,bool selectedColor){
+    if(!m_ready || m_closing || m_fileBusy || m_drawing || layerEditBusy() || m_transformActive || m_liquifyActive)return false;
+    clearLayerBlendPreview();clearError();auto request=dto<PaintCanvasResize>();request.x=x;request.y=y;request.width=width>0?uint32_t(width):0;request.height=height>0?uint32_t(height):0;request.dpi=dpi>0?uint32_t(dpi):0;request.flags=deletePixels?1u:0u;
+    const QColor color=selectedColor?m_color:QColor(Qt::white);request.fill[0]=linear(color.redF());request.fill[1]=linear(color.greenF());request.fill[2]=linear(color.blueF());request.fill[3]=color.alphaF();
+    uint64_t sequence=0;PaintStatus status;QString error;{QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;status=paint_session_resize_canvas(m_connection->core,m_connection->session,&request,&sequence);if(status!=PAINT_OK)error=immediateError(status);}
+    if(status!=PAINT_OK){showError(error);return false;}m_pendingCanvasResize=sequence;m_pendingLayer=sequence;m_pendingMutation=sequence;m_modified=true;emit stateChanged();return true;
+}
+bool PaintCoreClient::rotateImage(bool clockwise){if(m_transformActive || m_liquifyActive || layerEditBusy())return false;clearLayerBlendPreview();return submitTransform(clockwise?PAINT_TRANSFORM_ROTATE_IMAGE_CW:PAINT_TRANSFORM_ROTATE_IMAGE_CCW);}
 bool PaintCoreClient::flipImage(bool horizontal){if(m_transformActive || m_liquifyActive || layerEditBusy())return false;clearLayerBlendPreview();return submitTransform(horizontal?PAINT_TRANSFORM_FLIP_IMAGE_HORIZONTAL:PAINT_TRANSFORM_FLIP_IMAGE_VERTICAL);}
 bool PaintCoreClient::rasterizeImage(){return !m_transformActive && submitTransform(PAINT_TRANSFORM_RASTERIZE);}
 
@@ -2763,4 +3166,92 @@ bool PaintCoreClient::wetBrushAction(bool reload){
     quint64 preparation=0;{QMutexLocker lock(&m_brushCatalogConnection->mutex);preparation=m_brushCatalogConnection->preparation;}
     const auto id=m_brushLibrary->selectedId();const auto color=m_color;const auto background=m_secondaryColor;const auto radius=m_brushLibrary->radius();const auto after=m_pendingMutation;m_wetActionBusy=true;emit wetActionChanged();
     QMetaObject::invokeMethod(m_worker,[worker=m_worker,reload,id,preparation,color,background,radius,after]{worker->queueWetAction(reload,id,preparation,color,background,radius,after);},Qt::QueuedConnection);return true;
+}
+
+bool PaintCoreClient::beginAdjustment(int kind) {
+ if(!layerContentVisible(m_active))return false;
+ if(kind<0 || kind>2 || !m_ready || m_closing || m_drawing || m_fileBusy || layerEditBusy() || m_transformActive || m_liquifyActive)return false;
+ clearLayerBlendPreview();uint64_t sequence=0;PaintStatus status;
+ {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;status=paint_session_adjustment(m_connection->core,m_connection->session,0,kind,nullptr,&sequence);}
+ if(status!=PAINT_OK){showError(immediateError(status));return false;}
+ m_adjustmentBase.reset();m_adjustmentFrame.reset();m_adjustmentSettings.reset();m_adjustmentFinalRevision=0;
+ m_adjustmentCommitRequested=m_adjustmentMaterialized=false;
+ if(!selectionEnabled() && !m_compositionEditBase && m_compositionDeviceAvailable && gpuCompositionEnabled() && m_compositionPacket &&
+    m_compositionPacket->info.key.revision==m_revision && m_compositionPacket->info.key.document_generation==m_generation){
+    for(int i=0;i<m_compositionPacket->nodes.size();i++){const auto &n=m_compositionPacket->nodes[i];if(n.layer_id==m_active && n.kind==PAINT_COMPOSITION_RASTER){
+        m_adjustmentBase=m_compositionPacket;auto adjustment=std::make_shared<CompositionAdjustment>();adjustment->node=i;adjustment->neutral=true;
+        auto next=std::make_shared<CompositionPacket>(*m_adjustmentBase);next->adjustment=std::move(adjustment);next->preview=true;next->geometrySequence=++m_compositionGeometry;m_adjustmentFrame=std::move(next);break;
+    }}
+ }
+ m_adjustmentActive=true;m_adjustmentFailed=false;m_pendingAdjustment=sequence;emit stateChanged();emit frameChanged();return true;
+}
+bool PaintCoreClient::updateAdjustmentControls(int kind,const QVariantMap &values){
+ if(!m_adjustmentActive || m_pendingAdjustment || kind<0 || kind>2)return false;
+ auto settings=std::make_unique<PaintAdjustment>();settings->struct_size=sizeof(PaintAdjustment);settings->kind=kind;
+ const bool neutral=values.value("neutral").toBool();
+ if(kind==2 && !neutral){
+    const double hue=values.value("hue").toDouble(),sat=values.value("saturation").toDouble(),light=values.value("lightness").toDouble();
+    if(!std::isfinite(hue) || std::abs(hue)>360 || !std::isfinite(sat) || std::abs(sat)>100 || !std::isfinite(light) || std::abs(light)>100)return false;
+    settings->parameters[0]=hue/360.;settings->parameters[1]=sat/100.;settings->parameters[2]=light/100.;settings->parameters[3]=values.value("colorize").toBool()?1.f:0.f;
+ }
+ std::array<std::array<float,257>,4> samples{};
+ if(kind==0 && !neutral){
+    const auto curves=values.value("curves").toList(),modes=values.value("modes").toList();if(curves.size()!=4 || modes.size()!=4)return false;
+    for(int c=0;c<4;c++){
+        const auto points=curves[c].toList(),nodeModes=modes[c].toList();
+        const auto json=nodeModes.isEmpty()?QJsonDocument(QJsonArray::fromVariantList(points)).toJson(QJsonDocument::Compact):QJsonDocument(QJsonObject{{"curve",QJsonArray::fromVariantList(points)},{"nodeModes",QJsonArray::fromVariantList(nodeModes)}}).toJson(QJsonDocument::Compact);
+        if(paint_pressure_curve_samples(reinterpret_cast<const uint8_t*>(json.constData()),uint64_t(json.size()),nodeModes.isEmpty()?1u:2u,samples[c].data())!=PAINT_OK)return false;
+    }
+ }
+ std::array<double,5> levels{0,255,1,0,255};
+ if(kind==1 && !neutral){const auto list=values.value("levels").toList();if(list.size()!=5)return false;for(int i=0;i<5;i++){levels[i]=list[i].toDouble();if(!std::isfinite(levels[i]))return false;}
+    if(levels[0]<0 || levels[1]>255 || levels[0]>=levels[1] || levels[2]<.01 || levels[2]>10 || levels[3]<0 || levels[3]>255 || levels[4]<0 || levels[4]>255)return false;
+ }
+ const auto sample=[](const auto &table,double x){const double f=std::clamp(x,0.,1.)*256;const int a=std::min(255,int(f));return double(table[a])*(1-(f-a))+double(table[a+1])*(f-a);};
+ for(int i=0;i<=4096;i++){
+    const double x=double(i)/4096.;double r=x,g=x,b=x;
+    if(!neutral && kind==0){r=sample(samples[0],sample(samples[1],x));g=sample(samples[0],sample(samples[2],x));b=sample(samples[0],sample(samples[3],x));}
+    else if(!neutral && kind==1 && levels!=std::array<double,5>{0,255,1,0,255}){const double v=std::pow(std::clamp((x*255-levels[0])/(levels[1]-levels[0]),0.,1.),1/levels[2]);r=g=b=(levels[3]+(levels[4]-levels[3])*v)/255;}
+    settings->lut[i][0]=float(r);settings->lut[i][1]=float(g);settings->lut[i][2]=float(b);settings->lut[i][3]=1.f;
+ }
+ return applyAdjustmentSettings(std::move(settings));
+}
+bool PaintCoreClient::updateAdjustment(int kind,const QVariantList &lut,qreal hue,qreal saturation,qreal lightness,bool colorize) {
+ if(!m_adjustmentActive || m_pendingAdjustment || kind<0 || kind>2 || lut.size()!=4097 || !std::isfinite(hue) || std::abs(hue)>360 || !std::isfinite(saturation) || std::abs(saturation)>100 || !std::isfinite(lightness) || std::abs(lightness)>100 || (colorize && kind!=2))return false;
+ auto settings=std::make_unique<PaintAdjustment>();settings->struct_size=sizeof(PaintAdjustment);settings->kind=kind;
+ settings->parameters[0]=hue/360.;settings->parameters[1]=saturation/100.;settings->parameters[2]=lightness/100.;settings->parameters[3]=colorize?1.f:0.f;
+ for(int i=0;i<4097;i++){const auto row=lut[i].toList();if(row.size()!=3)return false;for(int c=0;c<3;c++){const float v=row[c].toFloat();if(!std::isfinite(v) || v<0 || v>1)return false;settings->lut[i][c]=v;}settings->lut[i][3]=1.;}
+ return applyAdjustmentSettings(std::move(settings));
+}
+bool PaintCoreClient::applyAdjustmentSettings(std::unique_ptr<PaintAdjustment> settings){
+ const int kind=int(settings->kind);const bool colorize=settings->parameters[3]==1.f;
+ // Local preview is immutable and touches the target before masks/blending.
+ if(m_adjustmentBase){
+    auto adjustment=std::make_shared<CompositionAdjustment>();adjustment->kind=kind==2?1:0;
+    std::copy_n(settings->parameters,4,adjustment->parameters.begin());
+    adjustment->lut=QByteArray(reinterpret_cast<const char*>(settings->lut),sizeof(settings->lut));
+    for(int i=0;i<m_adjustmentBase->nodes.size();i++)if(m_adjustmentBase->nodes[i].layer_id==m_active && m_adjustmentBase->nodes[i].kind==PAINT_COMPOSITION_RASTER){adjustment->node=i;break;}
+    auto next=std::make_shared<CompositionPacket>(*m_adjustmentBase);bool neutral=!colorize;
+    if(kind==2)neutral=neutral && settings->parameters[0]==0 && settings->parameters[1]==0 && settings->parameters[2]==0;
+    else for(int i=0;i<4097 && neutral;i++)for(int c=0;c<3;c++)if(settings->lut[i][c]!=float(i)/4096.f)neutral=false;
+    adjustment->neutral=neutral;next->adjustment=std::move(adjustment);
+    next->preview=true;next->geometrySequence=++m_compositionGeometry;m_adjustmentFrame=std::move(next);
+    const bool failed=m_adjustmentFailed;m_adjustmentSettings=std::move(settings);m_adjustmentMaterialized=false;m_adjustmentFailed=false;if(failed)emit stateChanged();emit frameChanged();return true;
+ }
+ uint64_t sequence=0;PaintStatus status;
+ {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;status=paint_session_adjustment(m_connection->core,m_connection->session,1,kind,settings.get(),&sequence);}
+ if(status!=PAINT_OK){showError(immediateError(status));return false;}
+ m_pendingAdjustment=sequence;emit stateChanged();return true;
+}
+bool PaintCoreClient::finishAdjustment(bool commit) {
+ if(!m_adjustmentActive || m_pendingAdjustment)return false;uint64_t sequence=0;PaintStatus status;
+ if(commit && m_adjustmentBase && m_adjustmentSettings && !m_adjustmentMaterialized){
+    {QMutexLocker lock(&m_connection->mutex);status=paint_session_adjustment(m_connection->core,m_connection->session,1,m_adjustmentSettings->kind,m_adjustmentSettings.get(),&sequence);}
+    if(status!=PAINT_OK){showError(immediateError(status));return false;}
+    m_adjustmentMaterialized=true;m_adjustmentCommitRequested=true;m_pendingAdjustment=sequence;emit stateChanged();return true;
+ }
+ m_adjustmentCommitRequested=commit;
+ {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;status=paint_session_adjustment(m_connection->core,m_connection->session,commit?2:3,0,nullptr,&sequence);}
+ if(status!=PAINT_OK){showError(immediateError(status));return false;}
+ m_pendingAdjustment=sequence;if(commit)m_pendingMutation=sequence;emit stateChanged();return true;
 }

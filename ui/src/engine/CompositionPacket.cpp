@@ -7,7 +7,6 @@
 namespace {
 std::atomic<quint64> sourceBytes{0},geometryBytes{0};
 constexpr quint64 geometryCharge=512*1024,geometryLimit=32*1024*1024;
-constexpr quint64 sourceLimit=512ull*1024*1024;
 template<class T> T dto(){T value{};value.struct_size=sizeof(T);return value;}
 }
 CompositionTransform::~CompositionTransform(){geometryBytes.fetch_sub(geometryCharge);}
@@ -22,7 +21,7 @@ std::shared_ptr<CompositionTransform> CompositionTransform::allocate(){
 CompositionTileData::~CompositionTileData(){sourceBytes.fetch_sub(65536);}
 std::shared_ptr<CompositionTileData> CompositionTileData::allocate(){
     auto bytes=sourceBytes.load();
-    do {if(bytes>sourceLimit-65536)return {};}
+    do {if(bytes+65536>CompositionBudget::transportLimit())return {};}
     while(!sourceBytes.compare_exchange_weak(bytes,bytes+65536));
     auto undo=qScopeGuard([]{sourceBytes.fetch_sub(65536);});
     try {
@@ -31,18 +30,23 @@ std::shared_ptr<CompositionTileData> CompositionTileData::allocate(){
     }catch(const std::bad_alloc &){return {};}
 }
 CompositionReader::~CompositionReader(){reset(m_core,m_session);}
-void CompositionReader::reset(PaintCore *core,PaintSession *session){
+void CompositionReader::reset(PaintCore *core,PaintSession *session,bool keepSources){
     if(m_lease && core && session)paint_session_release_composition(core,session,m_lease);
-    m_lease=0;m_packet.reset();m_cache.clear();m_core=nullptr;m_session=nullptr;
+    m_lease=0;m_packet.reset();if(!keepSources){m_cache.clear();m_recent.clear();}m_core=nullptr;m_session=nullptr;
     m_attemptRevision=~quint64(0);m_serial=m_epoch=m_generation=0;
 }
 CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *session,const PaintSessionInfo &state,
                                             const CompositionViewRequest &view,QString &fallback){
     if(!view.enabled || view.generation!=state.document_generation){
-        reset(core,session);fallback=QStringLiteral("CPU: disabled or active editing session");return {};
+        const bool retain=view.retainSources && m_epoch==view.epoch && m_generation==view.generation && view.generation==state.document_generation;
+        reset(core,session,retain);
+        if(retain){m_epoch=view.epoch;m_generation=view.generation;}
+        fallback=QStringLiteral("CPU: disabled or active editing session");return {};
     }
     if(m_serial!=view.serial || m_epoch!=view.epoch || m_generation!=view.generation){
-        reset(core,session);m_serial=view.serial;m_epoch=view.epoch;m_generation=view.generation;
+        // Navigation changes sampling, not immutable source content identity.
+        reset(core,session,m_epoch==view.epoch && m_generation==view.generation);
+        m_serial=view.serial;m_epoch=view.epoch;m_generation=view.generation;
     }
     m_core=core;m_session=session;
     if(!m_lease){
@@ -54,34 +58,48 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         }
         const auto area=quint64(state.width)*state.height;
         const auto scale=std::min(view.region.width()/view.pixels.width(),view.region.height()/view.pixels.height());
-        const int lod=scale>=1?std::clamp(int(std::ceil(std::log2(scale))),0,20):0;
-        if(!area || area>4194304 || state.width>4096 || state.height>4096 || lod>6 ||
-           view.pixels.isEmpty() || view.pixels.width()>4096 || view.pixels.height()>4096 ||
-           quint64(view.pixels.width())*view.pixels.height()>4194304){
+        const int lod=scale>=1?std::clamp(int(std::floor(std::log2(scale))),0,20):0;
+        if(!area || lod>6 ||
+           view.pixels.isEmpty() || view.pixels.width()>8192 || view.pixels.height()>8192 ||
+           quint64(view.pixels.width())*view.pixels.height()>CompositionBudget::viewPixels()){
             fallback=QStringLiteral("CPU: composition extent/LOD budget");return {};
         }
         auto request=dto<PaintCompositionRequest>();request.version=1;request.features=PAINT_COMPOSITION_NORMAL|PAINT_COMPOSITION_SELF_MASK|PAINT_COMPOSITION_LINEAR_RGBA32F|PAINT_COMPOSITION_FIXED_MASK|PAINT_COMPOSITION_BLEND_MODES|PAINT_COMPOSITION_GROUPS|PAINT_COMPOSITION_DISSOLVE|PAINT_COMPOSITION_CLIPPING;
         request.viewport=dto<PaintViewport>();request.viewport.enabled=1;request.viewport.document_generation=view.generation;
         request.viewport.x=view.region.x();request.viewport.y=view.region.y();request.viewport.width=view.region.width();request.viewport.height=view.region.height();
         request.viewport.pixel_width=quint32(view.pixels.width());request.viewport.pixel_height=quint32(view.pixels.height());
+        auto caps=dto<PaintCompositionCapabilities>();
+        if(paint_core_composition_capabilities(core,1,&caps)==PAINT_OK)
+            request.features|=caps.features & PAINT_COMPOSITION_LATEST_SNAPSHOT;
         request.revision=state.revision;request.request_id=++m_next;request.device_epoch=view.epoch;
-        request.max_nodes=64;request.max_tiles=1024;request.max_pinned_bytes=64ull*1024*1024;request.max_metadata_bytes=2ull*1024*1024;
-        const auto status=paint_session_request_composition(core,session,&request,&m_lease);
+        request.max_nodes=64;request.max_tiles=std::min<quint32>(CompositionBudget::maxTiles,caps.max_tiles);
+        request.max_pinned_bytes=std::min<quint64>(CompositionBudget::planPinLimit(),caps.max_pinned_bytes);
+        request.max_metadata_bytes=std::min<quint64>(128ull*1024*1024,caps.max_metadata_bytes);
+        const auto status=qEnvironmentVariable("DRAWVERSE_COMPOSITION_FAIL")=="busy"?PAINT_BUSY:paint_session_request_composition(core,session,&request,&m_lease);
+        if(status==PAINT_BUSY || status==PAINT_CANCELLED){
+            // A concurrent edit invalidates the requested snapshot, not GPU support.
+            // Keep the current presentation and retry even at the same revision.
+            m_attemptRevision=~quint64(0);return {};
+        }
         if(status!=PAINT_OK){fallback=QStringLiteral("CPU: composition request %1").arg(status);return {};}
+        // Discard expired identities from abandoned/retired plans. With the
+        // transport's two-plan cache bound, retain live hits without pinning pixels.
+        for(auto it=m_cache.begin();it!=m_cache.end();)if(it.value().expired())it=m_cache.erase(it);else ++it;
         m_packet=std::make_shared<CompositionPacket>();m_packet->region=view.region;m_packet->pixels=view.pixels;m_packet->lod=lod;
     }
     auto abandon=[&](PaintStatus status){
         paint_session_release_composition(core,session,m_lease);m_lease=0;m_packet.reset();
-        if(status==PAINT_BUSY || status==PAINT_CANCELLED)m_attemptRevision=~quint64(0);
+        if(status==PAINT_BUSY || status==PAINT_CANCELLED){m_attemptRevision=~quint64(0);return CompositionPacketPtr{};}
         fallback=QStringLiteral("CPU: composition transport %1").arg(status);
         return CompositionPacketPtr{};
     };
+    if(qEnvironmentVariable("DRAWVERSE_COMPOSITION_FAIL")=="busy-read")return abandon(PAINT_BUSY);
     if(m_packet->nodes.isEmpty()){
         auto info=dto<PaintCompositionInfo>();const auto status=paint_session_composition_info(core,session,m_lease,&info);
         if(status!=PAINT_OK)return abandon(status);
         if(info.state==PAINT_COMPOSITION_PENDING)return {};
         if(info.state!=PAINT_COMPOSITION_READY)return abandon(info.status);
-        if(info.node_count>64 || info.tile_count>1024)return abandon(PAINT_LIMIT_EXCEEDED);
+        if(info.node_count>quint32(64) || info.tile_count>quint32(CompositionBudget::maxTiles))return abandon(PAINT_LIMIT_EXCEEDED);
         m_packet->info=info;
         for(quint32 i=0;i<info.node_count;++i){
             auto node=dto<PaintCompositionNode>();const auto result=paint_session_composition_node(core,session,&info.key,i,&node);
@@ -131,17 +149,33 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         const auto index=m_packet->data.size();const auto identity=m_packet->tiles[index].content_id;
         auto data=m_cache.value(identity).lock();
         if(!data){
-            auto mutableData=CompositionTileData::allocate();if(!mutableData)return abandon(PAINT_LIMIT_EXCEEDED);
+            auto mutableData=CompositionTileData::allocate();
+            if(!mutableData){m_recent.clear();mutableData=CompositionTileData::allocate();}
+            if(!mutableData)return abandon(PAINT_LIMIT_EXCEEDED);
             uint64_t required=0;
             const auto status=paint_session_read_composition_tile(core,session,&m_packet->info.key,quint32(index),
                 reinterpret_cast<uint8_t*>(mutableData->bytes.data()),65536,&required);
             if(status!=PAINT_OK)return abandon(status);
             if(required!=65536)return abandon(PAINT_INTERNAL_ERROR);
-            data=std::move(mutableData);if(m_cache.size()>=2048)m_cache.clear();m_cache.insert(identity,data);++reads;
+            ++m_packet->transportReadTiles;
+            data=std::move(mutableData);
+            // Keep weak identities for both bounded plans while reading a replacement.
+            if(m_cache.size()>=CompositionBudget::maxTiles*2)m_cache.erase(m_cache.begin());
+            m_cache.insert(identity,data);++reads;
         }
         m_packet->data.append(std::move(data));
         if(reads>=128 || elapsed.elapsed()>=4)return {};
     }
+    m_attemptRevision=m_packet->info.key.revision;
     auto result=CompositionPacketPtr(std::move(m_packet));paint_session_release_composition(core,session,m_lease);m_lease=0;
+    // Preserve both sides of a recent history transition. Allocation accounting
+    // remains process-wide; optional retention yields before rejecting a read.
+    if(!m_recent.isEmpty() && m_recent.last()->info.key.revision==result->info.key.revision)
+        m_recent.last()=result;
+    else m_recent.append(result);
+    while(m_recent.size()>2)m_recent.removeFirst();
+    m_cache.clear();
+    for(const auto &recent:m_recent)for(int i=0;i<recent->tiles.size();++i)
+        m_cache.insert(recent->tiles[i].content_id,recent->data[i]);
     fallback.clear();return result;
 }

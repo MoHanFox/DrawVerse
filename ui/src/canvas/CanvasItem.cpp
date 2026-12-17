@@ -83,7 +83,7 @@ CanvasItem::CanvasItem(QQuickItem *parent) : QQuickItem(parent) {
     connect(&m_liquifyTimer,&QTimer::timeout,this,[this]{if(!m_stroke || !m_client || !m_client->liquifyActive() || !isEnabled() || !isVisible()){m_liquifyTimer.stop();return;}m_client->liquifyTick();});
     m_viewTimer.setSingleShot(true); m_viewTimer.setInterval(16);
     connect(&m_viewTimer, &QTimer::timeout, this, &CanvasItem::requestView);
-    connect(this, &CanvasItem::viewChanged, this, [this] { if (!m_viewTimer.isActive()) m_viewTimer.start(); });
+    connect(this, &CanvasItem::viewChanged, this, [this] { if(m_compositionPacket)requestView(); else if (!m_viewTimer.isActive()) m_viewTimer.start(); });
     connect(this,&CanvasItem::viewChanged,this,[this]{if(m_havePoseSample && (!m_client || !m_client->drawing()))m_poseSample.position=documentPoint(m_cursorPosition);refreshBrushCursor();});
     const auto observeWindow=[this](QQuickWindow *window) {
         if(m_tablet)mouseUngrabEvent();
@@ -144,7 +144,7 @@ void CanvasItem::setClient(PaintCoreClient *client) {
     cancelLayerMove("move.cancel.clientChanged");
     if(m_client && m_interactive && !m_previewPart)m_client->setCompositionDevice(m_compositionEpoch,false);
     resetCompositionDevice();
-    stopNavigation();m_image={};m_overview={};m_residentPreview={};m_movePreparation={};m_moveWarmupPending=false;m_compositionPacket.reset();m_compositionFailed=false;m_compositionFailureReason.clear();
+    stopNavigation();m_displayDocumentSize={};m_pendingDocumentSize={};m_sizeRevision=0;m_image={};m_overview={};m_residentPreview={};m_movePreparation={};m_moveWarmupPending=false;m_compositionPacket.reset();m_compositionFailed=false;m_compositionFailureReason.clear();
     emit residentPresentationChanged();
     setTabletWindowCursor(false);
     endPicking();
@@ -157,6 +157,9 @@ void CanvasItem::setClient(PaintCoreClient *client) {
         connect(client, &PaintCoreClient::brushCursorImageChanged,this,&CanvasItem::refreshBrushCursor);
         connect(client, &PaintCoreClient::brushCursorPreferencesChanged,this,&CanvasItem::refreshBrushCursor);
         connect(client, &PaintCoreClient::frameChanged, this, &CanvasItem::refresh);
+        connect(client, &PaintCoreClient::computeChanged, this, [this]{
+            emit gpuDisplayChanged();refresh();refreshBrushCursor();
+        });
         connect(client,&PaintCoreClient::movePreparationChanged,this,[this]{
             m_movePreparation=m_client?m_client->movePreparation():ResidentPreviewAssetsPtr{};
             m_moveWarmupPending=m_movePreparation && m_movePreparation->uploads->load()==0;
@@ -225,7 +228,7 @@ void CanvasItem::endPicking(bool cancel) {
     updateSamplingDemand();
 }
 void CanvasItem::updateSamplingDemand(){
-    if(m_client && m_interactive && !m_previewPart)m_client->setCpuSamplingRequired(isVisible() && (m_pendingSample || m_picking || m_altHeld || m_client->eyedropperTool()));
+    if(m_client && m_interactive && !m_previewPart)m_client->setCpuSamplingRequired(isVisible() && (m_pendingSample || m_picking || (m_altHeld && !m_client->transformActive()) || m_client->eyedropperTool()));
 }
 void CanvasItem::refreshPendingSample(){
     if(!m_pendingSample || !m_client)return;
@@ -243,7 +246,8 @@ void CanvasItem::setCursorSample(const InputSample &sample,const QPointingDevice
     const auto generation=m_client?m_client->generation():0;
     if(resetDirection || m_poseDevice!=device || m_poseGeneration!=generation || (m_havePoseSample && m_poseSample.tool!=sample.tool))resetCursorSample();
     m_poseDevice=device;m_poseGeneration=generation;
-    if(m_havePoseSample){const auto delta=sample.position-m_poseSample.position;if(std::hypot(delta.x(),delta.y())>1e-9){m_poseDirection=delta;m_poseDirectionKnown=true;}}
+    if(m_havePoseSample){const auto delta=sample.position-m_poseDirectionAnchor;if(std::hypot(delta.x(),delta.y())*m_zoom>=2.0){if(!m_poseDirectionKnown || !m_client || !m_client->drawing() || m_client->brushLibrary()->angleControl()!="initial-direction"){m_poseDirection=delta;m_poseDirectionKnown=true;}m_poseDirectionAnchor=sample.position;}}
+    if(!m_havePoseSample)m_poseDirectionAnchor=sample.position;
     m_poseSample=sample;m_havePoseSample=true;
 }
 InputSample CanvasItem::tabletSample(QTabletEvent *e,QPointF local) const {
@@ -351,7 +355,7 @@ void CanvasItem::hoverMoveEvent(QHoverEvent *event){
 }
 void CanvasItem::hoverLeaveEvent(QHoverEvent *event){if(ignoreCachedMouseHover(event) || m_tablet)return;setTabletWindowCursor(false);resetCursorSample();m_cursorInside=false;refreshBrushCursor();}
 void CanvasItem::resetCompositionDevice(){
-    m_compositionEpoch=nextCompositionEpoch.fetch_add(1);m_compositionCounters->preciseTransform=0;
+    m_compositionEpoch=nextCompositionEpoch.fetch_add(1);m_compositionCounters->preciseTransform=0;m_compositionCounters->maxTextureEdge=0;
     m_compositionFailed=false;m_compositionFailureReason.clear();m_compositionPacket.reset();
     m_failedCompositionDemand=m_failedCompositionRelease=0;m_failedCompositionPreview=false;
 }
@@ -407,19 +411,38 @@ void CanvasItem::refresh() {
     if (!m_client) return;
     refreshPendingSample();
     if(m_previewPart){
-        m_residentPreview=m_client->residentPreview();
-        const auto image=m_residentPreview?m_residentPreview->images[size_t(m_previewPart)]:QImage();
-        m_image=image;update();
+        const auto next=m_client->residentPreview();
+        const auto image=next?next->images[size_t(m_previewPart)]:QImage();
+        const bool changed=m_image.cacheKey()!=image.cacheKey() || bool(m_residentPreview)!=bool(next) ||
+            (m_residentPreview && next && m_residentPreview->sourceId!=next->sourceId);
+        m_residentPreview=next;m_residentEditing=m_client->transformActive() || m_client->liquifyActive() || m_client->layerMoveActive();
+        m_image=image;if(changed)update();
         return;
     }
-    if(m_interactive && window()){m_client->setResidentGpuPreviewAvailable(gpuDisplay());m_client->setCompositionPrecisionAvailable(m_compositionCounters->preciseTransform.load()>0);}
-    if (m_generation != m_client->generation()) { resetCompositionDevice();stopNavigation();m_overview={};endPicking();cancelSelectionDrag(); m_generation = m_client->generation(); m_fitPending = true; }
+    if(m_interactive && window()){m_client->setTransformPreviewDevice(m_compositionCounters);m_client->setResidentGpuPreviewAvailable(gpuDisplay());m_client->setCompositionPrecisionAvailable(m_compositionCounters->preciseTransform.load()>0);
+        const auto reserved=CompositionNode::reservedPayloadBytes(),budget=CompositionBudget::gpuBytes.load();
+        m_client->setTransformPreviewLimits(m_compositionCounters->maxTextureEdge.load(),budget-std::min(budget,reserved));}
+    if (m_generation != m_client->generation()) { resetCompositionDevice();stopNavigation();m_displayDocumentSize={};m_pendingDocumentSize={};m_sizeRevision=0;m_overview={};endPicking();cancelSelectionDrag(); m_generation = m_client->generation(); m_fitPending = true; }
     retryCompositionIfPossible();
+    const QSize logicalSize(m_client->documentWidth(),m_client->documentHeight());
+    if(logicalSize!=m_pendingDocumentSize){m_pendingDocumentSize=logicalSize;m_sizeRevision=m_client->revision();}
     const int view = m_interactive ? 0 : 1;
     m_image = m_client->frame(view); m_imageRegion = m_client->frameRegion(view);
     m_imageRevision=m_client->frameRevision(view);
     if(m_interactive && window())m_client->setCompositionDevice(m_compositionEpoch,CompositionNode::supportsWindow(window()) && !m_compositionFailed && isVisible());
-    m_compositionPacket=m_interactive && compositionDisplayRequested()?m_client->compositionPacket():CompositionPacketPtr{};
+    m_compositionPacket=m_interactive && m_client->gpuCompositionEnabled()?m_client->compositionPacket():CompositionPacketPtr{};
+    // Keep old pixels and their canvas geometry together until the replacement
+    // publication arrives. In particular, rotation must not put a landscape
+    // packet over a portrait transparency grid while its sources are preparing.
+    const bool sizedPacket=m_compositionPacket &&
+        QSize(int(m_compositionPacket->info.document_width),int(m_compositionPacket->info.document_height))==logicalSize &&
+        m_compositionPacket->info.key.document_generation==m_generation && m_compositionPacket->info.key.revision>=m_sizeRevision;
+    const bool sizedFrame=!m_image.isNull() && m_imageRevision>=m_sizeRevision;
+    if(m_displayDocumentSize.isEmpty() || ((sizedPacket || sizedFrame) && m_displayDocumentSize!=logicalSize)){
+        m_displayDocumentSize=logicalSize;m_overview={};
+        if(!sizedFrame){m_image={};m_imageRegion={};}
+        emit viewChanged();
+    }
     m_compositionCounters->handoffRevision=m_interactive?m_client->compositionHandoffRevision():0;
     m_movePreparation=m_client->movePreparation();
     m_moveWarmupPending=m_movePreparation && m_movePreparation->uploads->load()==0;
@@ -428,6 +451,7 @@ void CanvasItem::refresh() {
     if(m_interactive && m_overview.isNull() && !m_viewTimer.isActive())m_viewTimer.start();
     const bool wasForward=forwardPreview();
     m_residentPreview=m_client->residentPreview();
+    m_residentEditing=m_client->transformActive() || m_client->liquifyActive() || m_client->layerMoveActive();
     if(wasForward!=forwardPreview())emit residentPresentationChanged();
     if (m_fitPending) fitToView();
     update();
@@ -446,35 +470,41 @@ void CanvasItem::requestView() {
 }
 bool CanvasItem::gpuDisplay() const {
     const auto api=window()?window()->rendererInterface()->graphicsApi():QSGRendererInterface::Unknown;
-    return api!=QSGRendererInterface::Software && api!=QSGRendererInterface::Unknown && api!=QSGRendererInterface::Null;
+    return m_client && m_client->gpuAccelerationEnabled() && api!=QSGRendererInterface::Software && api!=QSGRendererInterface::Unknown && api!=QSGRendererInterface::Null;
 }
 QVariantMap CanvasItem::compositionStatistics()const{
     const auto &c=*m_compositionCounters;
-    return {{"currentEpoch",m_compositionEpoch},{"retries",m_compositionRetries},{"failed",m_compositionFailed},{"uploads",c.uploads.load()},{"uploadBytes",c.uploadBytes.load()},{"passes",c.passes.load()},
+    return {{"currentEpoch",m_compositionEpoch},{"retries",m_compositionRetries},{"failed",m_compositionFailed},{"adjustmentUpdates",c.adjustmentUpdates.load()},{"uploads",c.uploads.load()},{"uploadBytes",c.uploadBytes.load()},{"passes",c.passes.load()},
         {"adoptions",c.adoptions.load()},{"revision",c.revision.load()},{"epoch",c.epoch.load()},
         {"request",c.request.load()},{"textureBytes",c.textureBytes.load()},{"failures",c.failures.load()},
         {"processReservedPayloadBytes",CompositionNode::reservedPayloadBytes()},
         {"lastUploadNs",c.lastUploadNs.load()},{"lastSubmitNs",c.lastSubmitNs.load()},{"lastSubmitGeometry",c.lastSubmitGeometry.load()},
         {"nodeRevision",c.nodeRevision.load()},{"nodeRequest",c.nodeRequest.load()},
         {"nodeGeometry",c.nodeGeometry.load()},{"nodeEpoch",c.nodeEpoch.load()},
-        {"testReadbacks",c.testReadbacks.load()},{"preciseTransform",c.preciseTransform.load()},{"pipelineCreates",c.pipelineCreates.load()},
+        {"testReadbacks",c.testReadbacks.load()},{"preciseTransform",c.preciseTransform.load()},{"maxTextureEdge",c.maxTextureEdge.load()},{"pipelineCreates",c.pipelineCreates.load()},
         {"geometryReuses",c.geometryReuses.load()},{"pageTableCreates",c.pageTableCreates.load()},{"axisCreates",c.axisCreates.load()},
         {"parameterBufferCreates",c.parameterBufferCreates.load()},{"bindingCreates",c.bindingCreates.load()},
-        {"composedPixels",c.composedPixels.load()},{"lastDirtyArea",c.lastDirtyArea.load()},
-        {"fallback",!m_compositionFailureReason.isEmpty()?m_compositionFailureReason:!compositionDisplayRequested()?QStringLiteral("CPU: composition disabled"):!CompositionNode::supportsWindow(window())?QStringLiteral("CPU: composition requires Qt 6.6+ D3D11"):m_client?m_client->compositionFallback():QString()}};
+        {"composedPixels",c.composedPixels.load()},{"lastDirtyArea",c.lastDirtyArea.load()},{"displayPixels",c.displayPixels.load()},{"lastDisplayArea",c.lastDisplayArea.load()},
+        {"fallback",!m_compositionFailureReason.isEmpty()?m_compositionFailureReason:(m_client && !m_client->gpuAccelerationEnabled())?QStringLiteral("CPU: disabled by compute hardware setting"):!compositionDisplayRequested()?QStringLiteral("CPU: composition disabled"):!CompositionNode::supportsWindow(window())?QStringLiteral("CPU: composition requires Qt 6.6+ D3D11"):m_client?m_client->compositionFallback():QString()}};
 }
 QRectF CanvasItem::prefetchedDocumentRect() const {
     if(!m_client || width()<=0 || height()<=0)return {};
+    const qreal dpr=window()?window()->devicePixelRatio():1.;
+    const QRectF document(0,0,m_client->documentWidth(),m_client->documentHeight());
+    const QRectF visible=QRectF(documentPoint({0,0}),QSizeF(width()/m_zoom,height()/m_zoom)).intersected(document);
     const qreal margin=128/m_zoom;
     const auto ahead=m_velocity*.12/m_zoom;
-    QRectF region(documentPoint({0,0}),QSizeF(width()/m_zoom,height()/m_zoom));
-    region.adjust(-margin-std::max(0.,ahead.x()),-margin-std::max(0.,ahead.y()),
-                  margin-std::min(0.,ahead.x()),margin-std::min(0.,ahead.y()));
-    return region.intersected(QRectF(0,0,m_client->documentWidth(),m_client->documentHeight()));
+    QRectF region=visible.adjusted(-margin-std::max(0.,ahead.x()),-margin-std::max(0.,ahead.y()),
+                                  margin-std::min(0.,ahead.x()),margin-std::min(0.,ahead.y())).intersected(document);
+    const double density=m_zoom*dpr;
+    if(region.width()*region.height()*density*density>CompositionBudget::cpuViewPixels() || region.width()*density>8192 || region.height()*density>8192)
+        return visible;
+    return region;
 }
 QRectF CanvasItem::documentRect() const {
     if (!m_client) return {};
-    const QSizeF size(m_client->documentWidth() * m_zoom, m_client->documentHeight() * m_zoom);
+    const auto dimensions=m_displayDocumentSize.isEmpty()?QSize(m_client->documentWidth(),m_client->documentHeight()):m_displayDocumentSize;
+    const QSizeF size(dimensions.width()*m_zoom,dimensions.height()*m_zoom);
     return {QPointF((width() - size.width()) / 2, (height() - size.height()) / 2) + m_pan, size};
 }
 QPointF CanvasItem::documentPoint(QPointF local) const { return (local - documentRect().topLeft()) / m_zoom; }
@@ -494,6 +524,7 @@ void CanvasItem::setInitialFitRatio(qreal ratio) {
     if(std::isfinite(ratio)) m_initialFitRatio=std::clamp(ratio,qreal(.1),qreal(1));
 }
 void CanvasItem::actualSize() { stopNavigation();m_zoom = 1; m_pan = {}; emit viewChanged(); update(); }
+void CanvasItem::panBy(qreal dx,qreal dy) { if(!std::isfinite(dx) || !std::isfinite(dy))return;stopNavigation();m_pan+=QPointF(dx,dy);emit viewChanged();update(); }
 void CanvasItem::zoomBy(qreal factor) {zoomAround(factor,{width()/2,height()/2});}
 void CanvasItem::zoomAround(qreal factor,QPointF position) {
     if(!m_interactive || !m_client || !std::isfinite(factor) || factor<=0 || width()<=0 || height()<=0)return;
@@ -505,7 +536,7 @@ void CanvasItem::stopNavigation() {
     m_navigationTimer.stop();m_zoomAnimating=false;m_velocity={};
 }
 void CanvasItem::animateNavigation() {
-    if(!isVisible() || !isEnabled() || !m_client){stopNavigation();return;}
+    if(!isVisible() || (!isEnabled() && !m_resizeNavigation) || !m_client){stopNavigation();return;}
     const auto now=m_navigationClock.elapsed();
     const auto dt=std::clamp((now-m_navigationLast)/1000.,0.,.032);m_navigationLast=now;
     if(m_zoomAnimating){
@@ -561,6 +592,8 @@ void CanvasItem::restoreLayoutPosition() {
     m_pan+=m_layoutOrigin-mapToScene(documentRect().topLeft());emit viewChanged();update();
 }
 QSGNode *CanvasItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
+    if(gpuDisplay() && !m_compositionCounters->maxTextureEdge.load())
+        m_compositionCounters->maxTextureEdge=CompositionNode::textureLimit(window());
     CanvasPresentationIdentity adopted;
     // Early/error returns publish invalid. Read only the item's synchronized
     // snapshot, never PaintCoreClient's live GUI metadata in this observer.
@@ -569,7 +602,9 @@ QSGNode *CanvasItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     if ((!m_residentPreview && !m_movePreparation && !m_compositionPacket && m_image.isNull() && m_overview.isNull()) || !window()) { delete node; return nullptr; }
     if(!node)node=new CanvasNode;
     if(node->generation!=m_generation){node->generation=m_generation;node->displayedRevision=0;}
-    const bool useComposition=m_interactive && !m_previewPart && !m_residentPreview && m_compositionPacket &&
+    const bool finalResidentPacket=m_residentPreview && !m_residentEditing && m_compositionPacket &&
+        !m_compositionPacket->preview && m_compositionPacket->info.key.revision>=m_residentPreview->revision;
+    const bool useComposition=m_interactive && !m_previewPart && (!m_residentPreview || finalResidentPacket) && m_compositionPacket &&
         !m_compositionFailed && m_compositionPacket->info.key.device_epoch==m_compositionEpoch &&
         m_compositionPacket->info.key.document_generation==m_generation &&
         (node->composition || m_compositionPacket->preview || m_compositionPacket->info.key.revision>=node->displayedRevision);
@@ -585,8 +620,11 @@ QSGNode *CanvasItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
                 if(!self)return;
                 const auto key=packet->info.key;
                 QMetaObject::invokeMethod(self,[self,key]{
-                    if(self && self->m_client && self->m_interactive && !self->m_previewPart && self->m_compositionEpoch==key.device_epoch)
+                    if(self && self->m_client && self->m_interactive && !self->m_previewPart && self->m_compositionEpoch==key.device_epoch){
+                        const auto budget=CompositionBudget::gpuBytes.load(),reserved=CompositionNode::reservedPayloadBytes();
+                        self->m_client->setTransformPreviewLimits(self->m_compositionCounters->maxTextureEdge.load(),budget-std::min(budget,reserved));
                         self->m_client->compositionPrimaryAdopted(key.document_generation,key.device_epoch,key.revision);
+                    }
                 },Qt::QueuedConnection);
             });
             if(node->composition){node->compositionEpoch=m_compositionEpoch;node->appendChildNode(node->composition);}
@@ -620,16 +658,21 @@ QSGNode *CanvasItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     }else if(node->composition){delete node->composition;node->composition=nullptr;node->compositionEpoch=0;}
     if(m_previewPart){
         if(!m_residentPreview){delete node;return nullptr;}
-        const auto previous=node->sources;
-        if(!node->sources[0] || node->sources[0]->sourceId!=m_residentPreview->sourceId){
-            auto current=ResidentPreviewTextures::acquire(window(),*m_residentPreview);
-            auto prepared=m_residentPreview->prepared?ResidentPreviewTextures::acquire(window(),*m_residentPreview->prepared):nullptr;
-            if(!current || (m_residentPreview->prepared && !prepared)){delete node;return nullptr;}
-            if(node->image && node->image->ownsTexture()){delete node->image;node->image=nullptr;}
-            node->sources={std::move(current),std::move(prepared)};
-        }
+        const qreal density=m_presentationRect.width()/std::max(1,m_residentPreview->documentSize.width())*window()->effectiveDevicePixelRatio();
+        auto current=ResidentPreviewTextures::acquire(window(),*m_residentPreview,m_residentPreview.get(),density);
+        auto prepared=m_residentPreview->prepared?ResidentPreviewTextures::acquire(window(),*m_residentPreview->prepared,m_residentPreview.get(),density):nullptr;
+        if(!current || (m_residentPreview->prepared && !prepared)){delete node;return nullptr;}
+        if(node->image && node->image->ownsTexture()){delete node->image;node->image=nullptr;}
+        node->sources={std::move(current),std::move(prepared)};
         if(!node->image){node->image=new QSGSimpleTextureNode;node->appendChildNode(node->image);}
         node->image->setTexture(node->sources[0]->images[size_t(m_previewPart)]);node->image->setFiltering(QSGTexture::Linear);
+        // The background providers share resident textures with the mesh shader.
+        // Each selected mip is its own cached texture; providers and mesh use
+        // that same level without generating another GPU mip pyramid.
+        const auto mipmap=QSGTexture::None;
+        static_cast<QSGOpaqueTextureMaterial*>(node->image->material())->setMipmapFiltering(mipmap);
+        if(auto *opaque=node->image->opaqueMaterial())static_cast<QSGOpaqueTextureMaterial*>(opaque)->setMipmapFiltering(mipmap);
+        node->image->markDirty(QSGNode::DirtyMaterial);
         node->image->setRect(m_presentationRect);return node;
     }
     if(node->sources[0]){delete node->image;node->image=nullptr;node->imageKey=0;node->sources={};}
@@ -681,7 +724,8 @@ QSGNode *CanvasItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
         node->overviewKey=m_overview.cacheKey();
     }
     if(node->overviewTexture){
-        const QRectF document(0,0,m_client->documentWidth(),m_client->documentHeight());
+        const auto dimensions=m_displayDocumentSize.isEmpty()?QSize(m_client->documentWidth(),m_client->documentHeight()):m_displayDocumentSize;
+        const QRectF document{QPointF(),QSizeF(dimensions)};
         const auto cut=m_image.isNull()?QRectF():m_imageRegion.intersected(document);
         std::array<QRectF,4> regions{document,QRectF(),QRectF(),QRectF()};
         if(!cut.isEmpty())regions={QRectF(0,0,document.width(),cut.top()),
@@ -915,9 +959,6 @@ void CanvasItem::keyPressEvent(QKeyEvent *e) {
     else if(m_selecting && m_selectionKind==3 && e->key()==Qt::Key_Backspace) {if(!m_selectionPoints.isEmpty())m_selectionPoints.removeLast();if(m_selectionPoints.isEmpty())cancelSelectionDrag();else emit selectionDragChanged();e->accept();}
     else if (e->key() == Qt::Key_Alt) {setAltHeld(true); e->accept(); }
     else if (e->key() == Qt::Key_Control) {setCtrlHeld(true); e->accept(); }
-    else if(m_client && e->key()==Qt::Key_G && e->modifiers()==Qt::NoModifier) {m_client->activateBucket();e->accept();}
-    else if(m_client && e->key()==Qt::Key_W && e->modifiers()==Qt::NoModifier) {m_client->activateWand();e->accept();}
-    else if(m_client && e->key()==Qt::Key_R && e->modifiers()==Qt::NoModifier) {m_client->activateSmudge();e->accept();}
     else if (e->key() == Qt::Key_Escape) { if(m_moving)cancelLayerMove("move.cancel.Escape");else if(m_client && m_client->liquifyActive()){m_client->cancelStroke();m_client->finishLiquify(false);}else if(m_selecting) cancelSelectionDrag();else if (m_client) m_client->cancelStroke(); m_stroke = false; m_tablet = false; m_moving=false; e->accept(); }
     else if(m_client && m_client->moveTool() && !m_moving && e->key()>=Qt::Key_Left && e->key()<=Qt::Key_Down) {
         const int step=e->modifiers().testFlag(Qt::ShiftModifier) ? 10 : 1;
@@ -996,15 +1037,26 @@ void CanvasItem::refreshShortcutCursor() {
         if(physical.testFlag(Qt::ControlModifier))m_ctrlHeld=true;
     }
     if(releasedSpace || m_cursorShortcutModifiers!=readShortcutCursorModifiers())applyShortcutCursor();
+    else syncWindowCursor();
     updateCursorPoll();
 }
 void CanvasItem::applyShortcutCursor() {
     updateSamplingDemand();
     m_cursorShortcutModifiers=readShortcutCursorModifiers();
     setCursor(effectiveCursor());
-    if(tabletCursorOwner==this && m_observedWindow)m_observedWindow->setCursor(cursor());
+    syncWindowCursor();
     emit brushCursorChanged();
     updateCursorPoll();
+}
+void CanvasItem::syncWindowCursor() {
+    if(!m_observedWindow)return;
+    const bool mouseOwnsCursor=!tabletCursorOwner && m_cursorInside && m_interactive
+        && isVisible() && isEnabled() && m_observedWindow->isActive()
+        && (!m_client || !m_client->transformActive() || m_space || spaceHeld || m_panning);
+    // Quick caches the cursor item: restoring the native window cursor does not
+    // make setting the same item shape propagate again. Repair both input paths.
+    if((tabletCursorOwner==this || mouseOwnsCursor) && m_observedWindow->cursor().shape()!=cursor().shape())
+        m_observedWindow->setCursor(cursor());
 }
 void CanvasItem::updateCursorPoll() {
     if(m_interactive && isVisible() && isEnabled() && (m_cursorInside || m_penOwnsHover || tabletCursorOwner==this || m_altHeld || m_ctrlHeld || m_space || spaceHeld)){if(!m_shortcutStateTimer.isActive())m_shortcutStateTimer.start();}
@@ -1029,7 +1081,7 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event) {
             key->accept();return true;
         }
     }
-    if(m_interactive && isVisible() && (event->type()==QEvent::KeyPress || event->type()==QEvent::KeyRelease)) {
+    if(m_interactive && isVisible() && isEnabled() && (event->type()==QEvent::KeyPress || event->type()==QEvent::KeyRelease)) {
         auto *key=static_cast<QKeyEvent*>(event);
         if((key->key()==Qt::Key_Control || key->key()==Qt::Key_Alt) && !key->isAutoRepeat()) {
             const bool pressed=event->type()==QEvent::KeyPress;

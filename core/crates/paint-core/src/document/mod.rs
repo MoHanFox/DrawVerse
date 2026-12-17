@@ -12,11 +12,13 @@ pub const MAX_DIMENSION: u32 = 1_000_000;
 const MAX_DABS_PER_SEGMENT: usize = crate::MAX_INPUT_PAGE_DABS;
 const MAX_PIXEL_VISITS_PER_SEGMENT: usize = crate::MAX_INPUT_PAGE_VISITS;
 mod batch;
+mod canvas_resize;
 mod row_samples;
 use row_samples::RowSamples;
 #[path = "stroke/document_input_paging.rs"]
 mod input_paging;
 pub use input_paging::StrokePageResult;
+mod adjustment;
 #[path = "stroke/brush_dual_paint.rs"]
 mod dual_paint;
 pub(crate) mod groups;
@@ -26,7 +28,10 @@ mod layer_actions;
 mod liquify_result_history_tests;
 #[path = "stroke/document_outline.rs"]
 mod outline;
+mod selection_actions;
+mod selection_alpha;
 mod selection_pixels;
+pub use adjustment::Adjustment;
 #[path = "stroke/document_taper.rs"]
 mod taper;
 mod transform;
@@ -132,7 +137,9 @@ mod history_failure_tests {
             doc.begin_wet_brush_stroke(definition, InputPoint::new(96., 64., 1.), &carrier, false)
                 .unwrap();
             crate::history_storage::fail_writes_for_test(true);
+            crate::history::force_encoded_for_test(true);
             let result = doc.end_wet_brush_stroke();
+            crate::history::force_encoded_for_test(false);
             crate::history_storage::fail_writes_for_test(false);
             assert!(matches!(result, Err(Error::HistoryStorage(_))));
             assert_eq!(pixels(&doc), original);
@@ -158,7 +165,9 @@ mod history_failure_tests {
         let history = doc.history_depth();
         paint(&mut doc);
         crate::history_storage::fail_writes_for_test(true);
+        crate::history::force_encoded_for_test(true);
         let result = doc.end_stroke();
+        crate::history::force_encoded_for_test(false);
         crate::history_storage::fail_writes_for_test(false);
         assert!(matches!(result, Err(Error::HistoryStorage(_))));
         assert_eq!(pixels(&doc), original);
@@ -216,7 +225,17 @@ mod history_failure_tests {
             let mut doc = document();
             paint(&mut doc);
             doc.end_stroke().unwrap();
-            assert!(doc.history_disk_bytes() > 0);
+            let stored = doc.history.undo.back().unwrap();
+            let command = stored.materialize_in(Some(&doc.pool)).unwrap();
+            let action = stored.action();
+            let encoded = StoredCommand::prepare_in(
+                &command,
+                doc.options.max_history_bytes,
+                doc.pool.storage(),
+            )
+            .unwrap()
+            .with_action(action);
+            *doc.history.undo.back_mut().unwrap() = encoded;
             if redo {
                 doc.undo().unwrap();
             }
@@ -298,6 +317,7 @@ pub struct DirtyTiles {
 pub struct DocumentSnapshot {
     pub width: u32,
     pub height: u32,
+    pub dpi: u32,
     pub revision: u64,
     layers: Vec<Layer>,
     selection: crate::Selection,
@@ -409,6 +429,7 @@ fn blend_preview_snapshot_shares_tiles_without_mutating_document() {
 
 #[test]
 fn history_actions_survive_encoded_eviction_undo_redo_and_branching() {
+    crate::history::force_encoded_for_test(true);
     use crate::HistoryAction::*;
     let mut doc = Document::with_options(
         128,
@@ -467,10 +488,14 @@ fn history_actions_survive_encoded_eviction_undo_redo_and_branching() {
     assert_eq!(doc.history_depth(), (3, 0));
     assert_eq!(doc.history_actions().last(), Some(&SelectAll));
     assert!(!doc.history_actions().contains(&Eraser));
+    crate::history::force_encoded_for_test(false);
 }
 
 #[derive(Debug)]
 struct Stroke {
+    tip_direction_anchor: InputPoint,
+    tip_direction: Option<f64>,
+    initial_direction: Option<f64>,
     layer: LayerId,
     brush: Brush,
     program: BrushProgram,
@@ -518,6 +543,7 @@ pub struct Document {
     pool: Arc<crate::page_pool::PagePool>,
     width: u32,
     height: u32,
+    dpi: u32,
     layers: Vec<Layer>,
     active_layer: LayerId,
     next_layer_id: LayerId,
@@ -539,6 +565,7 @@ pub struct Document {
     liquify: Option<liquify::LiquifyState>,
     transform: Option<transform::TransformState>,
     layer_move: Option<layer_move::LayerMoveState>,
+    adjustment: Option<adjustment::AdjustmentState>,
     revision: u64,
     dirty: DirtyTiles,
     selection: crate::Selection,
@@ -759,7 +786,7 @@ impl Document {
         if options.max_document_tiles == 0
             || options.max_document_tiles > 1_000_000
             || options.max_resident_tiles == 0
-            || options.max_resident_tiles > 16384
+            || options.max_resident_tiles > 16_777_216
             || options.max_scratch_bytes < 65552
             || options.max_scratch_bytes > 64 * 1024 * 1024 * 1024
             || options.max_history_bytes < 2 * TILE_BYTES + 256
@@ -778,6 +805,7 @@ impl Document {
             compute: Arc::new(paint_ops::Cpu),
             width,
             height,
+            dpi: 72,
             layers: vec![Layer::new(1, "Layer 1".into())],
             active_layer: 1,
             next_layer_id: 2,
@@ -799,6 +827,7 @@ impl Document {
             liquify: None,
             transform: None,
             layer_move: None,
+            adjustment: None,
             selection: crate::Selection::default(),
             selection_cache: Default::default(),
             revision: 0,
@@ -947,6 +976,7 @@ impl Document {
             pool: Arc::clone(&self.pool),
             width: self.width,
             height: self.height,
+            dpi: self.dpi,
             revision: self.revision,
             layers: self.layers.clone(),
             selection: self.selection.clone(),
@@ -998,6 +1028,7 @@ impl Document {
             pool: Arc::clone(&self.pool),
             width: self.width,
             height: self.height,
+            dpi: self.dpi,
             revision: self.revision,
             layers,
         })
@@ -1031,6 +1062,7 @@ impl Document {
         if self.stroke.is_some()
             || self.liquify.is_some()
             || self.transform.is_some()
+            || self.adjustment.is_some()
             || self.layer_move.is_some()
         {
             Err(Error::Busy)
@@ -1067,24 +1099,11 @@ impl Document {
         self.commit_with_action(command, action)
     }
     fn commit_with_action(&mut self, command: Command, action: crate::HistoryAction) -> Result<()> {
-        let stored = if matches!(
-            action,
-            crate::HistoryAction::Liquify
-                | crate::HistoryAction::Transform
-                | crate::HistoryAction::FlipHorizontal
-                | crate::HistoryAction::FlipVertical
-                | crate::HistoryAction::Rasterize
-                | crate::HistoryAction::ClearSelectionPixels
-                | crate::HistoryAction::Bucket
-        ) {
-            StoredCommand::prepare_result_in(&command, self.options.max_history_bytes, &self.pool)?
-        } else {
-            StoredCommand::prepare_in(
-                &command,
-                self.options.max_history_bytes,
-                self.pool.storage(),
-            )?
-        };
+        // Storage follows the command's retained data, never its UI label.
+        // Managed results share PagePool identities; unsupported commands and
+        // reference tables exceeding the budget retain the encoded fallback.
+        let stored =
+            StoredCommand::prepare_result_in(&command, self.options.max_history_bytes, &self.pool)?;
         self.history.commit(
             stored.with_action(action),
             self.options.max_history_bytes,
@@ -1458,6 +1477,9 @@ impl Document {
             wet,
             distance_to_next: primary_step,
             direction: None,
+            initial_direction: None,
+            tip_direction_anchor: first,
+            tip_direction: None,
             before: BTreeMap::new(),
             coverage: BTreeMap::new(),
             first_dab: true,
@@ -2104,6 +2126,12 @@ impl Document {
         ((1. - gray).clamp(0., 1.), a)
     }
     fn secondary_dab(&mut self, stroke: &mut Stroke, point: InputPoint) -> Result<()> {
+        stroke.update_tip_direction(point);
+        if stroke.program.tip_dynamics.angle() == crate::AngleControl::InitialDirection
+            && stroke.initial_direction.is_none()
+        {
+            return Ok(());
+        }
         if stroke
             .program
             .dual
@@ -2262,6 +2290,12 @@ impl Document {
         Ok(())
     }
     fn dab(&mut self, stroke: &mut Stroke, point: InputPoint) -> Result<bool> {
+        stroke.update_tip_direction(point);
+        if stroke.program.tip_dynamics.angle() == crate::AngleControl::InitialDirection
+            && stroke.initial_direction.is_none()
+        {
+            return Ok(false);
+        }
         if stroke.queue_taper(point, crate::TaperStream::Primary)? {
             return Ok(false);
         }
@@ -2493,9 +2527,15 @@ impl Document {
         if stroke.wet.is_none() && (flow == 0. || stroke.brush.opacity == 0.) {
             return Ok(false);
         }
-        let geometry = stroke
-            .program
-            .dab_geometry(point, stroke.direction, stroke.shape_sample);
+        let geometry = stroke.program.dab_geometry(
+            point,
+            if stroke.program.tip_dynamics.angle() == crate::AngleControl::InitialDirection {
+                stroke.initial_direction
+            } else {
+                stroke.tip_direction
+            },
+            stroke.shape_sample,
+        );
         let texture_dab = if TEXTURED {
             stroke.program.texture_dab(point, geometry)
         } else {
@@ -3223,6 +3263,30 @@ impl Document {
 
     fn apply_history(&mut self, command: &Command, forward: bool) {
         match command {
+            Command::Canvas {
+                before_size,
+                after_size,
+                before,
+                after,
+                selection,
+            } => {
+                let size = if forward { after_size } else { before_size };
+                self.width = size[0];
+                self.height = size[1];
+                self.dpi = size[2];
+                self.layers = if forward {
+                    after.clone()
+                } else {
+                    before.clone()
+                };
+                self.selection = if forward {
+                    selection.1.clone()
+                } else {
+                    selection.0.clone()
+                };
+                self.selection_cache.clear();
+                self.dirty_all();
+            }
             Command::LayerEdit {
                 before,
                 after,
@@ -3232,10 +3296,15 @@ impl Document {
                     self.selection = if forward { b.clone() } else { a.clone() };
                     self.selection_cache.clear();
                 }
-                let layer = if forward { after } else { before };
-                for layer in layer {
-                    if let Some(at) = self.layers.iter().position(|l| l.id == layer.id) {
-                        self.layers[at] = layer.clone();
+                let layers = if forward { after } else { before };
+                if before.iter().map(|l| l.id).ne(after.iter().map(|l| l.id)) {
+                    // Structural result edits carry complete forests on both sides.
+                    self.layers = layers.clone();
+                } else {
+                    for layer in layers {
+                        if let Some(at) = self.layers.iter().position(|l| l.id == layer.id) {
+                            self.layers[at] = layer.clone();
+                        }
                     }
                 }
                 self.dirty_all();
@@ -3358,7 +3427,7 @@ impl Document {
 mod paging_failures {
     use super::*;
     #[test]
-    fn corrupt_inline_history_page_does_not_change_pixels_revision_or_stack() {
+    fn corrupt_shared_history_page_does_not_change_pixels_revision_or_stack() {
         let tiles = (0..2)
             .map(|x| {
                 let pixels = (0..4096)
@@ -3387,7 +3456,7 @@ mod paging_failures {
         doc.end_stroke().unwrap();
         assert!(matches!(
             doc.history.undo.back(),
-            Some(StoredCommand::Inline(..))
+            Some(StoredCommand::Paged(..))
         ));
         let pixel = doc.try_pixel(16, 16).unwrap();
         let revision = doc.revision();
@@ -3759,3 +3828,78 @@ mod dual_sizing_tests {
 #[cfg(test)]
 #[path = "stroke/document_input_work_tests.rs"]
 mod input_work_tests;
+
+impl Stroke {
+    fn update_tip_direction(&mut self, point: InputPoint) {
+        let dx = point.x - self.tip_direction_anchor.x;
+        let dy = point.y - self.tip_direction_anchor.y;
+        let distance = dx.hypot(dy);
+        if distance < 0.75 {
+            return;
+        }
+        let target = dy.atan2(dx);
+        let length = (f64::from(self.brush.radius) * 0.3).clamp(1.0, 8.0);
+        self.tip_direction = Some(match self.tip_direction {
+            None => target,
+            Some(angle) => {
+                let delta = (target - angle).sin().atan2((target - angle).cos());
+                angle + delta * (-(-distance / length).exp_m1())
+            }
+        });
+        self.tip_direction_anchor = point;
+        if self.initial_direction.is_none() {
+            self.initial_direction = self.tip_direction;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tip_direction_stability_tests {
+    use super::*;
+    fn document() -> Document {
+        let mut doc = Document::new(128, 128).unwrap();
+        doc.begin_brush_stroke(
+            crate::BrushDefinition::default(),
+            InputPoint::new(32., 32., 1.),
+        )
+        .unwrap();
+        doc
+    }
+    #[test]
+    fn initial_heading_ignores_subpixel_jitter_and_resets() {
+        let mut doc = document();
+        let stroke = doc.stroke.as_mut().unwrap();
+        for (x, y) in [(32.2, 32.1), (31.9, 32.2), (32.1, 31.8)] {
+            stroke.update_tip_direction(InputPoint::new(x, y, 1.));
+        }
+        assert_eq!(stroke.initial_direction, None);
+        stroke.update_tip_direction(InputPoint::new(32., 34., 1.));
+        assert!((stroke.initial_direction.unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        stroke.update_tip_direction(InputPoint::new(40., 34., 1.));
+        assert!((stroke.initial_direction.unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert_eq!(document().stroke.unwrap().initial_direction, None);
+    }
+    #[test]
+    fn heading_wraps_shortest_way_and_real_turn_converges() {
+        let mut doc = document();
+        let s = doc.stroke.as_mut().unwrap();
+        s.tip_direction = Some(179_f64.to_radians());
+        let target = (-179_f64).to_radians();
+        s.update_tip_direction(InputPoint::new(32. + target.cos(), 32. + target.sin(), 1.));
+        assert!((s.tip_direction.unwrap() - 179_f64.to_radians()).abs() < 2.1_f64.to_radians());
+        let a = s.tip_direction.unwrap();
+        let p = s.tip_direction_anchor;
+        s.update_tip_direction(InputPoint::new(p.x, p.y + 1., 1.));
+        assert!(
+            s.tip_direction.unwrap() < a && s.tip_direction.unwrap() > std::f64::consts::FRAC_PI_2
+        );
+        for _ in 0..64 {
+            let p = s.tip_direction_anchor;
+            s.update_tip_direction(InputPoint::new(p.x, p.y + 1., 1.));
+        }
+        assert!((s.tip_direction.unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod shared_stroke_history_tests;

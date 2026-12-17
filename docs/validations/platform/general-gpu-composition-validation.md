@@ -770,3 +770,474 @@ build-delivery-final更新标准build/bin/Release/drawverse.exe及paint_ffi.dll�
 保留`transform-target-build-real`链接EXE失败LNK1104记录，随后重试和最终构建成功；最初辅助脚本GBK读取中文失败发生在编辑前，原日志保留。未重跑总check或无关核心矩阵；此前总check、UI、原首次移动长尾等失败保持。复杂目标CPU成本、物理显示/实体手感、其他硬件仍未完成验证，不将本轮分发优化称为所有图像滞后已消除。
 
 额外后台轮询的CPU利用率未独立量测；本轮只记录有界持续时间及既有节点采用计时，不作整机功耗或占用承诺。
+
+## 2026-10-28 缩放闪烁最小回归
+
+新增 zoomKeepsCompositionPresentation：等待 GPU 首次真实采用后，六次往返缩放记录实际呈现身份，断言均有效且为 composition。旧 ready 条件实际捕获 CPU 呈现并失败（build/bugfix-before-gpu.txt）；修复后通过。continuousPaintingAndIncrementalUploads 的25笔及静止增量检查通过。初次回归曾包含启动未就绪帧而失败，保留 build/bugfix-gpu-d3d11.txt，最终增加首次采用守卫。未做实体笔/物理屏幕验收或整套check，不称所有闪烁原因消除。
+
+
+## 2026-10-28 计算硬件统一开关验收
+
+设置中的计算硬件统一控制液化数值计算、画布通用合成及移动/自由变换/液化常驻预览；CPU亦令画布的专用光标/选区显示采用原后备。诊断环境变量只能进一步禁止合成，显式1不能覆盖CPU。指定计算卡不迁移Qt窗口显卡，界面本身仍可使用GPU，设置提示已说明。
+
+切换时清理移动预热、失效旧请求、刷新绑定画布并恢复CPU视口需求。其他文档沿原共享设置轮询在空闲时跟随；后台发布已接受的设备，不把尚未应用的偏好提前映射成显示策略。笔触/液化/变换/移动期间拒绝切换。
+
+证据在 artifacts/general-gpu-composition/G5-followup/hardware-switch-*：
+
+- 最终软件 defaultPolicy 六行及 hardwareSwitchUpdatesAllCanvases 一行，共7功能行通过；D3D11补原CPU按需/移动故障提交取消，共10功能行通过。含显式GPU环境覆盖下CPU仍关闭、双文档auto→CPU→auto、另一文档液化期间延后采用、CPU移动/变换无常驻预览、资源释放归零、绘画撤销及切回GPU后窗口误差≤1。
+- 原计算设备持久化/失败回退及真实设置QML各2功能，两后端均通过；新增提示内容断言。D3D11设置截图 settings.png 已检查，提示完整换行、存储控件可滚动。
+- 原套索液化矩阵、蒙版变换边框及连续绘画后编辑两后端各10功能行通过。
+- 四ABI通过；标准build/bin/Release应用、相关测试构建及生成头/shader构建检查通过；实际D3D11 Release --preview绘画冒烟退出0并产出图像。EXE SHA256 5597f89eb9f6bcec6ee50d6e53cef4c0f644af36220c91c836d444fb6b3e3b57。
+
+初次新增双文档夹具没有复用应用的共享笔刷目录连接，ready(b)失败；改为复用brushCatalogConnection后原断言通过，原日志保留。编译期间另一个任务同时构建相同目录，数次对象文件Permission denied记录保留；等其他构建结束后串行发起构建通过（first-move-cost/hardware-switch-build-serial.log）。没有运行总check，没有新增性能、实体笔或物理显示结论。ABI/state/文档格式不变，原有未提交修改保留。
+
+## 2026-10-28 BUSY 闪回续修
+
+新增请求/读取 BUSY 两行，验证繁忙350ms保留已显示包，解除后同revision恢复。隔离HEAD源码叠加本次 CompositionPacket.cpp 和 GPU 测试，使用快照既有核心库：旧处理逻辑两行均失败（build/flicker-busy-baseline.txt），修复后通过。新增18次实际窗口像素检查，绘画及往返缩放期间中心红色笔迹保持；原缩放呈现、连续25笔、init/upload真实回退定向复验。初轮像素行被前一测试留下的GPU关闭值阻断，保留 build/flicker-isolated-tests.txt，补独立初始化后通过。
+
+主工作区同期存在未完成 adjustment 核心/UI 修改，正常构建在paint-ops编译失败（build/flicker-repro-build.log）；未修改该功能，也不称完整工作区构建或总check通过。隔离构建显式复用预编译核心，仅验证本次UI显示层。最终证据 build/flicker-fixed-final.txt。未新增实体笔/物理屏幕验收。
+
+最终隔离D3D11共7功能行通过（Qt总数9含初始化/收尾），Release应用已在build/flicker-isolated/bin/Release部署Qt运行依赖。旧逻辑对照还原后曾因Copy-Item保留较旧mtime而误运行旧二进制，失败记录保留build/flicker-stale-binary.txt；显式更新时间并确认CompositionPacket重新编译/重链接后，build/flicker-fixed-final.txt全7行通过。标准Release未覆盖，避免丢失同期未完成改动。
+
+
+## 2026-10-28：动态预算/紧凑窗口最小验证
+
+最终日志 `artifacts/compact-native-*`：核心paint-render CPU 6项通过（含非整数缩放LOD、4K尺寸合法性及原稀疏路径）；Qt软件调整6行+预算持久化/重启及真实3840×2160输出1项通过；D3D11调整/后备9行通过；D3D11预算后备/视口外像素平移进入/绘画导航/缩放显示共4项通过；快捷键列表1项通过。init/cleanup不计功能行。未跑总check、性能矩阵、实体笔或其他后端。
+
+保留最初非模态测试仍要求modalWindow的6行失败，修改为符合新交互要求的断言后通过；保留首次全区间floor LOD导致超大稀疏测试期望20/实际19的失败，恢复高LOD策略后6项通过。
+
+标准主程序链接遭LNK1104：三个已有DrawVerse进程占用EXE，未关闭用户会话。使用相同构建对象单独链接 `build/bin/CompactReview/drawverse.exe`；最终完整应用D3D11 `--preview` 冒烟成功生成 `artifacts/compact-review-smoke.png`，退出0；调整三窗口截图在 `artifacts/compact-layout`，人工检查色阶/HSL布局无重叠。标准Release的主EXE尚未替换；测试目标为最终源码构建。
+
+
+## 2026-10-28：最高质量与工作预算修订最小验收
+
+- `native-quality-streaming-final.log`：paint-render CPU 7项通过，其中4096×2160隐式白底以lod0完整输出，原整批瓦片量超过96MiB，实际像素全白；超缓存流式执行。
+- `native-quality-storage-test.log`：storage公开测试1项通过，新增32GiB缓存配置创建/文档/释放，非法2TiB仍拒绝。
+- `artifacts/native-quality-gpu-verified.txt`：D3D11五功能通过，4096×2160真实QWheelEvent八次输入保持整图尺寸/lod0、上传不增加、曲线仍GPU；64MiB显式预算CPU后备、视口外像素进入、绘画与缩放原回归。
+- `native-quality-curves-verified.txt`：密集4096×2160真实曲线12次拖动，无源增量上传/资源重建，确认单历史，提交与预览画面对照，以及原三类后备，共4功能通过。
+- `native-quality-settings-final.txt`：软件原调整6行+内存默认/持久化/重启/原尺寸输出1项通过；`native-quality-preferences-verified.txt`：可输入缓存及保存重开2项通过。init/cleanup不计功能。
+- 四ABI重新构建及CTest通过；标准Release主EXE/DLL已更新，真实应用D3D11 --preview成功生成 `artifacts/native-quality-release-smoke.png`。未关闭仍运行的旧CompactReview会话。
+
+保留首轮5项因旧DocumentOptions的1GiB上限导致ready失败；配置边界现已同步放宽。保留新曲线夹具缺modes导致拒绝、旧拖动测试释放时移动回原点导致端点恢复1、设置页旧文案断言失败；分别补齐请求、在最终拖动位置释放、按现行文案验证后通过。未跑总check/性能矩阵/实体或真实显存耗尽故障，不把本轮诊断时刻当端到端性能结论。最高质量仍受设计列出的协议/设备支持范围限制。
+
+
+## 2026-10-28：长图缩略图、隐藏编辑和原生绘画增量修复
+
+- 软件：隐藏图层/隐藏父组两行、renderBudgetSettings 通过（`artifacts/canvas-fixes-hidden-settings.txt`）；按实际文档管理的共享刷库连接、依次初始化两个客户端后，最高画质关闭/开启均跟随，`canvas-fixes-document-settings-verified.txt` 通过。独立刷库同时启动两个同配置客户端的初始夹具 ready 超时保留在 `canvas-fixes-settings-verified.txt`，不冒充通过。
+- 软件 UI 两行通过 `canvas-fixes-ui.txt`。1600×63 不透明长图的棋盘容器尺寸按 paintedWidth/Height，clip=true、高度<3；原剪贴/蒙版及浮窗交互断言保持。最高画质关闭→保存→重开为关闭，CPU状态下勾选→保存自动切GPU，重开与新客户端均开启；无QML警告。最终 D3D11 同两行在显式 CPU 参考需求下通过 `canvas-fixes-ui-verified-d3d11.txt`；首次未启用参考需求等待被主动暂停的CPU帧而失败，保留 `canvas-fixes-ui-d3d11.txt`。
+- 实际 D3D11：`canvas-fixes-gpu-verified.txt` 五功能行通过，包括4096×2160原生24段绘画+第二处远端笔迹、滚轮和曲线、25笔原视口绘画，以及Normal/固定蒙版Multiply两行（后者含背景/蒙版增量）。原生输出像素与同尺寸CPU整图最大通道差≤1，未修改区域逐像素保持白色；最后一笔显示颜色转换仅4096/8847360像素、轴分配保持2、源仅增量上传一个瓦片，非端到端加速倍数或实体输入结论。原生关闭模式的25笔GPU/CPU窗口差≤1，正常呈现零测试回读。
+- 实际 D3D11 隐藏两行及密集4096×2160曲线拖动通过 `canvas-fixes-hidden-curves-d3d11.txt`，12次LUT交互零新增源上传/采样轴/绑定/管线，单历史且预览/确认像素保持。早期将原生纹理与DPR1.5 CPU放大纹理直接比较的连续绘画差异保留在 `canvas-fixes-continuous-diagnostic.txt`；旧视口测试显式关闭最高画质，新增原生测试按同尺寸独立比较，不放宽精度断言。
+- 一次计划外完整root矩阵52行均因旧LOD夹具/缺少必须的捕获目录失败，保留 `canvas-fixes-gpu-final.txt`；修正视口夹具并提供目录后仅定向复验上述两行，没有宣称完整矩阵通过。既有未测/失败边界保持。
+- `canvas-fixes-verified-build` 构建Qt应用库及三个测试目标成功，生成头检查与内嵌shader检查通过；`git diff --check` 通过。标准Release EXE被用户运行中的进程占用，`canvas-fixes-final-build.log` 中 LNK1104 保留，没有结束用户进程。同一最新对象/库重新链接至 `build/bin/CanvasFixReview/drawverse.exe`，独立部署Qt/DLL，日志 `artifacts/canvas-fixes-review-build.txt`，实际D3D11隔离偏好冒烟截图 `canvas-fixes-review-smoke.png` 通过；标准Release EXE未更新。ABI/文档格式未改，本轮没有全量check、真实显存耗尽或实体笔延迟量测。
+
+
+## 2026-10-28：最高画质重启误勾选回归
+
+根因：renderSettings 的 highestQuality 原样返回QSettings QVariant，INI跨进程读取显式布尔键时成为QString，QML把非空字符串false赋给checked后判为true。同进程重建客户端仍共享QSettings的布尔类型缓存，上一轮未覆盖真正进程重启。本轮仅在C++/QML设置边界增加toBool，保留首次缺省开启及已保存的开/关意图。
+
+新增三个独立进程写入→退出→新进程读取的回归行：关闭、开启、从未设置。读取进程同时校验实际模式、QML首选项复选框、QVariant布尔类型，以及打开后再次保存没有反转。修复前显式两行失败、缺省通过，保留 `artifacts/quality-restart-before-fix.txt`；修复后三行及原跨文档同步一行全通过，见 `artifacts/quality-restart-after-fix.txt`，日志分别为QVariant(bool,false/true/true)。只运行相关软件测试，没有全量check或新增性能结论。
+
+`quality-restart-fix-build.log` 的Release应用/测试构建和内嵌shader/生成头检查通过。这次标准Release未被占用，`build/bin/Release/drawverse.exe` 已更新，同时重链接/部署上次 `build/bin/CanvasFixReview/drawverse.exe`。标准Release实际D3D11隔离偏好冒烟通过，截图 `artifacts/quality-restart-release-smoke.png`；未修改用户真实偏好文件。ABI/文档格式不变，原失败保留。
+
+
+## 2026-10-29：GPU下拉框错误显示CPU
+
+用户截图显示下拉CPU但实际NVIDIA Vulkan；只读检查实际偏好computeDevice=auto、highestQuality=false，未修改该文件。QML原indexOfValue只依赖selectedComputeDevice，异步硬件模型完成后没有重新定位，Math.max(0,...)把未找到项显示为首行CPU。改为显式按ID同步并监听model/count，打开时即使草稿ID未变也同步；原草稿保存和最高画质独立默认关闭保持。
+
+按用户此前快速修改/不测试的要求，本轮未运行测试或应用冒烟。`compute-selector-restore-build.log` 的drawverse_runtime构建、QML字节码、生成头及内嵌shader检查成功，标准build/bin/Release已更新。用户仍运行CanvasFixReview进程，未关闭、覆盖该进程或更改真实偏好。没有功能测试通过或全量check结论。
+
+
+## 2026-10-29：GPU绘画资源复用最小验证
+
+普通绘画每次发布原先销毁并重建页表纹理、uniform和SRB；相同设备/文档/视口/节点属性/操作拓扑现保留资源，重新填写页表并增量上传源。瓦片新增/替换不要求重建绑定；布局、属性、编辑或资源变化仍完整准备。
+
+- artifacts/gpu-paint-reuse-d3d11-final.txt：连续25笔与4096×2160连续24段及远端第二笔两功能通过，新增断言页表/参数缓冲/绑定/管线创建数保持；单瓦片增量、单笔历史与CPU像素差≤1原断言保持。4K最后显示脏区4096/8847360。
+- artifacts/gpu-paint-reuse-software.txt：原连续25笔软件回归通过。
+- build/gpu-paint-reuse-build.log：Release应用及测试构建成功、标准build/bin/Release更新；build/gpu-paint-reuse-test-build.log为夹具修正后测试重建。git diff --check通过。
+
+首轮4K夹具未显式启用最高画质，随当前默认关闭得到864×456，原失败保留artifacts/gpu-paint-reuse-d3d11.txt；显式开启后原4096×2160断言通过。没有全量check、性能前后量测或实体手绘笔验收，不能宣称所有卡顿消除。未修改用户偏好或关闭现有进程；旧运行进程需使用新Release。ABI/文档格式保持。
+
+
+## 2026-10-29：用户反馈资源复用后仍卡，持续输入诊断
+
+上一轮资源复用不能视为用户卡顿已解决。新增sustainedPaintingCadence CPU/GPU两行，1024²、160次约8ms间隔输入，整个笔触期间不等待revision追平，采样CPU frameRevision/GPU nodeRevision交付变化；结束后仍要求最终追平与单笔历史。它是交付节奏诊断，不是物理屏幕或端到端延迟测量，测试PASS仅表示诊断执行及最终一致性成功，不代表性能通过。
+
+两独立进程（artifacts/gpu-paint-cadence-before.txt、gpu-paint-cadence-repeat.txt）：CPU更新86/89次，输入1441/1438ms，最大交付间隔27/19ms；GPU更新27/27次，输入1440/1442ms，最大间隔162/127ms。复现GPU持续更新明显稀疏；未做PhotoCraft同条件性能量测。
+
+只读对比本地D:/PhotoCraft/photocraft-main：ui-egui/src/canvas.rs feed_live_stroke批量增量push并记录damage，gpu_canvas.rs refresh_with按damage直接调用composite；gpu/src/lib.rs使用有界1024²累加块、页面驻留与prefix下层检查点。DrawVerse BackendWorker::poll正常16ms，Session actor服务8ms，composition.rs与session.rs在reserve/capture阶段要求revision精确匹配；CompositionReader经独立请求/读取轮询并完整枚举节点/瓦片描述，变化源再经C ABI复制。CompositionNode仍对脏区执行整栈、使用文档大小线性目标而非块/prefix。前三项是持续绘画优先排查方向，块/prefix对大图复杂栈更相关；未对各阶段耗时或BUSY比例量测，不能把某一个差异确认为唯一根因。
+
+本轮仅新增定向诊断，测试目标构建成功（build/gpu-paint-cadence-build.log），未再次修改生产渲染路径或更新应用行为。下一实现应优先建立活动笔触发布/唤醒与不被较新revision饿死的有界快照交接，保持generation/设备epoch/取消守卫及最终历史权威；不能简单关闭守卫或提升轮询频率后宣称完成。
+
+
+## 2026-10-29：参考PhotoCraft的活动笔触交接实现与最小验收
+
+ABI1.89增加可协商LATEST_SNAPSHOT=256，仅显式请求把revision解释为下界；同generation捕获时将实际revision/publication与像素配对，旧精确请求不变。UI能力查询后启用；完成时记录真实revision。活动笔触采用独立2ms显示邮箱timer，只读session info/composition，停止/禁用/收笔恢复普通节奏，整套后台服务及核心服务周期不加速。来源参考本地PhotoCraft活动笔触damage驱动刷新思想，未移植其代码、整套分块或prefix缓存。
+
+- build/gpu-live-core-test-final.log：租约层4项通过，新增下界/精确语义与返回实际revision/publication、原取消/预算/epoch守卫。首次新测试使用不存在的Brush构造器编译失败保留build/gpu-live-core-test.log，改复用原Brush::default夹具后通过。
+- build/gpu-live-public-test.log：公开composition_api 11项通过，新增陈旧精确请求BUSY/最新请求实际revision/未来revision及跨generation拒绝；原能力、裁剪、组、预算与源读取保持。公共request helper显式不选latest，让旧严格回归继续覆盖旧语义。
+- artifacts/gpu-live-d3d11-final.txt与gpu-live-d3d11-verified.txt：两次持续160输入，GPU分别93/87次交付、最长间隔27/27ms，CPU87/88次、28/27ms。前一版基线GPU27/27次、162/127ms。约1.44秒，观测节点提交/CPU交付revision，不是物理屏幕或实体笔端到端延迟，也没有PhotoCraft性能配对或各改动单独消融归因。
+- 同两日志的连续25笔和4K连续24段/远端笔触通过，单历史、CPU像素差≤1、源增量/零新增资源与4K显示4096/8847360像素保持。artifacts/gpu-live-software.txt原连续25笔通过。
+- BUSY旧测试用pointer判同包，与默认关闭最高画质时既有本地视口重投影冲突；首次两日志失败保留。尝试显式最高画质后zoom本来就不触发请求，恢复等待失败也保留在verified日志。最终显式viewport模式，忙期间要求原source request/revision及完整data指针列表保持、无CPU fallback；恢复后要求新request_id而非单纯新pointer，增强实际传输恢复判据。artifacts/gpu-live-busy-verified.txt两行通过。
+- build/gpu-live-abi.txt：四C/C++静态/动态ABI通过；生成头由paint-api-gen生成，构建时check通过；cargo fmt --all --check、git diff --check通过。没有总check、无关矩阵或新增实体性能验收。
+
+标准EXE初次链接被用户进程占用，LNK1104保留build/gpu-live-build.log；未关闭用户进程。初次在目标尚未重链接时误运行旧Qt测试，日志gpu-live-d3d11.txt保留，不纳入after数据；单独重建测试确认后取得上述final/verified结果。先以相同对象链接部署build/bin/GpuBrushReview/drawverse.exe，实际冒烟生成gpu-live-review-smoke.png；随后标准EXE可写，build/gpu-live-release-final-build.log成功更新标准build/bin/Release，Start-Process等待实际退出0并产出artifacts/gpu-live-release-smoke.png。测试构建记录gpu-live-test-build/gpu-live-test-final-build/gpu-live-busy-fixture-build.log。state45/文档及version1布局保持，原未测边界不变。
+
+
+## 2026-10-29：变换与显隐响应修订（验收条件）
+
+保留修复前二进制、工作区补丁及原生无抓图变换/Warp基线。新增Warp网格逐顶点bit精确map对照，涵盖密集/折叠/负坐标；原变换像素/历史/取消/六插值保持。显隐新增同层反复切换、局部damage、页表零新增和CPU真实窗口对照，软件后备保持；组/蒙版原矩阵另查。最终Release定向回归及原生性能配对，失败轮保留，不将节点采用时间写作物理显示延迟；未完成项如实记录。
+
+
+## 2026-10-29：用户实际密集4K图片与换色首笔收尾
+
+用户图片通过DRAWVERSE_DENSE_PAINT_IMAGE只读传入（4096×2160、约13MiB压缩PNG），无修改原图。它包含2176源瓦片，超过CompositionReader旧2048身份整表清空阈值。每次替换包重复读完整图片；空白4K没有这些源瓦片，前轮测试未覆盖。最近颜色在像素提交回执后调用useColor，旧queuePersistence清空整个设置/catalog对象；共享快速投影未放行recentColors，导致该更改走完整恢复。
+
+修复：缓存完成时只保留当前包的≤4096 Weak身份，读取期间前后包查找表硬界8192、请求开始清过期身份；达到硬界仅淘汰单项，不清整表，源像素分配/预算/取消不变。最近颜色只补丁已有snapshot.recentColors并排队持久化，不失效catalog/预设数组；仅已验证同进程source沿sharedParameters投影recentColors、发一次通知，外部JSON仍完整验证。新增transportReadTiles是Qt包诊断字段，不改变C ABI或持久化格式。
+
+- artifacts/dense-paint-image-before.txt：修复前实际图片小点笔读取2176瓦片，等待提交/显示409ms，新增≤4瓦片断言失败。该耗时受QTRY轮询与同期编译负载影响，不是精确输入到屏幕延迟。
+- artifacts/dense-paint-colors-before.txt：最近颜色导致snapshotObject.rebuild=1，新增零重建断言失败。原失败日志保留。
+- artifacts/dense-paint-image-final.txt：三笔（红/红/蓝）各只读1瓦片、源增量≤4，所有未变content_id的数据指针严格复用，单笔历史/最终节点revision追平/无错误。QTRY观察三笔52/51/51ms不作精确延迟或倍数结论。同图96段连续输入期间50次更新，约915ms含末笔等待、最大采样间隔35ms；非实体/屏幕或完整性能门槛。
+- artifacts/dense-paint-colors-final.txt：5功能行通过，新回归含三隔离模式最近颜色零重建/可信共享零presetsChanged及单通知/快照冷恢复精确/外部非法颜色拒绝；原三标量颜色投影、立即真实像素保存重开、双文档两模式及单写入者保持。artifacts/dense-paint-colors-software.txt同最近颜色与真实像素保存重开两功能通过。
+- artifacts/dense-paint-original-continuous-final.txt：原25笔真实窗口像素/单瓦片/历史回归通过。初次与另一任务窗口基准同时运行，window.isActive断言失败保留dense-paint-image-after.txt；未修改该断言，独立进程复验通过。dense-paint-image-after另记录首轮修复三笔读取均1。
+- build/dense-paint-baseline-build.log、dense-paint-fixed-build.log、dense-paint-final-test-build.log构建成功；原工作区另一任务同时构建核心/Qt目标，出现Cargo锁等待，未停止其他进程，资源计数断言与定向功能结论保持，不以受干扰墙钟作精确性能归因。生成头/内嵌shader检查和git diff --check通过。
+- 标准build/bin/Release已更新，Start-Process等待实际D3D11应用--preview退出0，生成artifacts/dense-paint-release-smoke.png。未改变用户真实偏好、未关闭用户会话。未跑总check/无关矩阵，没有任意大图、冷盘或实体笔全面流畅结论。原transform_mesh.rs及其他任务修改保留；ABI1.89/state45/文档保持。
+
+
+### 2026-10-29：变换/显隐响应修订结果与未解决性能边界
+
+本次改动在已有ABI1.89工作区上进行，保留其他任务的绘画/最近颜色改动。仅优化共享mesh计算、变换通知、Properties权威发布/短轮询和普通节点页表/显隐damage，不扩大GPU变换支持条件、不改网格密度/插值/最终历史。页表复用限于普通无编辑节点；普通/Warp切换继续按原断言重建。显隐奇偶交接有整目标GPU复制，因此局部damage统计只代表合成/颜色转换面积，不能当总GPU访问像素。
+
+证据根目录 `artifacts/transform-visibility-response/`：
+
+- `core-final.log`：核心transform 25通过/3原忽略；`transform-core-final.log`：原公开变换7通过。新增96/1024/4096尺寸、负坐标、普通/透视/Warp/折叠的全部网格顶点与未修改map函数逐f32位精确一致。
+- `verified-software`：原GPU套件所选30功能行、原实际QML变换13功能行通过（含初始化/清理分别32、15）。`verified-d3d11`原变换/后备/六插值/透视/折叠/资源/取消/提交等28功能及实际QML13功能通过；新增显隐两行的窗口截图在DPR1.5、logical zoom1时失败，不计通过。
+- `visibility-final-software/d3d11`：最终稀疏/密集1024层各12次开关及原拓扑往返3功能行均通过。三层夹具含远处上层蓝色内容，验证可见/隐藏两个状态的原尺寸1024²GPU全像素与核心误差≤2e-5；窗口按原同物理像素密度设置zoom=1/DPR，误差≤1，页表零新增，稀疏合成damage≤4096。不得将含抓图/全像素读取和QTRY的observation_ms作性能数据。
+- `first-tests`原稀疏damage断言失败保留：观察节点采用早于对应record提交，改为等待渲染统计revision后原面积阈值通过。`final-d3d11`原拓扑重建断言失败保留，收窄页表复用到非编辑普通包后原断言通过。`verified-d3d11`与`pixel-diagnostic`的DPR1.5截图失败及图像保留；GPU原生纹理线性放大与CPU视口采样不同，匹配物理密度并新增原图全线性校验，未放宽像素阈值。
+- Release最终构建见 `build/interaction-final2-build.log`，测试最终构建见 `build/visibility-final-build.log`；标准 `build/bin/Release` 已更新。`release-smoke`实际应用D3D11 --preview退出0并生成PNG。中间LNK1104保留于interaction-final-build.log，重试成功，未关闭用户进程。
+- `abi-direct`四个C11/C++20静态/动态消费者退出0；头及嵌入shader构建检查通过；核心严格Clippy、fmt、diff检查通过。此配置ctest -R abi报告No tests were found，不计CTest通过，改为直接执行四个真实消费者。初次Cargo过滤命令错误和一次全集编译中断不计测试通过，最终核心定向日志为准。未运行总check。
+
+原生性能继续使用既有v6无trace/无抓图/每轮120个8ms绝对输入，修复前与最终各三独立进程，两场景12进程均有效。旧EXE保留于before；before-three工具采集的源码清单属于测量时工作区，不能当旧EXE源码，其身份以保留二进制和起始before.patch为准。中间after-three也全部保留，不挑最好轮次。
+
+| 1024²节点采用时间ms | 修复前3轮 | 最终3轮 |
+| --- | --- | --- |
+| 普通首次 | 4.444 / 4.473 / 2.951 | 3.899 / 4.376 / 2.623 |
+| 普通就绪首移 | 4.099 / 4.560 / 2.735 | 4.984 / 4.180 / 5.132 |
+| 普通持续P95 | 4.093 / 4.524 / 4.182 | 4.165 / 4.526 / 6.416 |
+| Warp首次 | 8.894 / 8.403 / 9.863 | 8.515 / 10.897 / 7.747 |
+| Warp就绪首移 | 10.761 / 7.796 / 14.555 | 18.050 / 16.223 / 9.998 |
+| Warp持续P95 | 13.104 / 12.244 / 12.955 | 13.548 / 12.576 / 12.377 |
+
+普通连续360输入均匹配；Warp修复前311/360、最终310/360实际采用，合并的输入不算逐条显示。数据见analysis-all.json/final-*-three各轮raw.json及关联帧。**本次没有稳定端到端性能改善证据，Warp首帧/长尾和全部跟手问题未解决，不得宣称这几个卡顿已全部修复。** 结构性重复计算/全局通知/页表重建已减少，显隐局部合成正确性已闭合，但显隐无精确前后延迟配对；下一步仍需对GPU精确Warp采样、帧排队和复杂CPU后备分段归因。上述均非GPU完成/物理屏幕/实体笔延迟，未新增真实冷盘或任意文档全面流畅结论。
+
+
+## 2026-10-29：用户实际4096×2160图变换诊断
+
+原图为用户提供的“2024年4月21日14 (赛博朋克)_无水印.png”，只读打开，原图SHA256在各invocation.json。新增measure_general_gpu_g0.py --image（仅timing-only）及--api-driver：禁用交互面板，直接GUI几何API提交，排除鼠标命中/QML事件耗时。实际图Warp拖控制点0，旧基准Warp开启后整图平移不等同真实网格变形。原有合成夹具和有效性规则保持。
+
+证据artifacts/actual-image-{transform,warp}-api-before：各一独立D3D11进程通过，原图经ORA往返清历史。普通持续120输入匹配115，节点采用P95 30.4332ms；Warp匹配103，P95 60.5674ms、最大251.0792ms，对应帧提交P95 63.4968ms。Warp三阶段确认至最终节点交接约2974–3232ms。输入API调用P95分别0.8672/0.902ms；这些不是实体输入/物理屏幕延迟，不是PhotoCraft配对性能结论，也不是修复后成绩。
+
+独立trace进程actual-image-warp-api-trace通过，零trace丢弃：连续阶段96次composition.record，CPU准备P95 2.085ms、记录P95 2.575ms；QRhi前一完成帧GPU时长中位58.949/P95 63.973/最大141.250ms。该值含窗口GPU帧，非独立shader计时；支持主要瓶颈在GPU帧，不能把每毫秒归因给单一pass。代码每次几何更新全4096×2160线性RGBA32F精确采样，Warp额外scratch/over，双精度重心及最多16次源采样后再LOD。参考本地PhotoCraft transform_tex.rs按屏幕密度选择会话mip、warp_preview.rs按屏幕密度细分，解释架构差异但未量测其帧时。
+
+原生鼠标驱动三次失败保留actual-image-transform-before、actual-image-warp-before、actual-image-warp-before-repeat，均有额外鼠标事件，不计有效性能。API诊断不替代真实QML输入验收。仅验证打开后的普通栅格；置入图片路径、显隐本轮未测。当前新增诊断，尚无新的生产修复；下一步应分离交互预览采样与最终原图物化，验证缩放细节/折叠遮挡/提交取消及最高画质语义后再发布，不能以缩短轮询代替GPU工作量优化。
+
+
+## 2026-10-29：密集绘画预算与分批上传
+
+用户只读原图“2025年9月13日-漠·寒.png”为4096×1782，SHA256 `9778D0A32D7FC5F039B638D854E07A47718D1B7198487AA5318C690631D4AC19`。测试由 `DRAWVERSE_BUDGET_PAINT_IMAGE` 指定，不修改原图或用户设置。新增 `paintingImageBudgetRemainsOnGpu` 将CPU瓦片缓存显式设64 MiB；修复前普通画质首次显示真实失败 `CPU: composition transport 5`，见 `artifacts/image-budget-before.txt`。这复现了提前回退的一条路径，不证明用户原会话采用64 MiB。代码另有4096瓦片/大图256 MiB/小图64 MiB及全进程512 MiB源门槛。
+
+最终 `artifacts/image-budget-final.txt`：原图普通画质三个独立密集层5376瓦片、GPU计账625597392字节；最高画质五层8960瓦片、887799808字节（实际覆盖扩列atlas）。两行均通过原图显示、逐层密集填充、三笔单历史、缩放、曲线GPU预览、零render失败及窗口中心填充颜色通道差≤1；六笔每笔只读取一个变化瓦片。初次修复普通画质在导航后源增量断言失败，保留 `image-budget-after.txt`；最终同设备/文档导航保留Weak索引后原断言通过。源上传按8 MiB/批提交，非跨帧无限显存或超显存分块合成结论。
+
+同一最终D3D11进程显式64 MiB显存：128²仍GPU、2048²真实预算不足CPU两行通过；原documentPixels四行、精确affine-2/Warp-0、窗口释放归零通过。其余两行 `white-mask-lod2`、`partial-edge-lod6` 仍以实际LOD1/5对预期2/6失败；取整视口/floor LOD逻辑本次未改，旧夹具失败保留，不能称整个入口全绿。独立 `image-budget-regression.txt` 原25笔/撤销/源增量及注入上传失败两功能通过；软件 `image-budget-software.txt` 原25笔与透明像素两功能通过。
+
+核心paint-render composition共11项（含新增6000引用、调用方瓦片/pin/元数据下界拒绝），公开composition_api共11项、四ABI均通过；相关两crate全target严格Clippy、fmt/生成头、嵌入shader DXBC检查、Release构建及实际标准应用D3D11 --preview退出0通过。日志 `artifacts/general-gpu-composition/first-move-cost/image-budget-{core,ffi,clippy,build-final,build-chunks,navigation-build}.*`，冒烟 `artifacts/image-budget-smoke.{txt,png}`。初次构建SDK的fxc未进PATH及随后生成头漂移失败保留，补齐本地SDK环境并由生成器更新头后通过；无源文件硬编码SDK路径。标准 `build/bin/Release` 已更新，ABI1.89/state45/文档格式保持；未跑总check、前后性能配对或实体笔，不承诺所有文档永不CPU。同期既有变换诊断文件与记录保留。
+
+
+## 2026-10-29：实际4K变换颜色核优化验收
+
+生产变更仅composition_sampling.glsl：颜色核权重多项式与权重乘法改float；几何坐标、透视逆矩阵、Warp重心/边界覆盖仍double，原始像素地址和16样本累加顺序保留。最终CPU原图物化/六种插值和历史未改；无ABI/state/文档格式变更，无代理分辨率下降或mip实现。预览不是逐位相同，按既有线性2e-5/窗口每通道1容差验收。
+
+D3D11原变换/六插值/透视/折叠/局部撤销/取消/快释放/资源复用/目标未确认关闭27项通过（含init/cleanup），artifacts/transform-float-kernel-tests；最终同组再次27项通过transform-kernel-final-tests。最终应用联合构建因运行中标准EXE LNK1104停止，新增测试尚未编入时第二组27项日志保留；随后独立构建tests成功，新增1024²三种核Warp回归5项（含init/cleanup）通过transform-kernel-dense-tests。所有相关线性误差最大4.231929779052734e-6，未放宽阈值。没有跑全量check或新实体/物理屏幕测试。
+
+原图GUI API诊断：普通修改前单进程持续P95 30.4332ms，修改后12.1461ms（115/120与116/120匹配）；Warp修改前60.5674ms，修改后三进程30.2217/31.0733/30.2230ms，匹配97/108/95个输入，均120输入。证据actual-image-transform-float、actual-image-warp-float-kernel、actual-image-warp-float-repeat及前节基线；无trace/抓图。它们是节点采用延迟，排除鼠标命中链路，不是实体/屏幕或PhotoCraft配对；修改前三轮同条件基线未补齐。首移仍有波动，不声称稳定改善，确认后仍秒级，未独立归因其变化。
+
+标准build/bin/Release/drawverse.exe被用户进程4512占用，未停止或替换。复用实际已编译对象与同一链接命令，仅替换EXE/PDB输出至build/bin/TransformReview，生成独立drawverse.exe；Qt运行依赖复制自标准包。独立应用--profile-dir隔离--preview冒烟退出0并生成真实PNG，日志transform-kernel-smoke；link日志build/transform-review-link.log。源/二进制摘要artifacts/transform-kernel-manifest.json。标准Release仍旧EXE，不能称已更新标准包。
+
+## 2026-10-29：PhotoCraft路线大图网格预览验收
+
+实现及边界见general-gpu-composition-design同日“大图交互网格”节。普通画质的大目标优先复用三图静态源、Qt mip和纯几何本地刷新；最高画质保留原尺寸精确合成，最终原图六插值/历史未改。预览代理最长边2048、RGBA8编码颜色过滤，非最终逐像素等价；没有完整移植PhotoCraft自适应细分或无限原图纹理。其他栈仍由原严格分割/后备规则决定。
+
+验证记录：
+- build/transform-mesh-d3d11-final.txt初轮9项通过。最终加入最高画质守卫后，transform-mesh-d3d11-verified.txt为35通过/1失败，失败为原小图compositionTransformReusesSource(warp-2)等待readback完成超时；新大图四行（含确认/取消、窗口像素、源QImage/上传身份、本地几何及最高画质边界）均通过。保留失败，未认定根因；原精确组单独复跑transform-mesh-exact-d3d11-repeat.txt 27项全部通过。
+- transform-mesh-software.txt 35项通过；原常驻完成交接/透明栈/非法几何/取消软件及D3D11各15项通过，transform-mesh-resident-{software,d3d11}.txt。新增提交夹具第一次历史深度断言失败保留在transform-mesh-d3d11.txt；按原正式性能夹具先ORA往返清建图历史，仍严格断言单条提交及撤销/重做，后续通过，未放宽断言。
+- 四ABI通过（transform-mesh-abi.txt），生成头及预编译shader检查随构建通过，最终应用嵌入shader字节核对通过（transform-mesh-embedded-shaders.txt）；git diff --check通过。未跑全量check。UI共同工作区构建一度撞到其他任务正在修改的UiResources.h重复声明，原日志保留；文件稳定后重试成功，没有把该项归因给本轮预览。
+
+实际用户4096×2160 PNG：artifacts/actual-image-{transform,warp}-mesh及对应-mesh-repeat各两独立进程，6次诊断均通过；普通持续120/120匹配，P95为6.3933/6.4289/10.8775ms；Warp为107/110/109个匹配，P95为12.6143/13.2393/12.1419ms。补充最高画质守卫后的最终二进制actual-image-{transform,warp}-mesh-final各一进程通过，普通120匹配/P95 6.3690ms，Warp107匹配/P95 10.6744ms。所有诊断无trace/抓图、排除鼠标命中，原始输入/节点/帧身份及来源摘要由原工具记录，均不是实体或物理屏幕延迟，也没有PhotoCraft配对。此前颜色float版普通单进程12.1461ms、Warp三进程30.2217/31.0733/30.2230ms为历史对照，未重新构建同批配对基线。最终Warp确认到最终节点仍约1.98–2.05秒；不能称秒级收尾已解决。
+
+标准EXE仍被已有用户进程锁定，最初drawverse_runtime构建LNK1104保留；测试及最终应用对象构建完成后，沿实际链接命令仅改EXE/PDB输出至build/bin/MeshTransformReview/drawverse.exe。该包沿用标准Release的同一已测试paint_ffi.dll，未以另一个core/target DLL替换；本轮无核心生产修改。最终独立应用D3D11 --profile-dir/--preview冒烟退出0，生成PNG且人工查看界面，artifacts/transform-mesh-smoke。标准Release未更新。源/二进制摘要见artifacts/transform-mesh-manifest.json。
+
+交付前补上会话结束/主帧接管时清除大图预览策略标记，避免影响随后由文件工作线程开启的置入会话。最终同源码构建transform-mesh-delivery-build.log通过；D3D11新大图/最高画质/视口拓扑/提前关闭9项及原主帧交接6项通过（transform-mesh-delivery-d3d11.txt、transform-mesh-delivery-handoff.txt）。最终重链接包的D3D11冒烟退出0并生成artifacts/transform-mesh-delivery-smoke/preview.png。此生命周期清理不改变上述持续拖动采样算法；性能原始记录仍保留其各自源码和二进制摘要。
+
+
+## 2026-10-29：按设备预算缓存原尺寸源的验收
+
+本节修订上一节固定2048代理的画质限制。ABI1.90新增read_transform_preview_assets可选入口，尺寸/总包预算由UI按所属窗口QRhi与进程预算传入，完整纹理不受单次renderer8192边/16M约束，内部按有界条带准备。选区、旧kind1/3、最高画质精确路径和最终原图物化/历史保持；细节见设计同日末节。
+
+核心：transform-adaptive-core.log四项通过，含9000宽实际编码跨条带逐像素一致、原图逐像素/旧2048包、单源Arc复用与退出释放，以及12000×8000在充足预算下完整保留/设备和内存预算降低时同比缩小/不足预算拒绝。transform-adaptive-public.log三项通过，含新入口选区/旧generation拒绝和查询/复制一致。严格Clippy（paint-ffi/paint-render全部targets）通过，生成头检查通过；独立build/transform-adaptive-abi四C11/C++20静态/共享ABI通过。没有总check。
+
+实际用户PNG（只读环境变量指定）：transform-adaptive-quality-final.txt三项通过（含init/cleanup）。原图4096×1782，源纹理4098×1794（包含瓦片对齐尾部和透明边界）；全部原图范围RGBA8最大通道误差0，更新复用同一QImage与单次上传，取消保持无历史。此结果证明输入纹理未丢细节，不是任意变形后与最终六插值逐像素等价的声明。
+
+transform-adaptive-large-final.txt七项通过：普通/Warp确认及取消四行，另9000×256完整源D3D11上传/复用、即时几何及窗口蓝色像素一行，含单历史、撤销重做及最高画质精确边界。策略JSON见artifacts/transform-adaptive-policy，实际硬件TextureSizeMax=16384；9000宽例原通用合成view unavailable，新路线独立读取设备能力并由核心严格三图分割确认，未要求先获得通用合成帧。12000×8000仅为预算计划测试，没有实际分配96MP纹理或量测其流畅度。
+
+原精确路线联合组transform-adaptive-regression-d3d11.txt为30通过/1失败，失败为旧transformResourcesFollowViewAndTopology首个update等待revision/CPU帧/geometry一致超时，单独复验transform-adaptive-topology-isolated.txt三项通过。失败原样保留，尚未统一归因；不可称完整批量回归全绿。
+
+探索性失败保留：transform-fullres-core.log首次缺Shared测试初始化字段、transform-fullres-build.log的kind局部插入错误、transform-fullres-public.log选区恒等初始源漏拒绝，修正后对应定向通过；transform-fullres-d3d11.txt质量夹具误以为尾部不对齐，改为允许至下一64像素瓦片且仍逐像素核对原图后误差0。初次Clippy元组复杂度失败保留transform-adaptive-clippy-initial-failure.log，替换具名缓存结构后通过。transform-adaptive-d3d11/device-d3d11/mesh-final等调查轮遇首次设备能力未送达而未进入网格，部分进程由本任务终止，保留部分日志，不计通过；能力改为独立发现且BEGIN直接读取当前窗口原子计数，最终五数据行同进程通过。wide-single初次依赖原通用合成就绪失败，修复能力/路线耦合后实际宽纹理通过，未放宽像素/上传/历史断言。
+
+首次预备仍可能重复构建旧2048源与完整源，且尚无所有resident工具/多窗口/在途资源的统一预留池；保守预算份额不是总峰值保证。最终确认收尾、任意超硬件范围图、真实设备故障、实体笔/物理屏幕和PhotoCraft同条件配对均不能从这些结果推出。当前只交付独立包，已有标准EXE及用户进程保持。
+
+更正上一节二进制说明：CMake中drawverse_ui链接drawverse_ffi_static，应用和Qt测试实际核心来自EXE内静态库；不能仅用同目录paint_ffi.dll身份判定其核心版本。此轮应用/测试重新静态链接ABI1.90，独立包另带匹配DLL供共享消费者，四ABI在独立目录验证。
+
+
+最终补验：软件通用合成组35项通过（transform-adaptive-software.txt），原常驻主帧交接/透明栈/非法中间几何/取消软件与D3D11各15项通过（transform-adaptive-resident-*.txt）。最终应用静态链接产物build/bin/FullResolutionTransformReview/drawverse.exe，D3D11隔离profile/preview冒烟退出0，实际PNG人工查看界面正常（artifacts/transform-adaptive-smoke）。应用嵌入shader字节检查transform-adaptive-embedded.txt通过，git diff --check通过。标准Release仍被已有用户进程使用，未停止或替换；新包包含当前匹配DLL，但应用核心来自静态链接。
+
+实际提供PNG的四个独立进程：artifacts/mohan-image-transform-adaptive/run-{1,2}普通持续P95 12.1362/12.3036ms，120输入分别匹配115/117；mohan-image-warp-adaptive/run-{1,2} Warp持续P95 9.3100/9.9408ms，120输入分别匹配115/118。全部工具判定通过，无trace/抓图、API驱动、DPR1.5，排除真实鼠标命中，不是实体/屏幕延迟或PhotoCraft配对。此PNG旧2048代理单进程基线mohan-image-transform-2048普通持续P95 6.3255ms/120匹配；完整纹理普通尾延迟更高，不能称画质提升没有任何耗时成本或性能再次翻倍。新四进程最终交接仍约1.33–1.62秒，未解决收尾。记录与源码/EXE摘要由原工具保留，最终交付摘要artifacts/transform-adaptive-manifest.json。
+
+## 2026-10-29：进入后连续拖动的源准备修复
+
+实际样本为2024年4月21日14 (赛博朋克)_无水印.png，4096×2160。新增actualTransformEntryAcceptsEarlyDrag在BEGIN权威控制点首次出现后立即连续UPDATE，不等待resident就绪，检查首次源已投影最新控制点、真实Canvas节点采用相同firstVertex、一次上传、取消后无残留和无历史；计时无截图，质量另行逐像素检查。GUI API输入不是实体鼠标/数位板或物理屏幕延迟。
+
+修复前transform-entry-before.txt控制点448ms、源交付3063ms、上传3118ms。仅删除无选区旧包预备并增加原尺寸瓦片路径仍未解决：after-1控制点70ms但交付3191ms。调查trace（transform-entry-final-trace）发现源已编码后，旧revision网格因持续UPDATE失效，约数百次重复复制/解码同源；不能把这些中间轮称为性能通过。改为编码前捕获网格后，ready-trace达到32/1014/1070ms（控制点/源/节点）。进一步将显示查表中的非负roundf替换为加半截断，独立实际源native编码937.96→102.95ms、包984.09→128.59ms（transform-entry-asset-before-rounding.log与asset-diagnostic.log）。这些分阶段量测非完整消融配对。
+
+最终无trace/截图三独立进程transform-entry-verified-{1,2,3}.txt：控制点75/83/64ms，源交付184/175/174ms，首次最新位置真实节点236/232/225ms。每轮均在源未就绪时输入15–22次，首次交付即采用最新绝对位置。每轮缓存4098×2178（透明护边/瓦片尾部），逐像素检查原图4096×2160全部RGBA8通道最大误差0。最终首用仍约0.23秒，不声称零延迟；原确认物化的秒级交接未在本轮优化。
+
+验证：paint-render interactive全部5项（负偏移/白底/alpha/复杂栈/裁剪/取消）、密集查表1项、paint-ffi transform组5项（实际文件诊断无环境时跳过文件工作，另有真实文件独立执行）、公开deferred三项通过；严格相关Clippy/fmt/生成头通过。D3D11大图普通/Warp提交/取消及9000宽、早关闭共9项通过；原常驻/选区4K/预热移动/初始边框D3D11与软件各25项通过。四ABI独立构建及测试通过，应用嵌入shader检查通过。未跑总check，无新实体/其他硬件/PhotoCraft配对结论。
+
+探索性记录保留：transform-entry-native-initial-failure.log测试误用不存在的CancellationToken.reset，改为每行新token后通过；最初ABI构建transform-entry-abi-build.log缺VS环境找不到stdarg.h，经VsDevCmd后transform-entry-abi-final-build.log与四ABI通过。首次三轮QTest输出文件参数错误导致未运行，随后明确构造参数的三轮才计入最终结果。smoke命令末尾打印语法错误不影响应用，独立exit-code.txt实际为0、PNG及空qt.log已检查。
+
+独立可运行包build/bin/TransformStartupReview/drawverse.exe静态链接本轮核心，附匹配共享DLL；实际D3D11隔离profile/preview冒烟退出0，界面/三笔PNG正常。标准Release已有用户进程，未停止或替换。ABI1.90/state45/文档格式保持；预算继续按设备/内存协商，没有新增4096/8192整图阈值。统一resident在途预算及复杂栈冷准备仍保留原限制。
+
+## 2026-10-29：确认收尾的CPU采样优化
+
+在当前develop/c0f5921基础上复用double横纵四权重，保持原dy/dx顺序、乘法后f32转换与通道累加；SourceSampler新增同瓦片四像素连续读取，仍64瓦片有界副本，跨瓦片/缺失/选区/错误走原入口。最终物化及历史仍原图与所选六插值，不使用显示查表/代理替换。
+
+实际4096×2160样本，原measure_general_gpu_g0.py API驱动无trace/抓图，普通/Warp各修复前1进程、后2进程，每进程immediate/ready/continuous三段提交。普通before三次release_to_final_node为1563.76–1636.20ms，after两进程六次1195.15–1293.03ms；Warp before1678.28–1728.60ms，after1251.27–1348.20ms。证据artifacts/{transform,warp}-finish-{before,after}/analysis.json（after在run-1/2内）；这是确认到真实节点采用，非单采样核/实体/屏幕/PhotoCraft配对，仍约1.2–1.35秒，不宣称即时收尾。所有六个修复前后进程工具通过；持续输入匹配117–120/120，不作稳态性能提升结论。
+
+核心变换31通过、原4忽略保持；新增四像素定位独立源对照涵盖正负坐标、跨边、缺失白底、64缓存淘汰和选区，三次插值与原标量独立采样在四种模式/缩放/边界坐标逐位相等。严格paint-core全部target Clippy/fmt通过，CMake生成头与shader检查/标准drawverse_runtime Release构建通过，四ABI独立测试通过。D3D11大图五行含9000宽、普通/Warp提交取消7项通过；原常驻/选区4K/折叠Warp/主帧交接D3D11共24项通过。未跑总check，旧失败与忽略不改。
+
+探索性失败保留：transform-finish-core-initial-failure.log新四像素选区夹具未设置参考的[-13,9]偏移，修正夹具后通过；transform-finish-test-type-failure.log新增标量对照浮点类型未显式f64，修正后31项通过。此前进入阶段的未提交设计/验收说明一起纳入本轮提交。远端提交目标沿当前跟踪origin/develop，不修改master。
+最终补验：软件同组24项通过（transform-finish-resident-software.txt）；标准build/bin/Release/drawverse.exe实际D3D11独立profile/preview冒烟退出0，应用嵌入shader检查通过（transform-finish-embedded.txt），git diff --check通过。
+
+
+## 2026-10-29：选区变换连续输入修复
+
+修复前以用户4096×2160赛博朋克PNG建立大范围8px羽化套索，BEGIN取得控制点后持续1ms事件循环输入；`build/selected-transform-before.txt`的affine-8在30秒内没有交付resident源（整项32.4秒），原断言和失败保留。原因包括actor在BEGIN同步编码移动源、静态读图后再读精确revision网格反复失败，以及选区未启用本地几何。
+
+当前BEGIN只发布原位/移动不可变源，ABI1.91 kind4提供源对身份；图像读取允许同会话的任一源并缓存最多两包，网格先读且仍严格匹配revision。Qt普通质量下安全单根Normal选区按最新绝对输入立即生成几何，完整初始几何判定原位源，离开原位立即复用移动源；较小层同样可用。两源平分原会话设备/RAM预算，保持原尺寸或按真实预算缩放，不新增4096/8192边长门槛。QML背景材质和网格共享mip纹理时保持相同采样状态，避免源对切换警告。核心最后原图六插值、选区、历史和最终画布采用协议保持。
+
+最终D3D11：`build/selected-transform-final-verified-d3d11.txt`共17项通过（8选区行、原5大图行、原实际图进入/画质各1、init/cleanup）。实际PNG四行controls/assets/latest-node分别562/902/906、226/561/566、537/849/875、238/544/551ms，进入期间103–114次输入；首次最新位置节点约0.55–0.91秒，仍有冷准备，不是零延迟。每次随后24个UPDATE同步检查本地geometrySequence、最新首顶点与不可变QImage身份；原位往返立即换回正确源，两源各上传1次。选区移动图原尺寸含2px保护范围、静态底图4096×2160均直接校验；9000×256两行校验选区图及9000宽底图实际原尺寸上传，小层512×1152两行同步更新通过。小图/长图测试强制持续到300ms，不把304–309ms节点称为真实冷首帧。测量为GUI API/真实Qt呈现节点，非实体笔、物理屏幕延迟或PhotoCraft配对。原无选区PNG完整范围RGBA8最大误差0只适用于对应原测试，不能冒充选区全像素比较。
+
+正确性：`build/selected-transform-verified-history-d3d11.txt`34项通过，含原选区10上下文、新增dense普通/Warp像素与原位往返/确认/undo/redo/取消、原交接/透明堆栈/折叠及选区液化8上下文；最后放开较小选区后，`build/selected-transform-final-dense-d3d11.txt`再次4项通过，并以failOnWarning守卫mip警告。`build/selected-transform-verified-history-software.txt`同34项通过。新测试的dense夹具原先继承套件GPU关闭；后续又沿用暂停后的CPU revision和灰底未选中假定，导致失败，按实际GPU节点和清除后白底契约纠正，原像素/历史断言未放宽，日志`selected-transform-history-fixture-failure.txt`及`selected-transform-dense-initial-failure.txt`保留。长图旧夹具要求已知不支持的通用合成节点，改用原CPU首帧后尝试设备纹理，原尺寸/更新断言保持；`selected-transform-wide-fixture-failure.txt`保留。
+
+核心：`selected-transform-final-core.log`新actor源对1项；`selected-transform-public.log`新公开容量/过期generation/取消/跨几何静态包1项；原公开resident3及选区液化1分别见`selected-transform-public-resident.log`、`selected-transform-public-liquify.log`。`selected-transform-regression-core.log`原transform31通过、原4忽略；`selected-transform-clippy.log`paint-core/paint-ffi all-targets严格Clippy通过。四C/C++静态/动态ABI见`selected-transform-abi.txt`，生成头/shader/Release测试目标构建及diff通过；原fixture Vec初始化/断言类型编译错误、公开选区结构错误及生成头注释漂移分别保留在initial-build/public-type/header-drift failure日志。
+
+应用：当前标准Release仍被用户进程占用，未终止用户进程或替换其EXE。`build/bin/SelectedTransformReview/drawverse.exe`静态链接新核心/UI，Qt运行库完整，`build/selected-transform-review-link.log`及`selected-transform-embedded.txt`通过；独立profile实际D3D11预览冒烟`artifacts/selected-transform-smoke/exit-code.txt`为0，preview.png存在且qt.log空。`artifacts/selected-transform-manifest.json`记录核心库/头/EXE与源文件摘要。未跑总check；最高质量/有效复杂蒙版仍原路径，没有新增任意大图、统一跨resident在途预算、物理输入或配对性能结论。
+
+
+## 2026-10-30：实际4K历史往返缓存与尺寸交接
+
+用户原图 `D:/PSD/2024年4月21日14 (赛博朋克)_无水印.png`，4096×2160，13,261,974字节，
+SHA256 `A023596781E0FF117BA43FBBD9C5AF103B723F6F93C916FD27CC936640C4C940`。
+本地 PhotoCraft 的 Arc 文档历史、step_damage 和 gpu_canvas 有界缓存只作代码结构参考，
+未复制代码、未运行同期PhotoCraft配对量测。原图只读。
+
+新增 `paint-io/examples/actual_history_bench.rs`：实际PNG自由变换平移、局部液化、顺时针90度旋转，
+各五轮撤销/重做，在计时外核对完整存储像素位指纹和宽高。4096驻留瓦片下核心undo/redo中位：
+transform 29.54/27.03ms（各355次冷页读取），liquify 0.036/0.036ms，rotate 22.44/18.52ms（各256次读取）。
+8192驻留瓦片诊断分别0.799/0.809、0.029/0.030、0.774/0.946ms，无冷页读取。
+日志 `build/actual-history-core.json` / `build/actual-history-core-resident8192.json`。
+未提高产品默认预算或跳过冷页校验；这些是热OS后备文件条件，非物理冷盘结果。
+
+Qt诊断 `qt_gpu_composition_baseline actualHistory` 使用独立临时偏好、实际D3D11窗口1024×720，
+调用真实GUI编辑API、观察匹配revision的非resident合成节点采用；每操作三个独立进程、各五轮往返。
+两组均关闭抓图，表中各方向15样本中位，单位ms：
+
+| 操作 | 原undo/redo节点采用 | 最终undo/redo节点采用 | 原元数据undo/redo | 最终元数据undo/redo |
+| --- | --- | --- | --- | --- |
+| 自由变换 | 381.975 / 386.793 | 31.859 / 31.883 | 38.471 / 36.270 | 15.016 / 14.492 |
+| 液化 | 32.117 / 32.014 | 32.189 / 31.692 | 14.367 / 13.515 | 15.288 / 14.909 |
+| 90度旋转 | 415.152 / 431.924 | 47.886 / 48.182 | 56.439 / 65.822 | 15.699 / 16.619 |
+
+原记录 `build/actual-history-{transform,liquify,rotate}-final-{1,2,3}.json/.log`，
+最终 `build/history-handoff-{transform,liquify,rotate}-final-{1,2,3}.json/.log`，九进程均通过。
+最终第三轮及以后每一步均断言 transportReadTiles=0、源GPU uploads增量=0；
+原transform/rotate常见每步重新上传2176×65536=136MiB。
+最终各进程首次undo范围：transform 78.736–80.656ms，liquify 84.514–89.146ms，rotate 79.020–107.701ms；
+首次redo分别33.550–35.843、19.930–38.264、67.616–89.693ms。不能把热中位代表首次恢复或无限历史深度。
+液化中位基本持平，不称所有操作等比例改善。节点采用不是实体按键到物理屏幕延迟。
+
+本图atlas预留使GPU payload计账459,541,504→627,313,664字节（增加160MiB），受原设备/进程预算约束。
+CPU最近两包保留受原transport预算约束，分配失败先放弃可选保留再重试。此取舍不是零额外内存，
+也不承诺任意深度历史免上传、任意文档永远GPU；复杂新拓扑/预算不足仍允许CPU后备。
+
+独立打开 `DRAWVERSE_HISTORY_CAPTURE=1` 的三个操作均通过五轮后的changed窗口图一致、
+额外undo恢复initial窗口图一致，日志 `build/history-handoff-{transform,liquify,rotate}-pixels.json/.log`，
+window_pixels_verified=true。抓图会改变同步/首次耗时，以上性能数据不含抓图。
+这覆盖最终窗口像素恢复，不冒充所有中间帧无闪烁证明或独立数学旋转真值。
+
+复现：设置 QT_QUICK_CONTROLS_STYLE=Basic、QSG_RHI_BACKEND=d3d11、DRAWVERSE_GPU_COMPOSITION=1、
+DRAWVERSE_G0_IMAGE为上述原图、DRAWVERSE_HISTORY_OPERATION=transform/liquify/rotate、
+DRAWVERSE_G0_REPORT为独立JSON绝对路径，然后执行 `build/bin/Release/qt_gpu_composition_baseline.exe actualHistory`。
+计时用DRAWVERSE_HISTORY_CAPTURE=0，像素复验单独设1。
+
+过程失败保留：初始atlas分配从0覆盖旧源导致热轮零上传断言失败，改为空槽优先/LRU；
+Qt slots宏冲突、QRectF声明编译失败均修复。新增编辑期间保留后液化三轮在commit后等待超时；
+诊断证实核心已提交而resident未释放，新GPU包抑制CPU帧后旧交接仍等CPU帧。
+最终由GPU ready回调在generation/epoch/revision守卫下释放resident，三轮与独立抓图通过。
+原失败见history-reuse-*-first、history-reuse-*-final及history-liquify-diagnostic日志。
+
+最终实际D3D11定向回归54通过、0失败/跳过，日志 `build/history-handoff-delivery-d3d11.log`：
+64MiB预算可容纳/拒绝、25笔增量、实际密集原图小笔触/持续输入、变换视口/拓扑资源、
+早关闭确认/取消、跨客户端旧epoch拒绝、窗口释放计账归零、移动与精确六插值/Warp/perspective/历史/快释放。
+首次组合回归53通过1失败，实际密集图首笔计入初始2176瓦片上传；同二进制独立复跑原测试三笔各读1瓦片通过。
+夹具此前以revision=0计数作为首次准备完成条件，与未上传默认0碰撞，已新增等待首次uploads>0；
+保留原每笔最多4上传/读瓦片及不可变数据指针断言，最终组合54通过。原失败日志
+`build/history-handoff-regressions-d3d11.log` 与独立复验 `build/history-handoff-dense-isolated.log` 保留。
+四ABI、Rust fmt、诊断example严格Clippy和diff whitespace通过；未跑总check或新增实体输入/物理显示验收。
+
+最终软件后备同组相关定向51通过、0失败/跳过（不含D3D11专用预算/密集源行），
+日志 `build/history-handoff-delivery-software.log`。完整标准Release构建/部署通过，
+`build/history-handoff-delivery-build.log`；独立profile实际D3D11应用 `--preview` 冒烟退出0，
+生成 `build/history-handoff-smoke.png`，标准 `build/bin/Release/drawverse.exe` 已更新。
+构建后生产源仅有缩进修正，最终测试二进制与标准应用已重新链接。原PNG最终SHA256与初始一致。
+
+
+## 2026-11-01：大文档分页工作区定向验收
+
+本轮无 ABI/核心像素/文档格式变化。最新 D3D11 `build/paged-targeted-final3.txt`：8 个功能行通过（含 4 个大画布数据行、9000 宽蒙版/LOD 逐页线性与 CPU 窗口对照、普通/Warp 预览对最终原图、原连续绘画），连同 init/cleanup 为 10 passed、0 failed、0 skipped。8888×5000 及 17000×5000 在 10% 通过绘画、非中性曲线 GPU 预览、取消与撤销。非均匀 PNG 8888×5000 共 10981 个源瓦片：自动预算 GPU 计账 761535824 B，128 MiB 显式预算下 124001616 B；两者小笔触读 8 瓦片、damage 32768 像素。自动预算曲线源上传增量 0，128 MiB 页缓存曲线的两次显示共上传 21962 瓦片，说明预算内换页功能通过，但低预算曲线仍有明显带宽成本，不能称持续交互性能已解决。
+
+原始日志均保留：`paged-large-initial.txt` 对应初版 QRhi 页切换对象提前释放访问异常，修复后保留每页绑定/映射至安全 frame slot；`paged-pixels-first.txt` 的新夹具橡皮落在 64 高文档外，无历史，改为文档内坐标后原断言通过；`paged-targeted-final1/2.txt` 为中间实现定向结果。最初非 Developer Shell 缺 fxc/SDK include 的构建失败保留于本次会话，启用 VsDevCmd 后构建通过。
+
+`build/paged-full-d3d11.txt` 是一次未完整通过的宽泛运行，约 300 秒主动停止；52 个混合模式行因未设置 DRAWVERSE_G2_REPORT_DIR 失败，另有 LOD 两行、BUSY 两行、原生最高画质导航及平移视口断言失败，未据此声称全套通过。报告目录缺失后的独立混合模式复验另记，不能覆盖该原始运行。四 ABI 首次 CTest 因当前 build 下尚未链接可执行文件为 Not Run；构建四目标后四项均通过。实际 DXBC/双精度字段及当前 Release 嵌入 shader 精确字节检查通过，标准 drawverse_runtime 构建并更新。
+
+仍未验证用户原文档、实体输入/物理屏幕延迟、低预算持续曲线的体验或任意极端变形。原 CPU 传输/计划节点/瓦片预算及输出协议仍保留，未移除所有保护，也未跑总 check。
+
+补充收尾：最终独立根混合复验 `build/paged-root-regression.txt` 设置实际报告目录后 52 功能行通过（54 passed 含 init/cleanup）；软件 `build/paged-software-regression.txt` 的 7 个 documentPixels 行通过（9 passed）。软件初次因 Release 部署仅有 qwindows、缺 qoffscreen 启动阻塞，停止该测试并指定 SDK platforms 路径后通过，不改断言。标准 Release 使用独立 `build/PagedCompositionSmokeProfile`、D3D11 与 `--preview` 完成三笔绘画、截图 `build/paged-app-smoke.png`，退出 0，截图人工检查三笔可见。源树最后 diff 检查通过。
+
+
+## 2026-11-01：8888×5000 套索/整白层自由变换续修验收
+
+用户确认上一轮绘画卡顿解决后，本轮定位并删除三处无关整图硬门槛：选区 BEGIN 按文档面积 16Mi 像素拒绝、最终原图物化 16M 像素拒绝、UI 精确变换源宽高 4096 拒绝。选区范围扫描复用原保守边界；覆盖输出分成既有格式的横向掩码页，总量按驻留预算四分之一及原步骤/编码契约约束；原图按瓦片生成，逻辑瓦片预算/分页/故障原子性保持。无 ABI/文档格式变化。
+
+`build/large-transform-core-final.txt`：变换核心 34 passed、3 个原忽略；新增实际 8888×5000 白底/内容小套索普通与 Warp、稳定源/确认/单历史/撤销重做；整白层无选区及全选两种 44.44M 输出确认/撤销重做；大覆盖分页的页缝、原编码重开和真实预算不足拒绝。旧 5000² 固定面积失败夹具改为真实 max_document_tiles 不足，原失败后会话/源/历史断言保留。`build/large-transform-native-render-final.txt`：原生预览 6 passed，新增普通多层稀疏背景与偏移/白色覆盖逐像素对独立核心参考，RGBA8 通道差 ≤1；不安全栈保留一般渲染。`build/large-transform-ffi.txt`：相关公开接口 5 passed。核心/渲染 all-targets 严格 Clippy、fmt、生成头及四 ABI 通过。
+
+`build/large-transform-d3d11-confirmed.txt`：9 个功能行通过（11 passed 含 init/cleanup），包括 8888×5000 整白层普通缓存网格、最高画质精确分页、小套索白底确认、内容套索 Warp 取消；连续 24 个本地绝对输入源/图片缓存不变，精确路径源上传无增量，最新节点、历史及原小选区/9000 普通和 Warp/连续绘画回归通过。实际大白层 GPU 显示挖空与白色采样通过；选区测试仅建立移动源 CanvasItem，移动源截图与独立静止背景源分开检查，不等同产品全 QML 三源合成截图。最后一轮首次 controls/assets 白层普通 246/246ms、最高画质 51/52ms、白色小套索 428/428ms、内容小套索 440/441ms；计时采用 Qt 等待轮询且包含准备，不是实体笔或屏幕输入延迟。内容背景从整像素遍历改为普通稀疏编码后探索轮 8.4 秒准备未再出现，但非隔离消融/PhotoCraft 同期配对，不报告准确倍数。
+
+`build/large-transform-software.txt`：整白层、小套索白层与内容 Warp 三功能行通过（5 passed），未把软件路径作为性能目标。原始 `large-transform-d3d11-initial/second.txt` 保留：第一版仍有 UI 4096 拒绝、选区身份源/移动源切换的测试预期错误；`large-transform-d3d11-third.txt` 是修复后四功能通过。`large-transform-d3d11-final.txt` 和 `large-transform-pixel-investigation.txt` 等屏幕调查失败保留：默认白窗口不能识别透明，且单 CanvasItem 不包含产品另行组合的静止背景；最终明确三源职责后保留移动源与背景像素断言。原生预览首次回归的“多普通层必须拒绝”旧夹具因支持扩展失败，改用 Multiply 栈继续验证真正后备，未删除后备断言。
+
+标准 EXE 被用户运行进程占用，首次链接 LNK1104 保留于会话，未关闭用户进程或替换标准 EXE。独立 `build/bin/LargeCanvasTransformReview/drawverse.exe` 链接当前静态核心/UI并部署，嵌入 shader 检查通过；独立 profile、实际 D3D11 `--preview` 冒烟退出 0，`build/large-transform-app-smoke.png` 人工检查三笔可见。未跑总 check；未验证用户原文档、全范围复杂组/蒙版选区的跟手、实体输入或 PhotoCraft 配对，不声称所有资源保护已移除或性能等同。
+
+
+## 2026-11-01：普通画质大画布稀疏变换跟手续查
+
+用户明确最高画质未开启。实际 Main.qml、8888×5000、10%、1280×900 窗口、512MiB 显式 GPU/内存设置的调查，`build/large-drag-baseline.txt` 三行通过仅代表诊断完成：无选区小笔触走 exact，1.8 秒内 72 输入/63 帧，帧交换间隔 P95 33.685ms，累计 composedPixels 增量 8399160000、页表 5670、参数/绑定各 11340，源上传增量 0。整白层和小套索在该调查中已走 mesh，P95 17.119/15.907ms，不能把它们原来已快的持续路径也说成由本轮修复。此调查开启 trace；最终轮关闭 trace，无严格同构消融/PhotoCraft 配对结论。
+
+两处生产修改：安全普通画质路径同时参考文档和目标面积，小笔触不会仅因自身小而在大文档反复重算整图；选区捕获跳过无显式瓦片且不相交隐式白矩形的透明区域，按实际生成瓦片守原预算。最高画质/精确栈能力、最终六插值、核心确认/历史及 ABI/文件格式保持。9000 精确 shader 测试显式开启最高画质，继续验证精确分页；新增小目标默认普通缓存路径单独验证。
+
+最终 `build/large-drag-final-api-mesh.txt` 和 `build/large-drag-final-mouse-mesh.txt` 各 12 个功能行、14 passed（含 init/cleanup）、0 failed/skipped。六场景为整白层、小笔触、小笔触小套索、白层小套索、小笔触大套索、白层大套索，每项普通与 Warp。连续 1.8 秒/8ms 请求，API 轮 2460 输入/2097 匹配节点，窗口鼠标轮 2325 输入/2055 匹配节点；所有场景源 ID/三图 cacheKey 保持、源上传不重复、主 composedPixels 不增长，取消无新增历史。API 小笔触无选区帧间隔 P95 12.623ms；全部 API 行 P95 11.782–13.966ms，Qt 窗口鼠标行 12.261–17.028ms。完整网格采用至对应 frameSwapped 的输入年龄 P95 分别 11.877–13.831/12.096–14.357ms。这是本机 Qt 窗口事件和节点观察，不是实体设备、屏幕光学或操作系统输入端到端延迟。
+
+大套索小笔触准备单轮约 2564ms（`large-drag-route-fix-ordinary-4.json`）→最终 API 约 0.8 秒、鼠标普通/Warp 770/901ms；含 Qt 等待轮询，不报告精确倍数。整白层大套索仍约 2.1–2.3 秒首次准备，未解决秒级进入/所有复杂图层栈，也不承诺 PhotoCraft 同等体验。首次准备和持续拖动分开报告。
+
+`build/large-drag-core.txt` 核心变换 35 passed、3 原忽略；新增全画布选区、单瓦片笔触、逻辑预算仅两瓦片仍保留 deferred、像素拆分/稳定源/20 更新/取消历史，避免透明矩形估算造成错误后备。原羽化/全部插值最终像素独立比较继续通过。`large-drag-ffi.txt` 公开接口 5 passed。`large-drag-regressions-d3d11.txt` 原相关 49 功能行（51 passed），精确六插值/透视/Warp/分页、最高画质、源复用/拓扑/选区、快关闭与后备；另 `large-drag-sparse-handoff-d3d11.txt` 新无选区小目标普通确认/Warp取消、选区普通确认三行通过，含实际蓝色移动像素及确认后撤销重做。软件对应原七功能行和新三功能行分别 9/5 passed，日志 `large-drag-software.txt`、`large-drag-sparse-handoff-software.txt`。核心/渲染 all-targets 严格 Clippy、fmt、生成头、重链接四 ABI 和 diff whitespace 通过。
+
+原始调查/失败保留：`large-drag-baseline-build.txt` 缺观察者完整类型、`large-drag-fix-build.txt` QList 夹具类型错误，修正后构建通过；首轮 `large-drag-final-mouse.txt` 两个小选区 Warp 行因为只用不动的外角观察内控制点而失败，保留原失败，最终改用整份网格 hash 匹配，未放宽实际节点更新/源复用断言。`large-drag-abi.txt` 使用宽泛 -R abi 误匹配 stability 未构建目标 Not Run；准确 -R ^abi_ 的 `large-drag-abi-final.txt` 四项通过，不称未构建 stability 已测。
+
+标准 EXE 被 PID7440 用户进程占用，`large-drag-final-build.txt` 的 LNK1104 保留，未关闭用户程序。独立 `build/bin/LargeCanvasTransformReview/drawverse.exe` 已静态链接新 UI/核心并部署，SHA256 728598FFC401396297ADB6B40FDEAA1BA18A9CDFF0A7D89C1BF0B055B11A8083；嵌入 shader 精确检查通过，独立 profile 实际 D3D11 冒烟退出 0，`large-drag-app-smoke.png` 人工检查三笔正常。未运行总 check，用户原文档、真实设备与物理屏幕手感仍需实测。
+
+
+## 2026-11-01：用户仍感滞后后的 PhotoCraft 会话源码对照
+
+用户在最高画质关闭、8888×5000 下仍反馈不跟手，观察到 PhotoCraft 的 Ctrl+T 首次停顿及其后流畅拖动。本节为本地源码核查，未修改生产行为，未新增性能通过结论；前一节 Qt 合成输入结果不能取代该用户反馈。运行中的标准包及 LargeCanvasTransformReview 均保留。
+
+本地 PhotoCraft `crates/ui-egui/src/transform_tool.rs::begin` 在进入时完成 selected/rest 拆分、静止背景/上层捕获、移动源读取和 PreviewTextures 创建。`pointer` 直接修改 UI TransformSession 的 quad/warp；普通像素提交的 edit.transform / edit.transform.warp 在 commit 中执行。`draw_content` 普通透视使用 24×24 网格；`transform_tex.rs::choose` 按 zoom×scale 选缓存 mip，缩小时 floor(log2(1/s))，不是持续按原图逐像素重采样。10%/DPR1/单位变换比例/非邻近插值时选择 level3，8888×5000 对应约1111×625；改变 DPR、缩放及插值会改变选择。完整源和最终确认仍独立保留。
+
+DrawVerse 已有缓存三源、本地几何直发及 mip，但 `PaintCoreClient::updateTransform` 仍对每个输入 submitTransform(UPDATE)，然后本地生成显示几何；核心 deferred UPDATE 仍 dirty_all，经 worker 发布 resident 网格后 GUI 再用最新输入重投影。因此纹理复用并不等价于整个会话只在 UI/GPU 交互。`TransformMesh::new` 按文档坐标跨度细分，上限145×145，普通透视也采用这一密度；该工作与 PhotoCraft 的显示网格策略存在差异。两处均是进一步剖析候选，尚无分阶段消融证明其为用户剩余滞后的主导原因。
+
+选区观察与本地参考版本存在差异：PhotoCraft 当前 `carries_selection` / `draw_selection` 明确为普通自由变换映射原轮廓，实际 Transform Selection 的另一入口才在预览副本清 selection。不能把预览轮廓隐藏直接等同于原选区数据删除，也不能推定用户运行版本与本地源码相同。清除原选区涉及取消/历史语义，本轮不据观察擅自改变。
+
+后续会话改造的边界：进入后冻结不可变像素与原始选区，显示仅采用最新本地几何并按显示尺寸细分；对核心的几何同步离开逐输入显示关键路径，同时在 checkpoint/确认/撤销重做/显式核心取样前保持权威顺序，拒绝旧回调覆盖本地新几何。取消恢复完整原状态。必须分别验证高频真实窗口输入、最后绝对位置、快确认/取消及 CPU/最高画质后备，不能只以纹理上传次数为性能验收。
+
+
+## 2026-11-01：缓存变换会话改造验收条件（实施前）
+
+- 8888×5000 普通画质缓存源就绪后，连续几何输入期间核心 revision 保持稳定，GUI 与采用节点追随最新几何，源及上传身份不变；覆盖有/无选区、普通/Warp，并补高频窗口合成事件诊断（非实体输入）。
+- 检查点、快速确认、取消、会话内撤销重做、非法几何拒绝均保留最后有效输入和原始选区/像素；旧回调不得回跳。最终确认单历史、撤销恢复原图。
+- 显式取样/显示能力失效不丢弃本地几何，CPU/最高画质仍走原路径。仿射纯显示四顶点与原标量映射一致，透视/Warp 保留原密度与回归。
+- 记录实际定向结果与失败，不以 GUI 合成输入推导实体/屏幕延迟或 PhotoCraft 配对性能。
+
+
+### 实施结果与验证
+
+按用户要求，改造前的全部当前状态先以 `d4b52e8` 提交并推送 `origin/develop`，远端 hash 已核对。新改造仅在普通画质、安全 forward 缓存源就绪且无待处理历史命令时使用本地几何；旧 metadata 不能覆盖未同步输入。CHECKPOINT/COMMIT/UNDO/REDO 在 FIFO 中先提交最新一次 UPDATE，取消丢弃本地几何，generation 更换清理。纯显示仿射入口为2×2，透视/Warp 的原密度及最终原图网格/插值保持；既有 mip/源预算和选区原始数据保持。缓冲按已发布网格大小分配，容量变化沿原 BUFFER_TOO_SMALL 描述重试。
+
+- `build/cached-session-core.txt`：核心变换36通过、原忽略3；新增仿射两三角形与标量映射对照，以及透视/Warp仍细分。测试迭代格式修正后 `cached-session-affine-core-final.txt` 单项再次通过。`cached-session-ffi.txt` 原相关公开单元5通过；`cached-session-public-geometry-final.txt` 公开几何/原子缓冲集成1通过。初次公开入口测试过滤名写错，`cached-session-public-geometry.txt` 为0 tests，仅构建，不计通过。
+- `cached-session-boundaries-final.txt`：新增有/无选区×普通/Warp×取消/确认/历史/取样同步/显示能力失效20功能，以及init/upload两项故障后备，共24 passed含init/cleanup。96次持续更新保持核心revision稳定；同步后会话撤销重做、未检查点撤销再重做、无效几何拒绝、最终单历史/撤销原图和原选区通过。能力失效为UI能力开关，不是实际驱动故障。
+- `cached-session-d3d11-final.txt` 宽泛运行75 passed、5 failed含init/cleanup；其中原大图7、选区本地8、缓存源5、精确变换27、视口/拓扑1、快关闭2、客户端epoch1，共51相关功能通过。1个新选区冷准备5.7秒超过夹具5秒，最终改为与原大图入口一致的30秒资源准备等待并在上列20行复验通过，不作为启动性能通过。另4失败为旧 explicitFallback extent/group-budget/clipping-budget/operation-budget：前三项要求旧固定门槛/默认预算拒绝，当前能力已支持；最后一项未配置旧外部fixture。原日志保留，不称本次宽泛运行全绿。
+- `cached-session-software.txt`：小目标普通/Warp/选区3、原变换27、快关闭2，共32功能/34 passed，0 failed/skipped。
+- `cached-session-mouse-1ms.txt`、`cached-session-api-1ms.txt`：完整Main.qml、8888×5000、10%、普通画质，白层/小笔触/大小套索六场景×普通/Warp各12功能通过，各14 passed含init/cleanup。窗口合成鼠标3092输入/2305采用节点，API4829输入/2285采用节点；24场景核心revision全程保持稳定，缓存源/上传身份及主合成像素计数不变。请求1ms定时器不等于1000Hz实际交付；实际输入P95窗口11.838–18.240ms、API10.842–16.805ms。对应帧间隔P95窗口12.075–26.151ms、API12.010–19.397ms，采用节点年龄P95窗口12.851–19.039ms、API11.908–18.515ms；API调用含同步QML绑定P95 0.777–1.251ms。BEGIN到源可用记录窗口171–3384ms、API293–3223ms，未证明物理首帧。Warp仍有较高帧间隔，无同期PhotoCraft配对、实体输入或物理屏幕结论，不声称所有不跟手已消除。
+
+取样边界：核心原有 deferred 会话明确跳过CPU帧生成。本轮显式需求先同步最新几何，活动期间拒绝旧CPU像素，确认后验证新位置蓝色像素。`cached-session-session-final.txt` 的4个取样行曾错误要求活动 deferred 帧生成，失败保留；修正为现行未就绪/确认后取样契约后上述20行全部通过。未新增活动变换取色功能。最初 `cached-session-d3d11-first.txt` 的原位/移动源切换身份比较、预取截图尺寸及默认等待失败保留，最终夹具固定同一视口并在首次非原位后比较同一源；未删除像素/历史断言。
+
+四ABI最终 `cached-session-abi-final.txt` 全通过；初次 `cached-session-abi.txt` 旧夹具假定最少19顶点失败，现明确断言仿射2×2及Warp原19–145密度，结构/version/字节及原子缓冲契约不变，并更新contracts说明。相关core/render all-targets严格Clippy、fmt、生成头检查和diff检查通过，初次新增测试range-loop lint失败及修正后日志分别保留。未跑总check。
+
+标准应用对象重新编译，标准EXE因用户进程占用链接LNK1104，记录 `cached-session-app-build.txt`；未关闭标准版或LargeCanvasTransformReview。独立 `build/bin/CachedTransformReview/drawverse.exe` 链接当前静态核心/UI，SHA256 `72F1997CA193197B6EB384FB7EC3ADE484CC29B28F2EDBB78118FB8B8938F183`。嵌入shader精确检查通过；独立profile/D3D11 `--preview` 冒烟退出0，`cached-session-smoke.png` 三笔可见并人工查看。标准EXE未替换。
+
+### 2026-11-01：选区清除与进度恢复（快速定向验证）
+
+历史记录：本节的“消耗选区”行为已按用户后续要求撤回，原日志保留；当前选区语义与验证见下一节。
+
+- 核心 3 个定向测试通过：消耗选区的普通/延迟会话与移动/不移动、取消/确认/撤销/重做；六插值及普通/Warp 原图像素独立参考；8888×5000 白层/内容小套索普通/Warp。日志：`build/selection-clear-core-final.txt`、`build/selection-clear-sampling.txt`、`build/selection-clear-large.txt`。初始新增夹具误用 geometry 返回类型编译失败保留在 `build/selection-clear-core.txt`，修正后通过。
+- 实际 Windows/D3D11 四个缓存会话功能行通过：selected affine/Warp × cancel/commit，检查活动/确认后选区清除、取消/撤销原选区及原像素恢复。`build/selection-clear-window.txt`（含初始化/清理 6 passed）。
+- 完整 QML 两个进度功能通过：4K 实际计算计数、可配置延迟、确认变换、GUI 心跳与多文档归属/偏好恢复。`build/selection-progress-window.txt`（含初始化/清理 4 passed）。
+- Release 构建和生成头检查通过，标准 `build/bin/Release/drawverse.exe` 已更新；`cargo fmt`/diff 空白检查通过。按用户要求只做快速定向验证，未跑总 check、四 ABI 矩阵、新持续性能或实体手感测试。进度恢复不表示原图收尾计算耗时已解决。
+
+标准 Release 独立 profile 的 D3D11 预览冒烟正常结束，`build/selection-progress-smoke.png` 人工查看为完整窗口及三条正常笔触。
+
+
+### 2026-11-01：保留选区、按需 mip 与进度续接（快速定向验证）
+
+最终用户选择为 PhotoCraft 策略：自由变换保留预算内原始 CPU 源，按显示尺度缓存 mip，不设固定 4096 源边长；液化普通代理独立最长 4096，最高画质按设备预算。参考本地 `D:/PhotoCraft/photocraft-main/crates/ui-egui/src/transform_tex.rs` 的 `PreviewTextures::choose/pick`：低于半屏幕像素选择惰性 mip，最近邻保留源级，逐层按会话缓存。DrawVerse 不照搬 PhotoCraft 先上传 level0 的顺序，只上传实际用到的层级。最终原图采样与历史保持，选区恢复原确认/取消语义。
+
+- `build/bounded-preview-session.txt`：FFI 延迟进入/选区源对/几何更新单项通过；本轮未修改核心变换像素算子。
+- `build/adaptive-mip-verified.txt`：实际 Windows/D3D11 15 功能通过（17 passed 含 init/cleanup），包括 mip 选择、变换/液化×有无选区×两画质 8 行、选区普通/Warp×确认/取消 4 行、9000 宽和小图准备期连续输入 2 行。普通变换保留超过 4096 的 CPU 源；低缩放只上传较小 mip，平移不增加上传、核心 revision 不变；100% 后缩回不增加纹理创建/上传；原位/移动源切换预热后无新增上传。取消保留原选区/历史，确认/撤销恢复原像素与选区。
+- `build/adaptive-mip-progress-liquify.txt`：完整 QML 的进度实际计数/配置延迟/GUI 心跳、文档归属，以及硬/羽化套索液化 GPU 预览与未选区像素保护共 4 功能通过（6 passed 含 init/cleanup）。
+- `build/adaptive-mip-drag.txt`：8888×5000、10%、普通画质、完整 Main.qml API 输入的白层小套索 affine / 大套索 affine / 大套索 Warp 三功能通过（5 passed 含 init/cleanup），采用节点 135/149/71，帧间隔 P95 22.887/19.155/39.085ms，节点年龄 P95 24.106/18.361/36.336ms。三行选区保留、核心 revision 稳定、主合成像素计数稳定；CPU 源边长 8888，选中移动源 mip2，累计新纹理像素字节约 11.1/20.1/20.1MB（不含遮罩，不等于驱动显存占用）。准备分别 1081/5875/4751ms，首次两源上传包含在准备等待中。这三行完成于将最坏长条 mip 预算从 4/3 纠正为 2 倍前；后续预算修订未改变 mip 选择算法，最终窗口功能与预算测试见上列及下一行。
+- `build/adaptive-mip-native.txt`：最终预算代码的完整 QML 窗口合成鼠标大套索 affine 单功能通过（3 passed 含 init/cleanup），76 输入/72 采用节点，帧间隔 P95 49.581ms、节点年龄 49.322ms，核心 revision/源/上传/主合成像素保持。该轮仍有较高间隔，不能称跟手已解决；QTest 窗口事件也不等于实体设备或物理屏幕延迟。
+
+调查/失败保留：`build/preview-proxy-before.txt` 的旧版 affine-3 仅一个输入、无采用节点而失败，affine-5 帧间隔 P95 126.753ms。前后准备就绪门槛改变且不是同期配对，不能据此宣称固定倍数提升。首次运行旧测试 EXE 不识别新增函数，随后增量重建解决。`adaptive-mip-targeted.txt` 最高画质整白层错误地要求 BEGIN 必定有精确 GPU transform packet；最终行允许原精确合成或 CPU 后备，只断言未走普通 mesh 路径及控制可用，不宣称该行 GPU 通过。`adaptive-mip-final-targeted.txt` 原 9000 宽测试要求准备期只能有一次上传而失败；惰性 mip 在准备期几何变化时可能首次上传新层级，现保留连续输入/几何/源身份断言，新增两几何预热后再切换无新增上传的严格检查，最终通过。
+
+`adaptive-mip-budget-build.txt`/`adaptive-mip-fixture-build.txt` Release 构建、生成头检查通过；`cargo fmt --manifest-path core/Cargo.toml --all --check` 与 `git diff --check` 通过。省略 `--all` 的首次 fmt 命令报无 targets，未记为通过。无 ABI 布局/文档格式变化。按用户要求只做定向验证，未跑总 check/四 ABI 全矩阵/新全量性能或同期 PhotoCraft 配对；复杂栈后备、真实驱动 OOM、实体输入与物理屏幕未测。预览缓存不表示确认/结束时原图计算已经加速。
+
+标准 `build/bin/Release/drawverse.exe` 已更新。独立 profile 的 D3D11 `--preview` 正常生成 `build/adaptive-mip-smoke.png` 后进程结束，stderr 为空；人工查看为完整窗口及三条正常笔触，未测实体交互。
+
+
+### 2026-11-01：确认专用进度与取消缓存恢复（用户纠偏）
+
+用户报告每次拖动出现“生成图像”，明确只有点完成才应显示。上一轮将 BEGIN/UPDATE/取消/历史纳入 TRANSFORM 进度范围过宽；本轮恢复只对 COMMIT 建立该任务，并删除 GUI 准备期的合成进度。独立 GUI 轮询及确认后原图交接提示保留。取消核心本身不重采样，但旧 GUI 保留变换后的缓存图直至主画布接管；本轮入队取消后同步恢复初始几何/原位源，关闭控制框，拒绝关闭期迟到 resident 包。该修正不跳过权威取消/事务保护。
+
+- `build/transform-commit-only-progress.txt`：完整 QML 两功能通过（4 passed 含 init/cleanup）。零延迟下进入/更新/检查点等待不显示进度；最终确认仍有实际工作计数/可见提示，GUI 心跳及多文档偏好归属保持。
+- `build/transform-cancel-commit-only-final.txt`：实际 D3D11 无选区普通、选区普通/Warp、8888×5000 小笔触选区四个取消功能通过（6 passed 含 init/cleanup）。均设进度延迟 0，经过连续本地输入和松手检查点，进入/拖动/检查点/取消全程不显示进度。取消函数返回前已恢复初始顶点及正确原位源，框立即隐藏、后续 UPDATE 拒绝；最终原图、原选区和历史恢复。UI 调用约 0.117–0.135ms；8888×5000 从调用到最终帧及显式 CPU 取样就绪记录 285ms，含测试轮询，不是实体输入/物理屏幕首帧，不据此承诺所有图层取消延迟。新增检查点前的初轮 `transform-cancel-restoration.txt` 也通过并保留。
+- `build/transform-cancel-progress-build.txt`、`transform-cancel-tests-build.txt`、`transform-cancel-progress-fixture-build.txt` 定向 Release 测试构建和生成头检查通过；fmt all/check、diff 空白检查通过。未跑总 check、四 ABI 或全性能矩阵。
+
+标准 `build/bin/Release/drawverse.exe` 被用户进程占用，`transform-commit-progress-build.txt` 保留 LNK1104，未关闭用户程序，标准 EXE 仍是上一轮版本。按构建系统现有链接参数将本轮静态核心/UI链接到同目录独立 `build/bin/Release/drawverse-transform-review.exe`，`transform-review-link.txt` exit0，SHA256 `985620B045887CAD05832E9C6711D7295FAF48EC8CAA3B308EC8E334C4EDDB34`。独立 profile D3D11 `--preview` exit0，stderr 空，`transform-cancel-smoke.png` 人工查看三条笔触及完整窗口正常。
+
+
+### 2026-11-01：完整删除最高质量模式（快速定向验证）
+
+开始改造前工作树干净，`git push origin develop` 返回 Everything up-to-date，原状态 `8ef46a9` 已在远端。生产实现删除质量入口/内部状态/getter/三参数保存/后台质量消息以及所有质量分支，统一此前关闭路径；源码搜索除旧 INI 键清理外无运行时质量开关。测试中该键仅用来验证迁移，历史文档记录不删除。
+
+- `build/remove-quality-settings.txt`：跨进程旧 false/true/未设置三行与渲染预算保存一行，共4功能通过（6 passed 含 init/cleanup）。旧键清除，renderSettings 不再含字段，首选项无控件，保存后不恢复该键。
+- `build/remove-quality-preferences.txt`：完整 Main.qml 首选项打开/保存/重开、无质量入口、CPU选择保存后仍CPU、重开客户端无质量字段，1功能通过（3 passed 含 init/cleanup），QML无警告。
+- `build/remove-quality-verified.txt`：D3D11 9000宽整层/选区自由变换、整层/选区液化4行、4096文档视口导航/曲线1行、25笔持续绘画增量/资源复用/独立CPU对照1行，6功能通过。该组合最后的大画布取消在最初合成包采用等待失败，整体8 passed/1 failed含init/cleanup，不写为全绿；`build/remove-quality-large-cancel.txt` 独立进程同一8888×5000行通过（3 passed 含init/cleanup），零延迟无误进度、取消同步原位源/几何与最终像素/原选区/历史恢复，最终取样就绪256ms，非实体/物理屏幕结论。未统一归因混合初始化失败。
+
+调查保留：`remove-quality-gpu.txt`/`remove-quality-gpu-final.txt` 包含退役最高质量整图原尺寸绘画夹具的手动视口改造失败（脏区不满足旧4096像素断言），前者另含尝试关闭resident来进入9000精确路径失败（该能力同时限制该入口）。这两类场景原先通过最高质量开关选择产品路径，现随用户要求完整退役：不增加新隐藏开关、不修改生产损伤算法来满足已删除模式；常规绘画增量与独立CPU像素对照由现存25笔测试验证。初次“保留固定false接口”草稿的构建 `remove-highest-quality-build.txt` 不代表最终实现，用户澄清后该接口已彻底删除。
+
+`remove-quality-feature-build.txt`、`remove-quality-final-build.txt`、`remove-quality-retired-tests-build.txt` Release相关目标/生成头构建通过，diff空白检查通过。标准 `build/bin/Release/drawverse.exe` 已更新，SHA256 `903B2C65434C1AF6F7E548D660C76C5AEF6EE116D24548BB5267C8E6E3F34825`。独立profile D3D11 --preview exit0、stderr空，`build/remove-quality-smoke.png` 人工查看完整窗口/三笔正常。用户运行中的旧 `drawverse-transform-review.exe` 进程保持，标准版与旧review不同。按要求只做快速定向验证，无总check/完整ABI矩阵/新性能或手感改善结论。

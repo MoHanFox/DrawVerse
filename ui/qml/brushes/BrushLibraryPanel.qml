@@ -12,8 +12,6 @@ ColumnLayout {
     objectName:"brushLibraryPanel"
     property bool draggingBrush:false
     property string draggedBrushKey:""
-    property string renamePresetId:""
-    function beginRenamePreset(id){const preset=presetById(id);if(!preset.id)return;renamePresetId=id;renameName.text=preset.name;renameDialog.open()}
     property var dragHovered:null
     property real dragViewportY:-1
     property var canvasView
@@ -70,10 +68,45 @@ ColumnLayout {
         selectionAnchor=key
         library.selectBrushItems([{kind:modelData.kind,id:modelData.id}],modelData.kind==="preset"?modelData.id:"")
     }
-    property string renameGroupId:""
-    function beginRenameGroup(id){renameGroupId=id}
+    property string renameKey:""
+    property Item nameEditor: null
+    property int panelInset: 0
+    function commitRename() {
+        if (nameEditor) nameEditor.finish(true)
+        else clearRename()
+    }
+    function clearRename() {
+        nameEditor = null
+        renameKey = ""
+    }
+    // Observe the press before the ListView can grab it. Blank space does not take focus.
+    MouseArea {
+        id: renamePressObserver
+        parent: root.Window.window ? root.Window.window.contentItem : null
+        anchors.fill: parent
+        z: 10000
+        visible: root.visible && root.renameKey.length > 0
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPressed: mouse => {
+            mouse.accepted = false
+            const editor = root.nameEditor
+            if (editor) {
+                const local = editor.mapFromItem(renamePressObserver, mouse.x, mouse.y)
+                if (editor.contains(local)) return
+            }
+            root.commitRename()
+        }
+    }
+    Connections {
+        target: root.Window.window
+        enabled: root.renameKey.length > 0
+        function onActiveChanged() {
+            if (root.Window.window && !root.Window.window.active) root.commitRename()
+        }
+    }
+    function beginRenameGroup(id){renameKey=itemKey("group",id)}
     function createSelectedGroup() {
-        const names=(library.organization.groups||[]).map(group=>group.name)
+        const names=groupMenuGroups.map(group=>group.name)
         let number=1
         while(names.indexOf("笔刷组"+number)>=0)number++
         const name="笔刷组"+number
@@ -81,13 +114,18 @@ ColumnLayout {
         else library.createGroup(name,"")
     }
     readonly property var library:PaintClient.brushLibrary
-    property var groupedModel:[]
-    property string groupedSignature:""
+    readonly property var groupedModel: visibleBrushRows.snapshot
     property string contextGroupId:""
     property string contextGroupName:""
     property string contextPresetId:""
     property string groupParentId:""
-    property var groupMenuGroups:[]
+    property var catalog: ({})
+    readonly property var groupMenuGroups: catalog.groups || []
+    readonly property var groupsById: {
+        const groups = new Map()
+        for (const group of groupMenuGroups) groups.set(group.id, group)
+        return groups
+    }
     property var presetLookup: ({})
     property var visiblePreviewIds: []
     function cancelVisiblePreviews() {
@@ -95,42 +133,53 @@ ColumnLayout {
         visiblePreviewIds=[]
     }
     function requestVisiblePreviews() {
-        if(!visible || presetList.height<=0)return
+        if(!visible || presetList.height<=0) { cancelVisiblePreviews(); return }
         const ids=[]
         for(const row of presetList.contentItem.children) {
             if(!row.modelData || row.modelData.kind!=="preset")continue
             if(row.y+row.height<=presetList.contentY || row.y>=presetList.contentY+presetList.height)continue
             ids.push(row.modelData.id)
         }
+        for(const id of visiblePreviewIds) if(!ids.includes(id)) library.cancelPreview(id)
         visiblePreviewIds=ids
         for(const id of ids)library.requestPreview(id)
     }
     function refreshPresets() {
         const lookup={}
         for(const preset of library.presetRows())lookup[preset.id]=Object.assign({},preset)
+        catalog=library.organization || {}
         presetLookup=lookup
     }
     function presetById(id) { return presetLookup[id]||({}) }
-    function groupContains(groupId,targetId) {
-        const groups={};for(const group of groupMenuGroups)groups[group.id]=group
-        const group=groups[groupId];if(!group)return false
-        for(const item of (group.items||[]))if(item.kind==="group" && (item.id===targetId || groupContains(item.id,targetId)))return true
-        return false
+    readonly property var blockedGroupTargets: {
+        const blocked = new Set()
+        if (!contextGroupId.length) return blocked
+        const groups = groupsById
+        const pending = [contextGroupId]
+        while (pending.length) {
+            const id = pending.pop()
+            if (blocked.has(id)) continue
+            blocked.add(id)
+            const group = groups.get(id)
+            if (group) for (const item of group.items || [])
+                if (item.kind === "group") pending.push(item.id)
+        }
+        return blocked
     }
     function groupedItems() {
         const rows=Object.values(presetLookup)
-        const organization=library.organization||{}
-        const groups={}; for(const g of (organization.groups||[])) groups[g.id]=g
+        const organization=catalog
+        const groups=groupsById
         const query=search.text.trim().toLowerCase()
         const matches={}; for(const p of rows) matches[p.id]=!query.length||p.name.toLowerCase().indexOf(query)>=0
         function visit(items,out,depth,parent) {
             for(let index=0;index<(items||[]).length;++index) {
                 const item=items[index]
                 if(item.kind==="preset") { if(matches[item.id]) out.push({kind:"preset",id:item.id,depth:depth,parent:parent,index:index}) }
-                else if(item.kind==="group" && groups[item.id]) {
-                    const groupRow={kind:"group",id:item.id,name:groups[item.id].name,depth:depth,parent:parent,index:index}
+                else if(item.kind==="group" && groups.has(item.id)) {
+                    const groupRow={kind:"group",id:item.id,name:groups.get(item.id).name,depth:depth,parent:parent,index:index}
                     if(!query.length && root.isGroupCollapsed(item.id)) { out.push(groupRow); continue }
-                    const children=[]; visit(groups[item.id].items,children,depth+1,item.id)
+                    const children=[]; visit(groups.get(item.id).items,children,depth+1,item.id)
                     if(children.length || !query.length) { out.push(groupRow); out.push(...children) }
                 }
             }
@@ -139,24 +188,13 @@ ColumnLayout {
         const result=[]; visit(organization.roots,result,0,""); return result
     }
     function refreshGroupedItems() {
-        const signature=JSON.stringify({organization:library.organization||{},presets:Object.values(presetLookup).map(p=>[p.id,p.name]),query:search.text,collapsed:collapsedGroups})
-        if(signature===groupedSignature) return
         const keepY=search.text.trim().length>0?0:presetList.contentY
         const next=groupedItems()
-        groupedSignature=signature
-        for(let i=0;i<next.length;i++) {
-            const key=itemKey(next[i].kind,next[i].id)
-            if(i>=visibleBrushRows.count || itemKey(visibleBrushRows.get(i).entry.kind,visibleBrushRows.get(i).entry.id)!==key) {
-                let found=-1
-                for(let j=i+1;j<visibleBrushRows.count;j++)if(itemKey(visibleBrushRows.get(j).entry.kind,visibleBrushRows.get(j).entry.id)===key){found=j;break}
-                if(found>=0)visibleBrushRows.move(found,i,1)
-                else visibleBrushRows.insert(i,{entry:next[i]})
-            }
-            if(JSON.stringify(visibleBrushRows.get(i).entry)!==JSON.stringify(next[i]))visibleBrushRows.setProperty(i,"entry",next[i])
-        }
-        if(visibleBrushRows.count>next.length)visibleBrushRows.remove(next.length,visibleBrushRows.count-next.length)
-        groupedModel=next
-        Qt.callLater(()=>{presetList.contentY=Math.min(keepY,Math.max(0,presetList.contentHeight-presetList.height))})
+        visibleBrushRows.synchronize(next)
+        Qt.callLater(restoreScroll, keepY)
+    }
+    function restoreScroll(keepY) {
+        presetList.contentY=Math.min(keepY,Math.max(0,presetList.contentHeight-presetList.height))
     }
     function moveBrushItems(kind,id,parentId,index) {
         if(isBrushItemSelected(kind,id) && library.selectedBrushItems.length>1)return library.moveSelectedItemsToGroupAt(parentId,index)
@@ -174,22 +212,44 @@ ColumnLayout {
         return true
     }
     spacing:4
-    ListModel {id:visibleBrushRows;dynamicRoles:true}
+    PanelRowModel {id:visibleBrushRows}
     RowLayout {
         Layout.fillWidth:true
-        Label {text:"大小";color:Theme.text;font.pixelSize:9;Layout.fillWidth:true}
-        CompactSpinBox {objectName:"libraryBrushSize";from:1;to:2000;editable:true;implicitWidth:76;implicitHeight:20;value:Math.round(root.library.radius*2);onValueModified:root.library.radius=value/2}
+        Label {id:valueCaption; text:"大小";color:Theme.text;font.pixelSize:9;Layout.fillWidth:true}
+        CompactSpinBox {scrubLabel: valueCaption; objectName:"libraryBrushSize";from:1;to:2000;editable:true;implicitWidth:76;implicitHeight:20;value:Math.round(root.library.radius*2);onValueModified:root.library.radius=value/2}
         Label {text:"px";color:Theme.muted;font.pixelSize:8}
     }
     MappedSlider {objectName:"brushLibrarySizeSlider";Layout.fillWidth:true;from:1;to:2000;exponential:true;value:root.library.radius*2;onMoved:root.library.radius=editedValue/2}
-    TextField {id:search;objectName:"brushSearch";Layout.fillWidth:true;implicitHeight:22;font.pixelSize:9;placeholderText:"搜索画笔";color:Theme.text;background:Rectangle {color:Theme.input;border.color:Theme.line} onTextChanged:root.refreshGroupedItems();onAccepted:root.finishSearch(false);Keys.onEscapePressed:event=>{root.finishSearch(true);event.accepted=true}}
-    Label {objectName:"brushImportSummary";textFormat:Text.PlainText;text:PaintClient.brushImportMessage;visible:text.length>0;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:9;color:Theme.muted}
-    RowLayout {Icon {name:"folder";width:14;height:14} Label {text:"基础与自定义画笔";font.pixelSize:9;color:Theme.text}}
+    component SectionRule: Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 1
+        Layout.leftMargin: -root.panelInset
+        Layout.rightMargin: -root.panelInset
+        color: Theme.input
+    }
+    PanelSearchField {
+        id: search
+        objectName: "brushSearch"
+        Layout.fillWidth: true
+        placeholderText: "搜索笔刷"
+        rowCount: visibleBrushRows.count
+        onTextChanged: root.refreshGroupedItems()
+        onAccepted: root.finishSearch(false)
+        Keys.onEscapePressed: event=>{root.finishSearch(true);event.accepted=true}
+    }
+    SectionRule { Layout.topMargin: 2 }
     ListView {
-        objectName:"brushPresetList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:2
+        Layout.topMargin: -root.spacing
+        Layout.bottomMargin: -root.spacing
+        objectName:"brushPresetList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:0
+        Layout.rightMargin: -root.panelInset
+        Layout.leftMargin: -root.panelInset
+        readonly property color listBase: Theme.listBase
+        Rectangle {parent:presetList;anchors.fill:parent;z:-1;color:presetList.listBase}
         id:presetList;interactive:!root.draggingBrush;model:visibleBrushRows
-        onContentYChanged:{root.cancelVisiblePreviews();visiblePreviewDelay.restart()}
-        onHeightChanged:visiblePreviewDelay.restart()
+        onContentYChanged:visiblePreviewDelay.start()
+        onHeightChanged:visiblePreviewDelay.start()
+        onCountChanged:visiblePreviewDelay.start()
         property var panel:root
         delegate:Rectangle {
             id:brushRow
@@ -197,9 +257,14 @@ ColumnLayout {
             readonly property var modelData:entry
             property var panel:root
             objectName:modelData.kind==="group"?"brushGroup:"+modelData.id:"brushPreset:"+modelData.id
-            width:ListView.view.width;height:modelData.kind==="group"?30:58
-            color:root.isBrushItemSelected(modelData.kind,modelData.id)?Theme.selected:modelData.kind==="group"?Theme.strip:Theme.surface
-            border.color:Theme.line
+            readonly property real inset: root.panelInset + Math.min(modelData.depth*18, Math.max(0,ListView.view.width-88))
+            x:inset
+            width:Math.max(1,ListView.view.width-brushScroll.width-inset);height:modelData.kind==="group"?25:49
+            readonly property bool selectedRow: root.isBrushItemSelected(modelData.kind,modelData.id)
+            HoverHandler { id: brushHover }
+            radius: 0
+            color: selectedRow ? Theme.selected : brushHover.hovered ? Theme.hover : modelData.kind==="group" ? Theme.documentStrip : presetList.listBase
+            Rectangle {anchors.bottom:parent.bottom;width:parent.width;height:1;color:Theme.documentStrip}
             property int dropPlacement:0
             property point dropPoint
             function updateDrop(d){
@@ -210,21 +275,46 @@ ColumnLayout {
                 } else dropPlacement=d.y<height/2?1:2
             }
             visible:modelData.kind==="group" || root.presetById(modelData.id).id!==undefined
-            Image {id:rowPreview;visible:modelData.kind!=="group";anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.leftMargin:4+modelData.depth*14;anchors.rightMargin:4;anchors.topMargin:4;height:35;source:modelData.kind==="group"?"":root.presetById(modelData.id).preview;fillMode:Image.PreserveAspectFit;asynchronous:true}
-            Text {id:groupLabel;objectName:"brushGroupName:"+modelData.id;visible:modelData.kind==="group" && root.renameGroupId!==modelData.id;x:30+modelData.depth*14;y:0;width:parent.width-x-8;height:30;textFormat:Text.PlainText;text:modelData.name||"";color:Theme.text;font.pixelSize:10;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}
-            TextField {
-                objectName:"brushGroupNameEditor:"+modelData.id;z:3
-                visible:modelData.kind==="group" && root.renameGroupId===modelData.id
-                x:groupLabel.x;y:2;width:groupLabel.width;height:26;maximumLength:80;selectByMouse:true;font.pixelSize:10
-                function finish(commit){if(root.renameGroupId!==modelData.id)return;root.renameGroupId="";if(commit && text.trim().length)root.library.renameGroup(modelData.id,text);root.forceActiveFocus()}
-                onVisibleChanged:if(visible){text=modelData.name;Qt.callLater(()=>{if(visible){forceActiveFocus();selectAll()}})}
+            Image {id:rowPreview;visible:modelData.kind!=="group";anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.leftMargin:4;anchors.rightMargin:4;anchors.topMargin:0;height:34;smooth:true;mipmap:true;source:modelData.kind==="group"?"":root.presetById(modelData.id).preview;fillMode:Image.PreserveAspectFit;asynchronous:true}
+            Text {id:groupLabel;objectName:"brushGroupName:"+modelData.id;visible:modelData.kind==="group" && !inlineName.visible;x:36;y:0;width:parent.width-x-8;height:25;textFormat:Text.PlainText;text:modelData.name||"";color:Theme.text;font.pixelSize:10;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}
+            CompactTextField {
+                id: inlineName
+                readonly property bool folder: brushRow.modelData.kind==="group"
+                readonly property string key: root.itemKey(brushRow.modelData.kind,brushRow.modelData.id)
+                objectName:(folder?"brushGroupNameEditor:":"brushPresetNameEditor:")+brushRow.modelData.id
+                z:3; visible:root.renameKey===key
+                x:folder ? groupLabel.x-3 : 3
+                y:folder ? 2 : parent.height-height-1
+                width:Math.max(1,parent.width-x-4); height:folder ? 21 : 17
+                maximumLength:80; selectByMouse:true; font.pixelSize:folder ? 10 : 9
+                horizontalAlignment:Text.AlignLeft; verticalAlignment:Text.AlignVCenter
+                topPadding:0; bottomPadding:0
+                selectedTextColor:Theme.primaryButton; selectionColor:Theme.input
+                function finish(commit) {
+                    if(root.renameKey!==key)return
+                    const value=text.trim()
+                    const idToRename=brushRow.modelData.id
+                    const changed = value !== (folder ? brushRow.modelData.name : root.presetById(idToRename).name)
+                    root.clearRename()
+                    if(activeFocus)root.forceActiveFocus()
+                    if(!commit || !value.length || !changed)return
+                    if(folder)root.library.renameGroup(idToRename,value)
+                    else root.library.rename(idToRename,value)
+                }
+                onVisibleChanged:if(visible) {
+                    root.nameEditor=inlineName
+                    text=folder ? brushRow.modelData.name : root.presetById(brushRow.modelData.id).name
+                    Qt.callLater(()=>{if(visible){forceActiveFocus();selectAll()}})
+                }
+                Component.onDestruction: if(root.nameEditor===inlineName)root.clearRename()
                 onAccepted:finish(true)
                 onActiveFocusChanged:if(!activeFocus && visible)finish(true)
                 Keys.onEscapePressed:event=>{finish(false);event.accepted=true}
             }
-            Text {visible:modelData.kind==="group";x:8+modelData.depth*14;width:20;height:30;text:root.isGroupCollapsed(modelData.id)?"▸":"▾";color:Theme.text;verticalAlignment:Text.AlignVCenter}
-            MouseArea {objectName:"brushGroupToggle:"+modelData.id;z:2;visible:modelData.kind==="group";x:6+modelData.depth*14;width:22;height:30;onClicked:root.toggleGroup(modelData.id)}
-            Text {visible:modelData.kind!=="group";x:6+modelData.depth*14;y:40;width:parent.width-x-6;textFormat:Text.PlainText;text:root.presetById(modelData.id).name||"";color:Theme.text;font.pixelSize:9;elide:Text.ElideRight}
+            Icon {visible:modelData.kind==="group";name:"folder";x:16;y:6;width:13;height:13;color:Theme.text}
+            Icon {visible:modelData.kind==="group";x:2;y:7;width:11;height:11;name:"down";rotation:root.isGroupCollapsed(modelData.id)?-90:0;color:Theme.muted}
+            MouseArea {objectName:"brushGroupToggle:"+modelData.id;z:2;visible:modelData.kind==="group";x:0;width:33;height:25;onClicked:root.toggleGroup(modelData.id)}
+            Text {visible:modelData.kind!=="group" && !inlineName.visible;x:6;y:32;width:parent.width-x-6;textFormat:Text.PlainText;text:root.presetById(modelData.id).name||"";color:Theme.text;font.pixelSize:9;elide:Text.ElideRight}
             MouseArea {
                 anchors.fill:parent;acceptedButtons:Qt.LeftButton|Qt.RightButton
                 preventStealing:true
@@ -235,7 +325,7 @@ ColumnLayout {
                 onPositionChanged:function(mouse){if(pressed && (pressedButtons&Qt.LeftButton) && !dragging && Math.abs(mouse.x-origin.x)+Math.abs(mouse.y-origin.y)>8){dragging=true;suppressClick=true;if(!brushRow.panel.isBrushItemSelected(modelData.kind,modelData.id))brushRow.panel.handleBrushClick(modelData,Qt.NoModifier);brushRow.panel.draggingBrush=true;brushRow.panel.draggedBrushKey=modelData.kind+":"+modelData.id;PaintClient.beginBrushDrag(brushRow.panel.draggedBrushKey);brushRow.panel.draggedBrushKey="";brushRow.panel.draggingBrush=false;brushRow.panel.draggedBrushKey="";brushRow.panel.dragViewportY=-1}}
                 onReleased:function(){dragging=false;brushRow.panel.draggingBrush=false;brushRow.panel.draggedBrushKey="";brushRow.panel.dragViewportY=-1}
                 onCanceled:function(){dragging=false;brushRow.panel.draggingBrush=false;brushRow.panel.draggedBrushKey="";brushRow.panel.dragViewportY=-1}
-                onDoubleClicked:function(mouse){if(mouse.button!==Qt.LeftButton || suppressClick)return;if(modelData.kind==="group" && mouse.x>=groupLabel.x)brushRow.panel.beginRenameGroup(modelData.id);else if(modelData.kind==="preset")brushRow.panel.beginRenamePreset(modelData.id)}
+                onDoubleClicked:function(mouse){if(mouse.button!==Qt.LeftButton || suppressClick)return;if(modelData.kind==="group" && mouse.x>=groupLabel.x)brushRow.panel.beginRenameGroup(modelData.id);else if(modelData.kind==="preset")root.renameKey=root.itemKey("preset",modelData.id)}
                 onClicked:function(mouse) {
                     if(suppressClick){suppressClick=false;return}
                     if(mouse.button===Qt.RightButton) {
@@ -275,17 +365,27 @@ ColumnLayout {
                 function onPresetChanged(id){if(id===brushRow.modelData.id)rowPreview.source=brushRow.panel.library.presetInfo(id).preview||""}
                 function onPresetsChanged(){Qt.callLater(()=>{rowPreview.source=brushRow.modelData.kind==="group"?"":brushRow.panel.presetById(brushRow.modelData.id).preview||""})}
             }
-            Component.onCompleted:visiblePreviewDelay.restart()
+            Component.onCompleted:visiblePreviewDelay.start()
         }
         WheelHandler {
             objectName:"brushListWheel"
             enabled:root.draggingBrush
             onWheel:function(event){const step=event.pixelDelta.y!==0?event.pixelDelta.y:event.angleDelta.y*.5;presetList.contentY=Math.max(0,Math.min(Math.max(0,presetList.contentHeight-presetList.height),presetList.contentY-step));event.accepted=true}
         }
-        ScrollBar.vertical:ScrollBar {width:6}
+        ScrollBar.vertical:ScrollBar {
+            id: brushScroll
+            width:11; padding:2; z:5; policy:ScrollBar.AlwaysOn
+            minimumSize:Math.min(1,18/Math.max(1,height))
+            background:Rectangle {color:Theme.documentStrip}
+            contentItem:Rectangle {
+                radius:2
+                color:brushScroll.pressed || brushScroll.hovered ? Theme.muted : Theme.disabled
+                visible:brushScroll.size<1
+            }
+        }
         DropArea {
             objectName:"brushEmptyDrop";x:0;y:Math.max(0,presetList.contentHeight-presetList.contentY)
-            width:presetList.width;height:Math.max(0,presetList.height-y)
+            width:Math.max(0,presetList.width-brushScroll.width);height:Math.max(0,presetList.height-y)
             keys:["application/x-drawverse-brush"]
             Rectangle {anchors.fill:parent;color:parent.containsDrag?Theme.selected:"transparent"}
             onDropped:function(drop){presetList.panel.dropToRoot(drop)}
@@ -295,12 +395,13 @@ ColumnLayout {
         interval:60;repeat:true;running:root.draggingBrush && root.dragViewportY>=0
         onTriggered:{const delta=root.dragViewportY<20?-16:root.dragViewportY>presetList.height-20?16:0;if(delta)presetList.contentY=Math.max(0,Math.min(Math.max(0,presetList.contentHeight-presetList.height),presetList.contentY+delta))}
     }
+    SectionRule {}
     RowLayout {
         Item {Layout.fillWidth:true}
-        IconButton {objectName:"importBrushPackage";glyph:"folder";tooltip:"导入 VBR / ABR 笔刷包";implicitHeight:22;enabled:!PaintClient.brushFileBusy;onClicked:importDialog.open()}
-        IconButton {glyph:"plus";tooltip:"保存当前设置为新画笔";implicitHeight:22;onClicked:saveDialog.open()}
-        IconButton {objectName:"createBrushGroup";glyph:"folder";tooltip:"创建组";implicitHeight:22;onClicked:root.createSelectedGroup()}
-        IconButton {glyph:"trash";tooltip:"删除自定义画笔";implicitHeight:22;enabled:!!root.presetById(root.library.selectedId).id && !root.presetById(root.library.selectedId).builtin;onClicked:root.library.remove(root.library.selectedId)}
+        IconButton {objectName:"importBrushPackage";glyph:"importBrush";tooltip:"导入 VBR / ABR 笔刷包";implicitHeight:20;implicitWidth:25;padding:2;enabled:!PaintClient.brushFileBusy;onClicked:importDialog.open()}
+        IconButton {glyph:"plus";tooltip:"保存当前设置为新画笔";implicitHeight:20;implicitWidth:25;padding:2;onClicked:saveDialog.open()}
+        IconButton {objectName:"createBrushGroup";glyph:"folder";tooltip:"创建组";implicitHeight:20;implicitWidth:25;padding:2;onClicked:root.createSelectedGroup()}
+        IconButton {glyph:"trash";tooltip:"删除自定义画笔";implicitHeight:20;implicitWidth:25;padding:2;enabled:!!root.presetById(root.library.selectedId).id && !root.presetById(root.library.selectedId).builtin;onClicked:root.library.remove(root.library.selectedId)}
     }
     GlassMenu {
         id:groupMenu
@@ -315,7 +416,7 @@ ColumnLayout {
         GlassMenuItem {text:"新建子组";onTriggered:{root.groupSelectedMode=false;root.groupParentId=root.contextGroupId;groupName.text="";groupDialog.title="新建子组";groupDialog.open()}}
         GlassMenuItem {text:"重命名";onTriggered:root.beginRenameGroup(root.contextGroupId)}
         GlassMenuItem {text:root.library.selectedBrushItems.length>1?"导出选中笔刷":"导出该组笔刷";onTriggered:root.beginSelectionExport()}
-        MenuSeparator {}
+        MenuRule {}
         GlassMenuItem {text:"移动到根目录";onTriggered:root.library.moveGroupToGroup(root.contextGroupId,"")}
         GlassMenu {
             title:"移动到组"
@@ -327,12 +428,12 @@ ColumnLayout {
                 GlassMenuItem {
                     required property var modelData
                     text:modelData.name
-                    visible:modelData.id!==root.contextGroupId && !root.groupContains(root.contextGroupId,modelData.id)
+                    visible:!root.blockedGroupTargets.has(modelData.id)
                     onTriggered:root.library.moveGroupToGroup(root.contextGroupId,modelData.id)
                 }
             }
         }
-        MenuSeparator {}
+        MenuRule {}
         GlassMenuItem {text:"解散组";onTriggered:root.library.ungroup(root.contextGroupId)}
         GlassMenuItem {text:"删除组及内容";onTriggered:root.library.removeGroup(root.contextGroupId,true)}
     }
@@ -346,7 +447,7 @@ ColumnLayout {
             onObjectRemoved:(index,object)=>presetMenu.removeItem(object)
         }
         GlassMenuItem {text:root.library.selectedBrushItems.length>1?"导出选中笔刷":"导出该笔刷";onTriggered:root.beginSelectionExport()}
-        MenuSeparator {}
+        MenuRule {}
         GlassMenuItem {text:"画笔库根目录";onTriggered:root.library.movePresetToGroup(root.contextPresetId,"")}
         GlassMenu {
             title:"移动到组"
@@ -362,13 +463,6 @@ ColumnLayout {
             }
         }
         }
-    }
-    PanelDialog {
-        anchorItem:root
-        id:renameDialog;objectName:"renameBrushDialog";title:"重命名画笔";modal:true;standardButtons:Dialog.Ok|Dialog.Cancel
-        contentItem:TextField {id:renameName;objectName:"renameBrushName";placeholderText:"画笔名称";maximumLength:80;selectByMouse:true;onAccepted:renameDialog.accept()}
-        onOpened:{renameName.forceActiveFocus();renameName.selectAll()}
-        onAccepted:root.library.rename(root.renamePresetId,renameName.text)
     }
     PanelDialog {
         anchorItem:root
@@ -404,8 +498,8 @@ ColumnLayout {
     FileDialog {id:exportDialog;title:"导出画笔 VBR";fileMode:FileDialog.SaveFile;defaultSuffix:"vbr";nameFilters:["DrawVerse 笔刷 (*.vbr)"];onAccepted:PaintClient.exportSelectedBrushes(selectedFile,root.includeExportSource)}
     Timer {id:previewDelay;interval:100;onTriggered:root.library.requestPreview(root.library.selectedId)}
     Timer {id:visiblePreviewDelay;interval:75;onTriggered:root.requestVisiblePreviews()}
-    Connections {target:root.library;function onSettingsChanged(){previewDelay.restart()}function onPresetChanged(id){root.presetLookup[id]=Object.assign({},root.library.presetInfo(id));visiblePreviewDelay.restart()}function onPreviewChanged(id,image){if(root.presetLookup[id])root.presetLookup[id].preview=image}function onPresetsChanged(){root.refreshPresets();root.groupMenuGroups=(root.library.organization&&root.library.organization.groups)||[];root.refreshGroupedItems();visiblePreviewDelay.restart()}}
-    onVisibleChanged:{if(visible)visiblePreviewDelay.restart();else root.cancelVisiblePreviews()}
-    Component.onCompleted:{root.refreshPresets();root.groupMenuGroups=(root.library.organization&&root.library.organization.groups)||[];root.refreshGroupedItems();visiblePreviewDelay.restart()}
+    Connections {target:root.library;function onSettingsChanged(){previewDelay.restart()}function onPresetChanged(id){root.presetLookup[id]=Object.assign({},root.library.presetInfo(id));visiblePreviewDelay.start()}function onPreviewChanged(id,image){if(root.presetLookup[id])root.presetLookup[id].preview=image}function onPresetsChanged(){root.refreshPresets();root.refreshGroupedItems();visiblePreviewDelay.start()}}
+    onVisibleChanged:{if(visible)visiblePreviewDelay.start();else root.cancelVisiblePreviews()}
+    Component.onCompleted:{root.refreshPresets();root.refreshGroupedItems();visiblePreviewDelay.start()}
     Component.onDestruction:root.cancelVisiblePreviews()
 }

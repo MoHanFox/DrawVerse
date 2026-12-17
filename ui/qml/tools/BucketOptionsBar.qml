@@ -10,20 +10,16 @@ RowLayout {
     required property var client
     spacing:8
     Icon {objectName:"bucketOptionsIcon";name:"bucket";Layout.preferredWidth:17;Layout.preferredHeight:17}
-    Label {text:"不透明度：";color:Theme.muted}
-    CompactSlider {
-        objectName:"bucketOpacityInlineSlider";from:0;to:100;stepSize:1;snapMode:Slider.SnapAlways
-        Layout.preferredWidth:90;value:Math.round(root.client.bucketOpacity*100)
-        onMoved:root.client.bucketOpacity=Math.round(value)/100
-        tooltip:"控制填充颜色的不透明度。"
-    }
-    LayerPercent {
+    Label {text:"油漆桶";color:Theme.text;font.pixelSize:10}
+    Rectangle {Layout.preferredWidth:1;Layout.preferredHeight:22;color:Theme.line}
+    Label {id:percentCaption;text:"不透明度";color:Theme.muted}
+    LayerPercent {scrubLabel:percentCaption;
         tooltip:"控制填充颜色的不透明度。";objectName:"bucketOpacity";fraction:root.client.bucketOpacity
-        Layout.preferredWidth:80;Layout.preferredHeight:24
+        Layout.preferredWidth:70;Layout.preferredHeight:24
         onCommitted:fraction=>root.client.bucketOpacity=fraction
     }
-    Label {text:"容差：";color:Theme.muted}
-    CompactSpinBox {
+    Label {id:valueCaption; text:"容差：";color:Theme.muted}
+    CompactSpinBox {scrubLabel: valueCaption;
         tooltip:"容差越大，可匹配的颜色差异越大（0–255）。";objectName:"bucketTolerance";from:0;to:255;editable:true
         value:root.client.bucketTolerance
         Layout.preferredWidth:60;Layout.preferredHeight:24

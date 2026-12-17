@@ -137,8 +137,9 @@ Rectangle {
                             required property string modelData
                             objectName: "panelTab:"+modelData
                             width: Math.max(38,label.implicitWidth+16); height: tabRow.height
-                            color:root.groupData.panels.length===1?"transparent":root.selected===modelData?Theme.surface:Theme.tabInactive
+                            color:root.groupData.panels.length===1?"transparent":root.selected===modelData?Theme.surface:tabHover.hovered?Theme.hover:Theme.tabInactive
                             radius:root.groupData.panels.length>1?Theme.panelTabRadius:0
+                            HoverHandler { id: tabHover }
                             // Only the top corners round; the active tab joins its content.
                             Rectangle {anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom;height:parent.radius;color:parent.color}
                             Text { id:label; anchors.centerIn: parent; text: Workspace.panelDefinition(modelData).title; color: root.selected===modelData ? "#eeeeee" : Theme.muted; font.pixelSize: 9 }
@@ -191,7 +192,7 @@ Rectangle {
                     objectName: "panelOperationsMenu:"+root.groupData.id
                     GlassMenuItem { text: "浮动当前面板"; onTriggered: Qt.callLater(() => Workspace.detachPanel(root.groupData.id,root.selected)) }
                     GlassMenuItem { text: root.groupData.location==="floating" ? "返回工作区" : "浮动整个面板组"; onTriggered: Qt.callLater(() => { if(root.groupData.location==="floating") Workspace.returnGroup(root.groupData.id); else Workspace.detachGroup(root.groupData.id) }) }
-                    MenuSeparator {}
+                    MenuRule {}
                     GlassMenuItem { text: "折叠为图标"; onTriggered: {root.dismissRequested();Workspace.setColumnCollapsed(root.groupData.id,true)} }
                     GlassMenuItem { text: "关闭当前面板"; onTriggered: Qt.callLater(() => Workspace.hidePanel(root.groupData.id,root.selected)) }
                     GlassMenuItem { text: "关闭面板组"; onTriggered: Qt.callLater(() => Workspace.hidePanel(root.groupData.id)) }

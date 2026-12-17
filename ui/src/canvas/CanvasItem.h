@@ -35,6 +35,7 @@ class CanvasItem : public QQuickItem {
     Q_PROPERTY(QColor previousSampleColor READ previousSampleColor NOTIFY brushCursorChanged)
     Q_PROPERTY(QPointF cursorPosition READ cursorPosition NOTIFY brushCursorChanged)
     Q_PROPERTY(bool spacePanning READ spacePanning NOTIFY spacePanningChanged)
+    Q_PROPERTY(bool resizeNavigation MEMBER m_resizeNavigation)
     Q_PROPERTY(bool interactive READ interactive WRITE setInteractive NOTIFY interactiveChanged)
     Q_PROPERTY(qreal initialFitRatio READ initialFitRatio WRITE setInitialFitRatio NOTIFY viewChanged)
     Q_PROPERTY(QRectF selectionPreview READ selectionPreview NOTIFY selectionDragChanged)
@@ -82,6 +83,7 @@ public:
     Q_INVOKABLE void fitToView();
     Q_INVOKABLE void actualSize();
     Q_INVOKABLE void zoomBy(qreal factor);
+    Q_INVOKABLE void panBy(qreal dx, qreal dy);
     Q_INVOKABLE void captureLayoutPosition();
     Q_INVOKABLE void restoreLayoutPosition();
     /// Normalized drag rectangle; Shift constrains it to a square (circle for the ellipse tool).
@@ -176,6 +178,9 @@ private:
     bool m_moveWarmupPending=false;
     QRectF m_imageRegion;
     quint64 m_generation = 0;
+    bool m_residentEditing=true;
+    QSize m_displayDocumentSize,m_pendingDocumentSize;
+    quint64 m_sizeRevision=0;
     QTimer m_liquifyTimer;
     QTimer m_viewTimer;
     QTimer m_navigationTimer;
@@ -197,7 +202,7 @@ private:
     void setCursorSample(const InputSample &sample,const QPointingDevice *device,bool resetDirection=false);
     InputSample tabletSample(QTabletEvent *event,QPointF local) const;
     QPointer<const QPointingDevice> m_poseDevice;quint64 m_poseGeneration=0;
-    InputSample m_poseSample;BrushCursorPose m_pose;QPointF m_poseDirection;bool m_havePoseSample=false,m_poseDirectionKnown=false;QTimer m_poseRetry;
+    InputSample m_poseSample;BrushCursorPose m_pose;QPointF m_poseDirection,m_poseDirectionAnchor;bool m_havePoseSample=false,m_poseDirectionKnown=false;QTimer m_poseRetry;
     QPointF m_cursorPosition;
     bool m_cursorInside=false,m_capsLock=false;
     bool m_picking=false;
@@ -230,8 +235,10 @@ private:
     QCursor effectiveCursor() const;
     void refreshShortcutCursor();
     void applyShortcutCursor();
+    void syncWindowCursor();
     void updateCursorPoll();
     bool m_selecting = false;
+    bool m_resizeNavigation = false;
     bool m_interactive = true, m_space = false, m_panning = false, m_stroke = false, m_tablet = false, m_fitPending = true;
     QElapsedTimer m_clock;
 };

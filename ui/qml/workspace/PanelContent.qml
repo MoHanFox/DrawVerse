@@ -68,19 +68,19 @@ Item {
                             required property string modelData
                             required property int index
                             Layout.fillWidth: true; spacing: 3
-                            Label {text:modelData;color:Theme.muted;font.pixelSize:8;Layout.preferredWidth:7}
+                            Label {id:valueCaption; text:modelData;color:Theme.muted;font.pixelSize:8;Layout.preferredWidth:7}
                             HsvSlider {
                                 Layout.fillWidth: true; Layout.minimumWidth: 24
                                 axis:index;hue:wheel.hue;saturation:wheel.saturation;brightness:wheel.value
                                 value:index===0?wheel.hue:index===1?wheel.saturation:wheel.value
                                 onMoved:wheel.pickHsv(index===0?value:wheel.hue,index===1?value:wheel.saturation,index===2?value:wheel.value)
                             }
-                            CompactSpinBox {
+                            CompactSpinBox {scrubLabel: valueCaption;
                                 objectName:"hsvValue:"+modelData
                                 Layout.preferredWidth:30;implicitHeight:16;leftPadding:2;rightPadding:2;topPadding:0;bottomPadding:0;font.pixelSize:8
                                 from:0;to:index===0?360:100;editable:true
                                 value:Math.round((index===0?wheel.hue:index===1?wheel.saturation:wheel.value)*to)
-                                up.indicator.visible:false;down.indicator.visible:false
+
                                 onValueModified:wheel.pickHsv(index===0?value/360:wheel.hue,index===1?value/100:wheel.saturation,index===2?value/100:wheel.value)
                             }
                         }
@@ -106,9 +106,9 @@ Item {
             }
         }
     }
-    Component { id: brushLibrary; BrushLibraryPanel {canvasView:root.canvasView} }
+    Component { id: brushLibrary; BrushLibraryPanel {canvasView:root.canvasView;panelInset:5} }
     Component { id: brushPanel; BrushSettingsPanel {} }
-    Component { id: layersPanel; LayersPanel {canvasView:root.canvasView} }
+    Component { id: layersPanel; LayersPanel {canvasView:root.canvasView;panelInset:content.anchors.margins} }
     Component {
         id: historyPanel
         ColumnLayout {
@@ -132,12 +132,34 @@ Item {
                     property int depth:modelData.depth
                     width:ListView.view.width;height:24
                     objectName:"historyEntry:"+depth
-                    color:depth===PaintClient.undoDepth?Theme.selected:"transparent"
-                    Row {anchors.verticalCenter:parent.verticalCenter;x:5;spacing:7
-                        Icon {objectName:"historyIcon:"+depth;name:modelData.icon;width:12;height:12;color:depth>PaintClient.undoDepth?Theme.disabled:Theme.text}
-                        Text {objectName:"historyTitle:"+depth;text:modelData.title;color:depth>PaintClient.undoDepth?Theme.disabled:Theme.text;font.pixelSize:9}
+                    readonly property int steps: depth - PaintClient.undoDepth
+                    color: steps === 0 ? Theme.selected : jump.containsMouse ? Theme.hover : "transparent"
+                    Icon {
+                        objectName: "historyIcon:"+depth
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 7; width: 12; height: 12
+                        name: modelData.icon
+                        color: steps === 0 ? Theme.strongText : steps > 0 ? Theme.muted : Theme.text
                     }
-                    MouseArea {anchors.fill:parent;enabled:PaintClient.ready&&!PaintClient.drawing&&!PaintClient.fileBusy&&!PaintClient.layerEditBusy&&!PaintClient.liquifyBusy&&!PaintClient.transformBusy;onClicked:PaintClient.selectHistory(parent.depth)}
+                    Text {
+                        objectName: "historyTitle:"+depth
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 26; width: Math.max(0, parent.width-x-10)
+                        text: modelData.title; elide: Text.ElideRight
+                        color: steps === 0 ? Theme.strongText : steps > 0 ? Theme.muted : Theme.text
+                        font.pixelSize: 10
+                    }
+                    MouseArea {
+                        id: jump
+                        anchors.fill: parent
+                        enabled: PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy && !PaintClient.layerEditBusy && !PaintClient.liquifyBusy && !PaintClient.transformBusy
+                        hoverEnabled: true
+                        cursorShape: steps === 0 ? Qt.ArrowCursor : Qt.PointingHandCursor
+                        ToolTip.delay: 450
+                        ToolTip.visible: containsMouse && !pressed
+                        ToolTip.text: modelData.title+" · "+(steps === 0 ? "当前状态" : (steps < 0 ? "回退 " : "恢复 ")+Math.abs(steps)+" 步")
+                        onClicked: if (steps !== 0) PaintClient.selectHistory(parent.depth)
+                    }
                 }
                 ScrollBar.vertical:ScrollBar {}
             }

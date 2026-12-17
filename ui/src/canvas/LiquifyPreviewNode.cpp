@@ -28,7 +28,7 @@ class Material final : public QSGMaterial {
 public:
     std::array<std::shared_ptr<ResidentPreviewTextures>,2> sources{};
     std::array<float,4> identity{};
-    bool selected=false;
+    bool selected=false,meshPreview=false,meshNearest=false;
     bool focus=false,forward=false;
     Material(){setFlag(Blending);}
     QSGMaterialType *type() const override {static QSGMaterialType t;return &t;}
@@ -50,6 +50,7 @@ bool Shader::updateUniformData(RenderState &state,QSGMaterial *material,QSGMater
     const auto *m=static_cast<Material*>(material);const float selected=m->selected?1.f:0.f;
     for(const auto &source:m->sources)if(source)source->commit(state);
     std::memcpy(bytes->data()+72,&selected,4);std::memcpy(bytes->data()+80,m->identity.data(),16);
+    const float meshPreview=m->meshPreview?(m->meshNearest?2.f:1.f):0.f;std::memcpy(bytes->data()+76,&meshPreview,4);
     return true;
 }
 void Shader::updateSampledImage(RenderState &state,int binding,QSGTexture **texture,QSGMaterial *material,QSGMaterial *) {
@@ -67,18 +68,21 @@ LiquifyPreviewNode::LiquifyPreviewNode() {
 }
 bool LiquifyPreviewNode::sync(QQuickWindow *window,const LiquifyPreviewFrame &frame,const QRectF &rect) {
     auto *m=static_cast<Material*>(material());
-    if(m_source!=frame.sourceId){
-        auto current=ResidentPreviewTextures::acquire(window,frame);
-        if(!current)return false;
-        auto prepared=frame.prepared?ResidentPreviewTextures::acquire(window,*frame.prepared):nullptr;
-        if(frame.prepared && !prepared)return false;
+    const qreal density=rect.width()/std::max(1,frame.documentSize.width())*window->effectiveDevicePixelRatio();
+    auto current=ResidentPreviewTextures::acquire(window,frame,&frame,density);
+    if(!current)return false;
+    auto prepared=frame.prepared?ResidentPreviewTextures::acquire(window,*frame.prepared,&frame,density):nullptr;
+    if(frame.prepared && !prepared)return false;
+    if(m_source!=frame.sourceId || m->sources[0]!=current || m_samplingRevision!=current->samplingRevision){
         m->sources={std::move(current),std::move(prepared)};
-        m->selected=!frame.selection.isNull();m->identity=frame.identity;m_source=frame.sourceId;m_revision=0;markDirty(DirtyMaterial);
+        m_samplingRevision=m->sources[0]->samplingRevision;
+        m->selected=!frame.selection.isNull();m->meshPreview=frame.meshPreview;m->identity=frame.identity;m_source=frame.sourceId;m_revision=0;markDirty(DirtyMaterial);
     }
     if(m->forward!=frame.forward){m->forward=frame.forward;markDirty(DirtyMaterial);}
+    if(m->meshNearest!=frame.meshNearest){m->meshNearest=frame.meshNearest;markDirty(DirtyMaterial);}
     const bool sourceOnly=frame.focus || frame.forward;
     if(m->focus!=sourceOnly){m->focus=sourceOnly;markDirty(DirtyMaterial);}
-    if(m_revision==frame.revision && m_rect==rect && m_presentationDelta==frame.presentationDelta)return true;
+    if(m_revision==frame.revision && m_geometrySequence==frame.geometrySequence && m_rect==rect && m_presentationDelta==frame.presentationDelta)return true;
     InteractionTrace::Scope trace("move.render.adoptGeometry");
     if(trace.active)trace.event.value=double(frame.revision);
     InteractionTrace::point("move.render.source",double(frame.sourceId));
@@ -90,7 +94,9 @@ bool LiquifyPreviewNode::sync(QQuickWindow *window,const LiquifyPreviewFrame &fr
     auto *vertices=static_cast<Vertex*>(g->vertexData());
     const auto width=float(frame.documentSize.width()),height=float(frame.documentSize.height());
     for(int i=0;i<count;++i){const auto &v=frame.vertices[i];vertices[i]={float(rect.x()+v[0]/width*rect.width()),float(rect.y()+v[1]/height*rect.height()),v[2],v[3],v[0]/width,v[1]/height};}
-    if(resize){
+    // Transposing a rectangular mesh preserves both counts but changes row stride.
+    if(resize || m_columns!=frame.columns){
+        m_columns=frame.columns;
         auto *index=g->indexDataAsUInt();
         for(quint32 y=0;y+1<frame.rows;++y)for(quint32 x=0;x+1<frame.columns;++x){
             const quint32 a=y*frame.columns+x,b=a+1,c=a+frame.columns,d=c+1;
@@ -98,6 +104,6 @@ bool LiquifyPreviewNode::sync(QQuickWindow *window,const LiquifyPreviewFrame &fr
         }
         g->markIndexDataDirty();
     }
-    g->markVertexDataDirty();markDirty(DirtyGeometry);m_revision=frame.revision;m_rect=rect;m_presentationDelta=frame.presentationDelta;
+    g->markVertexDataDirty();markDirty(DirtyGeometry);m_revision=frame.revision;m_geometrySequence=frame.geometrySequence;m_rect=rect;m_presentationDelta=frame.presentationDelta;
     return true;
 }
