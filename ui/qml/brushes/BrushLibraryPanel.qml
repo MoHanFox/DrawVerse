@@ -71,13 +71,33 @@ ColumnLayout {
     property string renameKey:""
     property Item nameEditor: null
     property int panelInset: 0
-    TapHandler {
-        enabled: root.renameKey.length > 0
+    function cancelRename() {
+        nameEditor = null
+        renameKey = ""
+    }
+    // Observe the press before the ListView can grab it. Blank space does not take focus.
+    MouseArea {
+        id: renamePressObserver
+        parent: root.Window.window ? root.Window.window.contentItem : null
+        anchors.fill: parent
+        z: 10000
+        visible: root.visible && root.renameKey.length > 0
         acceptedButtons: Qt.LeftButton | Qt.RightButton
-        onPressedChanged: {
+        onPressed: mouse => {
+            mouse.accepted = false
             const editor = root.nameEditor
-            if (pressed && editor && !editor.contains(editor.mapFromItem(root, point.position)))
-                editor.finish(false)
+            if (editor) {
+                const local = editor.mapFromItem(renamePressObserver, mouse.x, mouse.y)
+                if (editor.contains(local)) return
+            }
+            root.cancelRename()
+        }
+    }
+    Connections {
+        target: root.Window.window
+        enabled: root.renameKey.length > 0
+        function onActiveChanged() {
+            if (!root.Window.window || !root.Window.window.active) root.cancelRename()
         }
     }
     function beginRenameGroup(id){renameKey=itemKey("group",id)}
@@ -270,8 +290,7 @@ ColumnLayout {
                     if(root.renameKey!==key)return
                     const value=text.trim()
                     const idToRename=brushRow.modelData.id
-                    root.nameEditor=null
-                    root.renameKey=""
+                    root.cancelRename()
                     if(activeFocus)root.forceActiveFocus()
                     if(!commit || !value.length)return
                     if(folder)root.library.renameGroup(idToRename,value)
@@ -282,6 +301,7 @@ ColumnLayout {
                     text=folder ? brushRow.modelData.name : root.presetById(brushRow.modelData.id).name
                     Qt.callLater(()=>{if(visible){forceActiveFocus();selectAll()}})
                 }
+                Component.onDestruction: if(root.nameEditor===inlineName)root.cancelRename()
                 onAccepted:finish(true)
                 onActiveFocusChanged:if(!activeFocus && visible)finish(false)
                 Keys.onEscapePressed:event=>{finish(false);event.accepted=true}
