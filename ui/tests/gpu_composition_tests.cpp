@@ -621,20 +621,33 @@ private slots:
             revision=client.revision();QVERIFY(client.setMaskLinked(mask,false));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());
             client.selectLayer(target);QTRY_VERIFY(client.activeLayer()==target && !client.layerEditBusy());
         }
-        if(grouped){revision=client.revision();QVERIFY(client.groupLayer(client.activeLayer(),"CPU transform closure"));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());}
+        if(grouped){revision=client.revision();QVERIFY(client.groupLayer(client.activeLayer(),"single raster folder"));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());}
         if(child){client.selectLayer(target);QTRY_VERIFY(client.activeLayer()==target && !client.layerEditBusy());}
         QQuickWindow window;window.resize(384,288);auto *canvas=new CanvasItem(window.contentItem());canvas->setSize({384,288});canvas->setClient(&client);canvas->setAcceptedMouseButtons(Qt::NoButton);
         window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));canvas->actualSize();
         const bool software=window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software;
         QTRY_VERIFY(client.frameRevision()==client.revision() && client.frameRegion()==canvas->prefetchedDocumentRect() && client.frame().size()==requestedPixels(*canvas,window));const auto original=client.frame();depth=client.undoDepth();
         if(!software)QTRY_VERIFY(client.compositionPacket() && canvas->compositionStatistics()["nodeRevision"].toULongLong()==client.revision());
-        const bool accelerated=(!grouped || child) && !software && canvas->compositionStatistics()["preciseTransform"].toInt()>0;
+        const bool accelerated=!software && canvas->compositionStatistics()["preciseTransform"].toInt()>0;
         const auto uploads=canvas->compositionStatistics()["uploads"].toULongLong();
         QVERIFY(client.beginTransform());QTRY_VERIFY(client.transformActive() && !client.transformBusy());
         QVERIFY(!client.residentPreview());
         auto points=client.transformPoints();for(int i=0;i<16;++i)points[i]=points[i].toPointF()+QPointF(18,9);
         const bool warp=tag=="child-warp";if(warp)points[5]=points[5].toPointF()+QPointF(6,-3);
-        revision=client.revision();QVERIFY(client.updateTransform(points,warp,2));QTRY_VERIFY(client.revision()>revision && client.frameRevision()==client.revision());
+        revision=client.revision();
+        const bool deferred=accelerated && (warp || tag=="group-closure");
+        const auto restoreReference=qScopeGuard([]{qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");});
+        if(deferred)qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","0");
+        QVERIFY(client.updateTransform(points,warp,2));
+        if(deferred){
+            QVERIFY(client.compositionPacket() && client.compositionPacket()->transform);
+            QTRY_COMPARE(canvas->compositionStatistics()["nodeGeometry"].toULongLong(),client.compositionPacket()->geometrySequence);
+            QCOMPARE(client.revision(),revision);
+            qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");
+            QVERIFY(client.checkpointTransform());
+            QTRY_VERIFY(!client.transformBusy());
+        }
+        QTRY_VERIFY(client.revision()>revision && client.frameRevision()==client.revision());
         QVERIFY(client.frame()!=original);
         if(accelerated){
             QVERIFY(client.compositionPacket() && client.compositionPacket()->transform);

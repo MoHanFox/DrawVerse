@@ -1750,7 +1750,24 @@ bool PaintCoreClient::prepareCompositionMove(bool pick){
 }
 bool PaintCoreClient::prepareCompositionTransform(){
     if(!m_compositionPrecisionAvailable || selectionEnabled() || currentMoveTargets().size()!=1 || !prepareCompositionMove(false))return false;
-    const auto id=m_compositionEditTargets.front();
+    // Single-child folders share their raster leaf's bounds. Keep the actual
+    // folder selected for the core transaction and all history operations.
+    auto id=m_compositionEditTargets.front();
+    for(const auto &n:m_compositionEditBase->nodes)if(n.layer_id==id && n.kind==PAINT_COMPOSITION_GROUP){
+        QMultiHash<quint64,quint64> children;
+        QSet<quint64> folders;
+        for(const auto &entry:m_layers){
+            const auto layer=entry.toMap();
+            const auto key=layer.value("id").toULongLong();
+            children.insert(layer.value("parent").toULongLong(),key);
+            if(layer.value("group").toBool())folders.insert(key);
+        }
+        while(folders.contains(id)){
+            if(children.count(id)!=1){clearCompositionEdit();return false;}
+            id=children.take(id);
+        }
+        m_compositionEditTargets={id};break;
+    }
     for(const auto &node:m_compositionEditBase->nodes)if(node.layer_id==id && node.kind==0){
         if(node.mask_index<quint32(m_compositionEditBase->nodes.size())){
             const auto &mask=m_compositionEditBase->nodes[int(node.mask_index)];
@@ -1978,6 +1995,7 @@ void PaintCoreClient::requestViewport(int view, QRectF region, QSize pixels, boo
     if (!m_ready || m_closing || view < 0 || view > 1) return;
     if(view==1 && !m_requestingAutomaticOverview){
         if(m_overviewExplicit!=enabled)m_requests[view]=0;
+        if(enabled && m_compositionTransform)flushTransformGeometry();
         m_overviewExplicit=enabled;
         if(enabled)m_cpuViewSuppressed[view]=false;
     }
@@ -3127,12 +3145,22 @@ bool PaintCoreClient::updateTransform(const QVariantList &points,bool warp,int i
         }
         if(same)return true;
     }
+    // Submit immutable-source compositor geometry at history and sampling
+    // boundaries, just like the resident mesh path.
+    bool deferred=false;
+    if(m_compositionTransform && m_compositionMoveConfirmed && m_compositionDeviceAvailable &&
+       !m_compositionFinalFallback && !transformBusy() && !m_cpuSamplingRequired &&
+       !m_overviewExplicit && !m_eyedropperTool && gpuCompositionEnabled() &&
+       qEnvironmentVariableIntValue("DRAWVERSE_CPU_DISPLAY_REFERENCE")!=1){
+        refreshCompositionTransform(&geometry);
+        deferred=!m_compositionFinalFallback && m_compositionEditFrame && m_compositionEditFrame->transform;
+    }
     if(local){if(!refreshTransformMeshPreview(&geometry))return false;}
-    else if(!submitTransform(PAINT_TRANSFORM_UPDATE,&geometry))return false;
-    m_transformMeshDirty=local;
+    else if(!deferred && !submitTransform(PAINT_TRANSFORM_UPDATE,&geometry))return false;
+    m_transformMeshDirty=local || deferred;
     m_transformPoints=points;m_transformWarp=warp;m_transformInterpolation=interpolation;
     m_transformSkewH=geometry.skew_h;m_transformSkewV=geometry.skew_v;
-    refreshCompositionTransform(&geometry);if(!local)refreshTransformMeshPreview();
+    if(!deferred)refreshCompositionTransform(&geometry);if(!local && !deferred)refreshTransformMeshPreview();
     if(m_transformMeshPreview)emit frameChanged();emit transformChanged();return true;
 }
 bool PaintCoreClient::checkpointTransform(){return m_transformActive && !m_transformClosing && submitTransform(PAINT_TRANSFORM_CHECKPOINT);}
