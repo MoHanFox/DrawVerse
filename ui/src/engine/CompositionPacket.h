@@ -64,6 +64,7 @@ struct CompositionAdjustment {
 struct CompositionPacket {
     QMap<int,std::shared_ptr<const CompositionTransform>> parts;
     bool movingMask=false;
+    QByteArray selectionAlpha; // R32F, local to the initial transform bounds
     const CompositionTransform *part(int i) const {
         if(transform && transform->node==i)return transform.get();
         return parts.value(i).get();

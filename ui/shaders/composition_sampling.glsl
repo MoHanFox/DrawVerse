@@ -17,20 +17,29 @@ layout(std140,binding=0) uniform Parameters {
     dvec4 inverse0;
     dvec4 inverse1;
     dvec4 inverse2;
-    layout(offset=256) ivec4 page;
+    layout(offset=224) vec4 selectionBox;
+    vec4 selectionMode;
+    ivec4 page;
 };
 layout(binding=1) uniform sampler2D backdrop;
 layout(binding=2) uniform sampler2D atlas;
 layout(binding=3) uniform sampler2D sourceMap;
 layout(binding=4) uniform sampler2D maskMap;
+layout(binding=6) uniform sampler2D selectionMap;
 int sourceSlot(ivec2 tile){
     ivec2 page=tile-sourceOrigin.xy;int slot=-1;
     if(all(greaterThanEqual(page,ivec2(0))) && all(lessThan(page,textureSize(sourceMap,0))))slot=int(texelFetch(sourceMap,page,0).r)-1;
     return slot;
 }
 vec4 sourcePixel(ivec2 local,ivec2 tile,int slot){
-    if(slot>=0)return texelFetch(atlas,ivec2(slot%(textureSize(atlas,0).x/64),slot/(textureSize(atlas,0).x/64))*64+local-tile*64,0);
-    return all(greaterThanEqual(local,ivec2(0))) && all(lessThan(local,sourceInfo.zw))?vec4(1):vec4(0);
+    float coverage=1.0;
+    if(selectionMode.w>0.0){
+        ivec2 q=local+sourceInfo.xy-ivec2(selectionBox.xy);
+        if(any(lessThan(q,ivec2(0))) || any(greaterThanEqual(q,ivec2(selectionBox.zw))))return vec4(0);
+        if(selectionMode.w<1.5)coverage=texelFetch(selectionMap,q,0).r;
+    }
+    if(slot>=0)return coverage*texelFetch(atlas,ivec2(slot%(textureSize(atlas,0).x/64),slot/(textureSize(atlas,0).x/64))*64+local-tile*64,0);
+    return all(greaterThanEqual(local,ivec2(0))) && all(lessThan(local,sourceInfo.zw))?vec4(coverage):vec4(0);
 }
 vec4 sampleSource(ivec2 point){
     ivec2 local=point-sourceInfo.xy;

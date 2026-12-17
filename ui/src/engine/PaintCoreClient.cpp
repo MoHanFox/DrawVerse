@@ -65,7 +65,7 @@ struct BackendConnection {
     std::atomic_bool compositionPending{false};
     CompositionViewRequest compositionView;
     std::atomic_bool residentPreviewPending{false};
-    std::atomic_bool transformMeshAssets{false};
+    std::atomic_bool transformMeshAssets{false},requestTransformCoverage{false};
     std::atomic_bool transformSourcePairSupported{false};
     std::atomic<quint32> transformMaxEdge{0};
     std::atomic<quint64> transformMaxBytes{0};
@@ -494,7 +494,36 @@ public:
         // above must remain retryable, or poll() also stops delivering pixels.
         m_connection->metadataPending.store(true);
         InteractionTrace::point("move.worker.metadata.emit",double(info.completed_sequence));
-        emit metadata(info, layers,{{"dpi",canvasDpi},{"enabled",summary.enabled!=0},{"steps",steps},{"adjustmentHistogram",adjustmentHistogram}},history,{{"points",transformPoints},{"warp",transform.warp!=0},{"interpolation",transform.interpolation},{"skewH",transform.skew_h},{"skewV",transform.skew_v}},committedStrokes); m_publication = info.publication;m_strokeCommitCursor=info.completed_sequence;
+        QByteArray coverage;
+        if((info.flags&PAINT_SESSION_TRANSFORM) && m_connection->requestTransformCoverage.load()){
+            const auto &v=transform.points;
+            const QRect r=QRectF(v[0],v[1],v[6]-v[0],v[25]-v[1]).toAlignedRect();
+            const auto first=steps.isEmpty()?QVariantMap():steps.first().toMap();
+            const auto integral=[&](const char *key){
+                const auto value=first.value(key).toDouble();return value==std::floor(value);
+            };
+            const quint64 bytes=quint64(r.width())*r.height()*sizeof(float);
+            if(steps.size()==1 && first.value("shape").toInt()==PAINT_SELECTION_RECTANGLE &&
+               first.value("operation").toInt()==PAINT_SELECTION_REPLACE && first.value("feather").toDouble()==0 &&
+               ( !first.value("antialias").toBool() || (integral("x") && integral("y") && integral("width") && integral("height")))){
+                // A solid rectangle needs only its bounds, including Select All.
+                coverage=QByteArray(1,1);
+            }else if(!r.isEmpty() && quint32(std::max(r.width(),r.height()))<=m_connection->transformMaxEdge.load() &&
+                     bytes<=std::min(CompositionBudget::memoryBytes.load()/8,CompositionBudget::gpuBytes.load())){
+                coverage.resize(qsizetype(bytes));
+                const int rows=std::max(1,1048576/r.width());
+                for(int y=0;y<r.height();y+=rows){
+                    const int height=std::min(rows,r.height()-y);
+                    auto *dst=reinterpret_cast<float*>(coverage.data())+qsizetype(y)*r.width();
+                    const auto result=paint_session_selection_coverage(m_core,m_session,info.document_generation,
+                        info.revision,r.x(),r.y()+y,r.width(),height,dst,quint64(r.width())*height);
+                    if(result==PAINT_BUSY)return false;
+                    if(result!=PAINT_OK){coverage.clear();break;}
+                }
+            }
+            m_connection->requestTransformCoverage.store(false);
+        }
+        emit metadata(info, layers,{{"dpi",canvasDpi},{"enabled",summary.enabled!=0},{"steps",steps},{"adjustmentHistogram",adjustmentHistogram}},history,{{"coverage",coverage},{"points",transformPoints},{"warp",transform.warp!=0},{"interpolation",transform.interpolation},{"skewH",transform.skew_h},{"skewV",transform.skew_v}},committedStrokes); m_publication = info.publication;m_strokeCommitCursor=info.completed_sequence;
         return true;
     }
     void interactiveActivity(quint64 sequence){
@@ -1240,6 +1269,7 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         if(info.completed_sequence>=m_pendingLiquify) {m_pendingLiquify=0;m_liquifyCommitting=false;m_liquifyActive=(info.flags&PAINT_SESSION_LIQUIFY)!=0;}
         const bool publishedTransform=(info.flags&PAINT_SESSION_TRANSFORM)!=0;
         if(publishedTransform && !m_transformPublished){
+            m_transformCoverage=transform.value("coverage").toByteArray();
             m_transformInitialPoints=transform.value("points").toList();m_residentPreviewFloor=info.revision;
             m_transformInitialWarp=transform.value("warp").toBool();m_transformInitialInterpolation=transform.value("interpolation").toInt();
             m_transformInitialSkewH=transform.value("skewH").toDouble();m_transformInitialSkewV=transform.value("skewV").toDouble();
@@ -1731,7 +1761,7 @@ CompositionPacketPtr PaintCoreClient::compositionPacket()const{
     return m_compositionPacket;
 }
 void PaintCoreClient::clearCompositionEdit(){
-    m_compositionEditBase.reset();m_compositionEditFrame.reset();m_compositionEditTargets.clear();m_transformParts.clear();
+    m_compositionEditBase.reset();m_compositionEditFrame.reset();m_compositionEditTargets.clear();m_transformParts.clear();m_selectedComposition=false;m_transformCoverage.clear();m_connection->requestTransformCoverage.store(false);
     m_compositionFinalRevision=m_compositionBeginSequence=0;m_compositionMoveConfirmed=false;
     m_compositionTransform=m_compositionFinalFallback=false;m_compositionEditFallbackReason.clear();m_compositionTargetNs=0;
 }
@@ -1803,9 +1833,16 @@ static QRectF partBounds(const CompositionPacket &packet,int index){
 }
 
 bool PaintCoreClient::prepareCompositionTransform(){
-    if(!m_compositionPrecisionAvailable || selectionEnabled() || !prepareCompositionMove(false))return false;
+    if(!m_compositionPrecisionAvailable || !prepareCompositionMove(false))return false;
     const auto &nodes=m_compositionEditBase->nodes;
     QSet<quint64> selected(m_compositionEditTargets.begin(),m_compositionEditTargets.end());
+    // The core only cuts out a selection for a single raster root. A group
+    // or batch transforms its entire subtree even with a selection present.
+    if(selectionEnabled() && selected.size()==1){
+        for(const auto &node:nodes)if(node.kind==PAINT_COMPOSITION_RASTER && selected.contains(node.layer_id)){
+            m_selectedComposition=true;break;
+        }
+    }
     QMultiHash<quint64,quint64> children;
     for(const auto &entry:m_layers){
         const auto layer=entry.toMap();
@@ -1827,7 +1864,7 @@ bool PaintCoreClient::prepareCompositionTransform(){
         }
         if(n.mask_index<quint32(nodes.size())){
             const auto &mask=nodes[n.mask_index];
-            if(!(mask.reserved & PAINT_COMPOSITION_NODE_FIXED_MASK) && mask.visible && mask.opacity>0 &&
+            if(!m_selectedComposition && !(mask.reserved & PAINT_COMPOSITION_NODE_FIXED_MASK) && mask.visible && mask.opacity>0 &&
                (mask.tile_count || (mask.white_width && mask.white_height)))m_transformParts.insert(n.mask_index,{});
         }
     }
@@ -1937,6 +1974,21 @@ void PaintCoreClient::refreshCompositionTransform(const PaintTransform *geometry
        std::memcmp(&m_compositionEditFrame->transform->input,&input,sizeof(input))==0)return;
     const QRectF box(top,QSizeF(right.x()-top.x(),bottom.y()-top.y()));
     auto next=std::make_shared<CompositionPacket>(*m_compositionEditBase);
+    if(m_selectedComposition){
+        if(m_transformCoverage.isEmpty()){m_compositionFinalFallback=true;emit frameChanged();return;}
+        bool identity=!input.warp && input.interpolation==quint32(m_transformInitialInterpolation) &&
+            input.skew_h==m_transformInitialSkewH && input.skew_v==m_transformInitialSkewV;
+        for(int i=0;i<16 && identity;++i){
+            const auto p=m_transformInitialPoints[i].toPointF();
+            identity=input.points[i*2]==p.x() && input.points[i*2+1]==p.y();
+        }
+        // Recombining feathered halves with "over" is not an identity.
+        if(identity){
+            if(m_compositionEditFrame){m_compositionEditFrame.reset();emit frameChanged();}
+            return;
+        }
+        next->selectionAlpha=m_transformCoverage;
+    }
     auto prepare=[&](auto &t,int index){
         t->node=index;t->sourceBounds=box;t->geometry=input;
         if(box.isEmpty())return false;
@@ -2036,8 +2088,9 @@ void PaintCoreClient::setCompositionDevice(quint64 epoch,bool enabled){
     enabled=enabled && gpuCompositionEnabled() && !m_closing && m_ready && !m_transformActive && !m_liquifyActive && !m_layerMoveActive && !m_blendPreviewLayer;
     const QRectF targetRegion=m_requestedRegions[0];
     const QSize targetPixels=m_requestedPixels[0];
-    enabled=enabled && targetPixels.width()<=8192 && targetPixels.height()<=8192 &&
-        quint64(targetPixels.width())*targetPixels.height()<=CompositionBudget::viewPixels();
+    m_compositionViewportOverBudget=enabled && (targetPixels.width()>8192 || targetPixels.height()>8192 ||
+        quint64(targetPixels.width())*targetPixels.height()>CompositionBudget::viewPixels());
+    enabled=enabled && !m_compositionViewportOverBudget;
     {
         QMutexLocker lock(&m_connection->mutex);auto &view=m_connection->compositionView;
         if(view.epoch!=epoch || view.enabled!=enabled || view.retainSources!=retainSources || view.generation!=m_generation || view.region!=targetRegion || view.pixels!=targetPixels){
@@ -3190,6 +3243,7 @@ bool PaintCoreClient::beginTransform(){
     m_transformMeshPreview=preferTransformMeshPreview();
     m_connection->transformMeshAssets.store(m_transformMeshPreview);
     if(!m_transformMeshPreview)prepareCompositionTransform();
+    m_connection->requestTransformCoverage.store(m_compositionTransform && m_selectedComposition);
     m_compositionTransformCpu=planned && !m_compositionTransform && !m_transformMeshPreview;
     m_transformHandoff=(m_transformMeshPreview || m_compositionTransformCpu) && m_compositionPacket && m_compositionPacket->info.key.revision==m_revision ? m_compositionPacket : nullptr;
     if(submitTransform(PAINT_TRANSFORM_BEGIN))return true;

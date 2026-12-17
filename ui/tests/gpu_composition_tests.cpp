@@ -231,21 +231,26 @@ private slots:
         QVERIFY(client.finishAdjustment(false));QTRY_VERIFY(!client.adjustmentActive());
     }
     void configuredGpuBudgetFallsBackToCpu_data(){
-        QTest::addColumn<int>("side");QTest::newRow("small-fits")<<128;QTest::newRow("large-exceeds")<<2048;
+        QTest::addColumn<int>("side");QTest::newRow("small-fits")<<128;QTest::newRow("large-exceeds")<<2048;QTest::newRow("tight-pages")<<2049;QTest::newRow("below-minimum")<<2050;
     }
     void configuredGpuBudgetFallsBackToCpu(){
+        qputenv("DRAWVERSE_GPU_COMPOSITION","1");
         QFETCH(int,side);
         const auto oldMemory=CompositionBudget::memoryBytes.load(),oldCache=CompositionBudget::cacheBytes.load(),oldGpu=CompositionBudget::gpuBytes.load();
         auto restore=qScopeGuard([&]{CompositionBudget::memoryBytes=oldMemory;CompositionBudget::cacheBytes=oldCache;CompositionBudget::gpuBytes=oldGpu;});
         QTemporaryDir temp;const auto path=temp.filePath("prefs.ini");
-        {QSettings settings(path,QSettings::IniFormat);settings.setValue("performance/gpuMiB",64);settings.sync();}
+        {QSettings settings(path,QSettings::IniFormat);settings.setValue("performance/gpuMiB",side==2049?16:side==2050?1:64);settings.sync();}
         PaintCoreClient client(nullptr,path);QTRY_VERIFY(client.ready());client.newDocument(side,side);
         QTRY_VERIFY(client.documentWidth()==side && !client.layerEditBusy());
         QQuickWindow window;window.resize(256,256);auto *canvas=new CanvasItem(window.contentItem());canvas->setSize({256,256});canvas->setClient(&client);
         window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));canvas->actualSize();
         if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)QSKIP("D3D11 required");
-        if(side==128){
+        if(side!=2050){
+            QTRY_VERIFY(canvas->compositionStatistics()["nodeRequest"].toULongLong()>0);
             QTRY_COMPARE(canvas->compositionStatistics()["nodeRevision"].toULongLong(),client.revision());
+            const auto bytes=canvas->compositionStatistics()["textureBytes"].toULongLong();
+            QVERIFY(bytes>0 && bytes<=CompositionBudget::gpuBytes.load());
+            qInfo()<<"GPU composition bytes"<<bytes<<"budget"<<CompositionBudget::gpuBytes.load();
             QCOMPARE(canvas->compositionStatistics()["failures"].toInt(),0);
         }else{
             QTRY_VERIFY(canvas->compositionStatistics()["fallback"].toString().contains("budget"));
@@ -604,7 +609,7 @@ private slots:
     void nonNormalTransformUsesCpuFrame_data(){
         QTest::addColumn<bool>("grouped");QTest::newRow("root-blend")<<false;QTest::newRow("group-closure")<<true;
         QTest::newRow("child-fixed")<<true;QTest::newRow("child-warp")<<true;
-        QTest::newRow("linked")<<false;QTest::newRow("multi")<<true;QTest::newRow("multi-warp")<<true;
+        QTest::newRow("selected-rect")<<true;QTest::newRow("selected-warp")<<true;QTest::newRow("selected")<<true;QTest::newRow("linked")<<false;QTest::newRow("multi")<<true;QTest::newRow("multi-warp")<<true;
     }
     void nonNormalTransformUsesCpuFrame(){
         QFETCH(bool,grouped);
@@ -614,7 +619,7 @@ private slots:
         client.setBrushColor(Qt::red);client.setBrushRadius(12);auto depth=client.undoDepth();QVERIFY(client.beginStroke({{38,34},1}));client.endStroke();QTRY_COMPARE(client.undoDepth(),depth+1);
         auto revision=client.revision();QVERIFY(client.setLayerBlend(client.activeLayer(),3));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());
         const auto target=client.activeLayer();
-        const QByteArray tag=QTest::currentDataTag();const bool child=tag.startsWith("child");
+        const QByteArray tag=QTest::currentDataTag();const bool selected=tag.startsWith("selected");const bool child=tag.startsWith("child") || selected;
         const bool multi=tag.startsWith("multi");
         if(child || multi || tag=="linked"){
             QVERIFY(client.addMask(target));QTRY_VERIFY(client.activeLayer()!=target && !client.layerEditBusy());
@@ -631,6 +636,11 @@ private slots:
             revision=client.revision();QVERIFY(client.groupSelectedLayers("multi"));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());
         }else if(grouped){revision=client.revision();QVERIFY(client.groupLayer(client.activeLayer(),"single raster folder"));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());}
         if(child){client.selectLayer(target);QTRY_VERIFY(client.activeLayer()==target && !client.layerEditBusy());}
+        if(selected){
+            if(tag=="selected-rect"){QVERIFY(client.editSelection(QRectF(31,23,17,24),0,0));}
+            else{client.setSelectionFeather(3);QVERIFY(client.editSelectionPath({{32,22},{54,28},{40,48},{30,42}},0,false));}
+            QTRY_VERIFY(client.selectionEnabled() && !client.layerEditBusy());
+        }
         QQuickWindow window;window.resize(384,288);auto *canvas=new CanvasItem(window.contentItem());canvas->setSize({384,288});canvas->setClient(&client);canvas->setAcceptedMouseButtons(Qt::NoButton);
         window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));canvas->actualSize();
         const bool software=window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software;
@@ -644,7 +654,7 @@ private slots:
         const bool warp=tag.endsWith("warp");if(warp)points[5]=points[5].toPointF()+QPointF(6,-3);
         revision=client.revision();
         const bool deferred=accelerated && (multi || warp || tag=="group-closure");
-        const auto restoreReference=qScopeGuard([]{qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");});
+        const auto restoreReference=qScopeGuard([]{qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");qputenv("DRAWVERSE_GPU_COMPOSITION","1");});
         if(deferred)qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","0");
         QVERIFY(client.updateTransform(points,warp,2));
         if(deferred){
@@ -666,6 +676,7 @@ private slots:
         QVERIFY(client.frame()!=original);
         if(accelerated){
             QVERIFY(client.compositionPacket() && client.compositionPacket()->transform);
+            if(selected)QVERIFY(!client.compositionPacket()->selectionAlpha.isEmpty());
             if(multi || tag=="linked"){
                 QVERIFY(client.compositionPacket()->movingMask);
                 QCOMPARE(client.compositionPacket()->parts.size(),multi?2:1);

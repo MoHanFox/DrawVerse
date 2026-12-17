@@ -16,7 +16,7 @@
 
 #define PAINT_ABI_MAJOR 1
 
-#define PAINT_ABI_MINOR 97
+#define PAINT_ABI_MINOR 98
 
 #define PAINT_ABI_PATCH 0
 
@@ -3162,6 +3162,22 @@ PaintStatus paint_session_select_wand(struct PaintCore *core,
                                       struct PaintSession *session,
                                       const struct PaintWandSelection *request,
                                       uint64_t *out_sequence);
+
+/**
+ * Read one band of the published selection at document pixel centers.
+ * # Safety
+ * The caller must provide writable storage for capacity floats.
+ */
+PaintStatus paint_session_selection_coverage(struct PaintCore *core,
+                                             struct PaintSession *session,
+                                             uint64_t generation,
+                                             uint64_t revision,
+                                             int32_t left,
+                                             int32_t top,
+                                             uint32_t width,
+                                             uint32_t height,
+                                             float *output,
+                                             uint64_t capacity);
 
 /**
  * ABI 1.15: copied feather/path for the same publication as selection_step.

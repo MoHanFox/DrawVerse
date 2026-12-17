@@ -18,6 +18,7 @@ layout(binding=3) uniform sampler2D sourceMap;
 layout(binding=4) uniform sampler2D maskMap;
 layout(binding=5) uniform sampler2D coverageMap;
 layout(binding=6) uniform sampler2D adjustmentLut;
+layout(binding=7) uniform sampler2D originalMap;
 float adjustEncode(float v){return v<=.0031308?v*12.92:1.055*pow(v,1.0/2.4)-.055;}
 float adjustDecode(float v){return v<=.04045?v/12.92:pow((v+.055)/1.055,2.4);}
 vec4 lutEntry(int i){return texelFetch(adjustmentLut,ivec2(i%1024,i/1024),0);}
@@ -126,7 +127,16 @@ float maskSample(ivec2 point){
     return sampleSource(point,maskInfo,maskOrigin.xy,maskMap).a;
 }
 vec4 rasterSample(ivec2 point){
-    if((maskOrigin.w&1)!=0)return texelFetch(sourceMap,point-page.xy,0);
+    if((maskOrigin.w&1)!=0){
+        precise vec4 moved=texelFetch(sourceMap,point-page.xy,0);
+        if(adjustmentMode.w==0.0)return moved;
+        ivec2 q=point-ivec2(adjustmentSettings.xy);
+        float coverage=0.0;
+        if(all(greaterThanEqual(q,ivec2(0))) && all(lessThan(q,ivec2(adjustmentSettings.zw))))
+            coverage=adjustmentMode.w>1.5?1.0:texelFetch(adjustmentLut,q,0).r;
+        precise vec4 old=sampleSource(point,sourceInfo,sourceOrigin.xy,originalMap)*(1.0-coverage);
+        return moved+old*(1.0-moved.a);
+    }
     return adjustSource(sampleSource(point,sourceInfo,sourceOrigin.xy,sourceMap));
 }
 void main(){

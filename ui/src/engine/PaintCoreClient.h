@@ -356,7 +356,7 @@ public:
     void setTransformPreviewDevice(const std::shared_ptr<CompositionCounters> &device){m_transformPreviewDevice=device;}
     void setCompositionPrecisionAvailable(bool available){m_compositionPrecisionAvailable=available;}
     qint64 compositionTargetConfirmedNs()const{return m_compositionTargetNs;}
-    QString compositionFallback()const{return m_blendPreviewLayer?QStringLiteral("CPU: blend mode hover preview"):m_compositionTransformCpu?QStringLiteral("CPU: composition transform closure"):(m_compositionEditFallbackReason.isEmpty()?m_compositionFallback:m_compositionEditFallbackReason);}
+    QString compositionFallback()const{return m_compositionViewportOverBudget?QStringLiteral("CPU: composition viewport budget"):m_blendPreviewLayer?QStringLiteral("CPU: blend mode hover preview"):m_compositionTransformCpu?QStringLiteral("CPU: composition transform closure"):(m_compositionEditFallbackReason.isEmpty()?m_compositionFallback:m_compositionEditFallbackReason);}
     void setCompositionDevice(quint64 epoch,bool enabled);
     bool cpuDisplaySuppressed(int view=0)const{return m_cpuViewSuppressed[view==1?1:0];}
     void setCpuSamplingRequired(bool required){if(required && !flushTransformGeometry())return;if(required!=m_cpuSamplingRequired){m_cpuSamplingRequired=required;refreshCpuDisplayDemand();}}
@@ -576,6 +576,9 @@ private:
     CompositionPacketPtr m_adjustmentBase,m_adjustmentFrame;
     CompositionPacketPtr m_compositionPacket, m_transformHandoff;
     CompositionPacketPtr m_compositionEditBase,m_compositionEditFrame;
+    bool m_compositionViewportOverBudget=false;
+    bool m_selectedComposition=false;
+    QByteArray m_transformCoverage;
     QMap<int,QRectF> m_transformParts;
     QVector<quint64> m_compositionEditTargets;
     qint64 m_compositionTargetNs=0;
