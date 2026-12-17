@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Shapes
 import "../theme"
 
 CheckBox {
@@ -10,9 +11,33 @@ CheckBox {
     ToolTip.delay:1000;ToolTip.visible:hovered && tooltip.length>0;ToolTip.text:tooltip
     indicator:Rectangle {
         implicitWidth:13;implicitHeight:13;x:0;y:(root.height-height)/2
-        radius:2;color:root.checked?Theme.text:Theme.input;border.color:Theme.muted
-        opacity:root.enabled?1:0.5
-        Icon {anchors.fill:parent;anchors.margins:2;name:"check";color:Theme.input;visible:root.checked}
+        radius: 2.5
+        antialiasing: true
+        opacity: root.enabled ? 1 : 0.48
+        color: root.down ? Theme.controlEdge
+             : root.checked ? (root.hovered ? Theme.windowOutline : Theme.selected)
+             : root.hovered ? Theme.hover : Theme.field
+        border.color: root.visualFocus ? Theme.strongText
+                    : root.hovered ? Theme.text
+                    : root.checked ? Theme.muted : Theme.windowOutline
+        Behavior on color { ColorAnimation { duration: 85 } }
+        Shape {
+            id: tick
+            anchors.fill: parent
+            visible: root.checked
+            antialiasing: true
+            Component.onCompleted: if ("preferredRendererType" in tick) tick.preferredRendererType = Shape.CurveRenderer
+            ShapePath {
+                fillColor: "transparent"
+                strokeColor: Theme.strongText
+                strokeWidth: 1.45
+                capStyle: ShapePath.RoundCap
+                joinStyle: ShapePath.RoundJoin
+                startX: 3; startY: 6.6
+                PathLine { x: 5.5; y: 9 }
+                PathLine { x: 10; y: 4 }
+            }
+        }
     }
     contentItem:Text {text:root.text;font:root.font;color:root.enabled?Theme.text:Theme.disabled;leftPadding:19;verticalAlignment:Text.AlignVCenter}
 }
