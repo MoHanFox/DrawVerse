@@ -47,6 +47,9 @@ Item {
         eyedropper: "M14 4L20 10M13 8L17 4Q19 2 21 4Q23 6 21 8L17 12M15 6L18 9M14 9L4 19L3 22L6 21L17 10",
         undo: "M8 4L3 9L8 14M3 9H14Q21 9 21 16V20",
         redo: "M16 4L21 9L16 14M21 9H10Q3 9 3 16V20",
+        imageImport: "M13 4H3V21H21V14M3 17L9 11L14 16L17 13L21 17M19 2V11M15.5 7.5L19 11L22.5 7.5M9 7.5A1 1 0 1 1 7 7.5A1 1 0 1 1 9 7.5Z",
+        resetTip: "M4 4V10H10M4 10A8.5 8.5 0 1 1 5 17",
+        removeTexture: "M12 4H3V21H20V13M3 16L8 11L14 17L17 14L20 17M16 3L22 9M22 3L16 9",
         importBrush: "M12 3V15M7 10L12 15L17 10M4 14V20H20V14",
         folder: "M3 6H10L12 8H21V20H3ZM3 6V4H10L12 6H21V8",
         trash: "M3 6H21M9 6V3H15V6M5 6L6 21H18L19 6M10 10V17M14 10V17",
@@ -83,6 +86,11 @@ Item {
         scale: Math.min(root.width,root.height)/24
         Shape {
             anchors.fill: parent
+            id: glyphShape
+            Component.onCompleted: {
+                if (["imageImport","resetTip","removeTexture"].includes(root.name) && "preferredRendererType" in glyphShape)
+                    glyphShape.preferredRendererType = Shape.CurveRenderer
+            }
             ShapePath {
                 strokeColor:"transparent";strokeWidth:0
                 fillColor:root.name==="selectionSubtract"?root.color:"transparent"

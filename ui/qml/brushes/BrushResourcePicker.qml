@@ -8,6 +8,7 @@ ColumnLayout {
     id: root
     property string resource: ""
     property int resourceRole: 0
+    readonly property bool textureResource: resourceRole===1 || resourceRole===3 || resourceRole===4
     property bool expanded: false
     property bool showActions: true
     property string importName: ""
@@ -46,8 +47,8 @@ ColumnLayout {
         ColumnLayout {
             visible: root.showActions
             spacing: 2
-            IconButton {objectName:root.importName;glyph:"plus";enabled:!PaintClient.brushFileBusy;tooltip:"导入图片";onClicked:root.importRequested()}
-            IconButton {objectName:root.resetName;glyph:"minus";enabled:root.resource.length>0 && !PaintClient.brushFileBusy;tooltip:(root.resourceRole===1 || root.resourceRole===3 || root.resourceRole===4)?"移除纹理":"使用程序笔尖";onClicked:root.resetRequested()}
+            IconButton {objectName:root.importName;glyph:"imageImport";enabled:!PaintClient.brushFileBusy;tooltip:"导入图片";onClicked:root.importRequested()}
+            IconButton {objectName:root.resetName;glyph:root.textureResource?"removeTexture":"resetTip";enabled:root.resource.length>0 && !PaintClient.brushFileBusy;tooltip:root.textureResource?"移除纹理":"使用程序笔尖";onClicked:root.resetRequested()}
         }
     }
     GridView {
