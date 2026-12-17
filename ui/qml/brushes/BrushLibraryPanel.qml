@@ -12,8 +12,6 @@ ColumnLayout {
     objectName:"brushLibraryPanel"
     property bool draggingBrush:false
     property string draggedBrushKey:""
-    property string renamePresetId:""
-    function beginRenamePreset(id){const preset=presetById(id);if(!preset.id)return;renamePresetId=id;renameName.text=preset.name;renameDialog.open()}
     property var dragHovered:null
     property real dragViewportY:-1
     property var canvasView
@@ -70,19 +68,19 @@ ColumnLayout {
         selectionAnchor=key
         library.selectBrushItems([{kind:modelData.kind,id:modelData.id}],modelData.kind==="preset"?modelData.id:"")
     }
-    property string renameGroupId:""
-    property Item groupEditor: null
+    property string renameKey:""
+    property Item nameEditor: null
     property int panelInset: 0
     TapHandler {
-        enabled: root.renameGroupId.length > 0
+        enabled: root.renameKey.length > 0
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onPressedChanged: {
-            const editor = root.groupEditor
+            const editor = root.nameEditor
             if (pressed && editor && !editor.contains(editor.mapFromItem(root, point.position)))
                 editor.finish(false)
         }
     }
-    function beginRenameGroup(id){renameGroupId=id}
+    function beginRenameGroup(id){renameKey=itemKey("group",id)}
     function createSelectedGroup() {
         const names=groupMenuGroups.map(group=>group.name)
         let number=1
@@ -254,14 +252,36 @@ ColumnLayout {
             }
             visible:modelData.kind==="group" || root.presetById(modelData.id).id!==undefined
             Image {id:rowPreview;visible:modelData.kind!=="group";anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.leftMargin:4;anchors.rightMargin:4;anchors.topMargin:0;height:34;smooth:true;mipmap:true;source:modelData.kind==="group"?"":root.presetById(modelData.id).preview;fillMode:Image.PreserveAspectFit;asynchronous:true}
-            Text {id:groupLabel;objectName:"brushGroupName:"+modelData.id;visible:modelData.kind==="group" && root.renameGroupId!==modelData.id;x:36;y:0;width:parent.width-x-8;height:25;textFormat:Text.PlainText;text:modelData.name||"";color:Theme.text;font.pixelSize:10;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}
-            TextField {
-                id: folderEditor
-                objectName:"brushGroupNameEditor:"+modelData.id;z:3
-                visible:modelData.kind==="group" && root.renameGroupId===modelData.id
-                x:groupLabel.x;y:2;width:groupLabel.width;height:21;maximumLength:80;selectByMouse:true;font.pixelSize:10
-                function finish(commit){if(root.renameGroupId!==modelData.id)return;root.groupEditor=null;root.renameGroupId="";if(commit && text.trim().length)root.library.renameGroup(modelData.id,text);if(activeFocus)root.forceActiveFocus()}
-                onVisibleChanged:if(visible){root.groupEditor=folderEditor;text=modelData.name;Qt.callLater(()=>{if(visible){forceActiveFocus();selectAll()}})}
+            Text {id:groupLabel;objectName:"brushGroupName:"+modelData.id;visible:modelData.kind==="group" && !inlineName.visible;x:36;y:0;width:parent.width-x-8;height:25;textFormat:Text.PlainText;text:modelData.name||"";color:Theme.text;font.pixelSize:10;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}
+            CompactTextField {
+                id: inlineName
+                readonly property bool folder: brushRow.modelData.kind==="group"
+                readonly property string key: root.itemKey(brushRow.modelData.kind,brushRow.modelData.id)
+                objectName:(folder?"brushGroupNameEditor:":"brushPresetNameEditor:")+brushRow.modelData.id
+                z:3; visible:root.renameKey===key
+                x:folder ? groupLabel.x-3 : 3
+                y:folder ? 2 : parent.height-height-1
+                width:Math.max(1,parent.width-x-4); height:folder ? 21 : 17
+                maximumLength:80; selectByMouse:true; font.pixelSize:folder ? 10 : 9
+                horizontalAlignment:Text.AlignLeft; verticalAlignment:Text.AlignVCenter
+                topPadding:0; bottomPadding:0
+                selectedTextColor:Theme.primaryButton; selectionColor:Theme.input
+                function finish(commit) {
+                    if(root.renameKey!==key)return
+                    const value=text.trim()
+                    const idToRename=brushRow.modelData.id
+                    root.nameEditor=null
+                    root.renameKey=""
+                    if(activeFocus)root.forceActiveFocus()
+                    if(!commit || !value.length)return
+                    if(folder)root.library.renameGroup(idToRename,value)
+                    else root.library.rename(idToRename,value)
+                }
+                onVisibleChanged:if(visible) {
+                    root.nameEditor=inlineName
+                    text=folder ? brushRow.modelData.name : root.presetById(brushRow.modelData.id).name
+                    Qt.callLater(()=>{if(visible){forceActiveFocus();selectAll()}})
+                }
                 onAccepted:finish(true)
                 onActiveFocusChanged:if(!activeFocus && visible)finish(false)
                 Keys.onEscapePressed:event=>{finish(false);event.accepted=true}
@@ -269,7 +289,7 @@ ColumnLayout {
             Icon {visible:modelData.kind==="group";name:"folder";x:16;y:6;width:13;height:13;color:Theme.text}
             Icon {visible:modelData.kind==="group";x:2;y:7;width:11;height:11;name:"down";rotation:root.isGroupCollapsed(modelData.id)?-90:0;color:Theme.muted}
             MouseArea {objectName:"brushGroupToggle:"+modelData.id;z:2;visible:modelData.kind==="group";x:0;width:33;height:25;onClicked:root.toggleGroup(modelData.id)}
-            Text {visible:modelData.kind!=="group";x:6;y:32;width:parent.width-x-6;textFormat:Text.PlainText;text:root.presetById(modelData.id).name||"";color:Theme.text;font.pixelSize:9;elide:Text.ElideRight}
+            Text {visible:modelData.kind!=="group" && !inlineName.visible;x:6;y:32;width:parent.width-x-6;textFormat:Text.PlainText;text:root.presetById(modelData.id).name||"";color:Theme.text;font.pixelSize:9;elide:Text.ElideRight}
             MouseArea {
                 anchors.fill:parent;acceptedButtons:Qt.LeftButton|Qt.RightButton
                 preventStealing:true
@@ -280,7 +300,7 @@ ColumnLayout {
                 onPositionChanged:function(mouse){if(pressed && (pressedButtons&Qt.LeftButton) && !dragging && Math.abs(mouse.x-origin.x)+Math.abs(mouse.y-origin.y)>8){dragging=true;suppressClick=true;if(!brushRow.panel.isBrushItemSelected(modelData.kind,modelData.id))brushRow.panel.handleBrushClick(modelData,Qt.NoModifier);brushRow.panel.draggingBrush=true;brushRow.panel.draggedBrushKey=modelData.kind+":"+modelData.id;PaintClient.beginBrushDrag(brushRow.panel.draggedBrushKey);brushRow.panel.draggedBrushKey="";brushRow.panel.draggingBrush=false;brushRow.panel.draggedBrushKey="";brushRow.panel.dragViewportY=-1}}
                 onReleased:function(){dragging=false;brushRow.panel.draggingBrush=false;brushRow.panel.draggedBrushKey="";brushRow.panel.dragViewportY=-1}
                 onCanceled:function(){dragging=false;brushRow.panel.draggingBrush=false;brushRow.panel.draggedBrushKey="";brushRow.panel.dragViewportY=-1}
-                onDoubleClicked:function(mouse){if(mouse.button!==Qt.LeftButton || suppressClick)return;if(modelData.kind==="group" && mouse.x>=groupLabel.x)brushRow.panel.beginRenameGroup(modelData.id);else if(modelData.kind==="preset")brushRow.panel.beginRenamePreset(modelData.id)}
+                onDoubleClicked:function(mouse){if(mouse.button!==Qt.LeftButton || suppressClick)return;if(modelData.kind==="group" && mouse.x>=groupLabel.x)brushRow.panel.beginRenameGroup(modelData.id);else if(modelData.kind==="preset")root.renameKey=root.itemKey("preset",modelData.id)}
                 onClicked:function(mouse) {
                     if(suppressClick){suppressClick=false;return}
                     if(mouse.button===Qt.RightButton) {
@@ -418,13 +438,6 @@ ColumnLayout {
             }
         }
         }
-    }
-    PanelDialog {
-        anchorItem:root
-        id:renameDialog;objectName:"renameBrushDialog";title:"重命名画笔";modal:true;standardButtons:Dialog.Ok|Dialog.Cancel
-        contentItem:TextField {id:renameName;objectName:"renameBrushName";placeholderText:"画笔名称";maximumLength:80;selectByMouse:true;onAccepted:renameDialog.accept()}
-        onOpened:{renameName.forceActiveFocus();renameName.selectAll()}
-        onAccepted:root.library.rename(root.renamePresetId,renameName.text)
     }
     PanelDialog {
         anchorItem:root

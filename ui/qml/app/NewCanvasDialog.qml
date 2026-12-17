@@ -126,6 +126,7 @@ ModalWindow {
     component NameField: CompactTextField {
         Layout.fillWidth: true; Layout.minimumWidth: 0; implicitHeight: 32
         horizontalAlignment: Text.AlignLeft; maximumLength: 100
+        selectedTextColor: Theme.primaryButton; selectionColor: Theme.input
         font.pixelSize: 13
         background: Rectangle { color:"transparent"; Rectangle { width: parent.width; height: 1; y: parent.height-1; color: Theme.muted } }
     }

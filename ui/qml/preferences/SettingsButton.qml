@@ -15,7 +15,7 @@ Button {
     background: Rectangle {
         radius: button.actionStyle ? height/2 : 4
         color: button.down ? Theme.controlEdge
-             : button.primary && button.enabled ? (button.hovered ? "#4486dc" : "#3376ce")
+             : button.primary && button.enabled ? (button.hovered ? "#4486dc" : Theme.primaryButton)
              : button.checked ? Theme.selected : button.hovered ? Theme.hover
              : button.flatAction ? "transparent" : Theme.raised
         border.color: button.actionStyle && !button.primary ? Theme.text : button.visualFocus ? Theme.muted : "transparent"
