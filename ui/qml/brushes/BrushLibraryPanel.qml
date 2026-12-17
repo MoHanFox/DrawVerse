@@ -71,7 +71,11 @@ ColumnLayout {
     property string renameKey:""
     property Item nameEditor: null
     property int panelInset: 0
-    function cancelRename() {
+    function commitRename() {
+        if (nameEditor) nameEditor.finish(true)
+        else clearRename()
+    }
+    function clearRename() {
         nameEditor = null
         renameKey = ""
     }
@@ -90,14 +94,14 @@ ColumnLayout {
                 const local = editor.mapFromItem(renamePressObserver, mouse.x, mouse.y)
                 if (editor.contains(local)) return
             }
-            root.cancelRename()
+            root.commitRename()
         }
     }
     Connections {
         target: root.Window.window
         enabled: root.renameKey.length > 0
         function onActiveChanged() {
-            if (!root.Window.window || !root.Window.window.active) root.cancelRename()
+            if (root.Window.window && !root.Window.window.active) root.commitRename()
         }
     }
     function beginRenameGroup(id){renameKey=itemKey("group",id)}
@@ -290,9 +294,10 @@ ColumnLayout {
                     if(root.renameKey!==key)return
                     const value=text.trim()
                     const idToRename=brushRow.modelData.id
-                    root.cancelRename()
+                    const changed = value !== (folder ? brushRow.modelData.name : root.presetById(idToRename).name)
+                    root.clearRename()
                     if(activeFocus)root.forceActiveFocus()
-                    if(!commit || !value.length)return
+                    if(!commit || !value.length || !changed)return
                     if(folder)root.library.renameGroup(idToRename,value)
                     else root.library.rename(idToRename,value)
                 }
@@ -301,9 +306,9 @@ ColumnLayout {
                     text=folder ? brushRow.modelData.name : root.presetById(brushRow.modelData.id).name
                     Qt.callLater(()=>{if(visible){forceActiveFocus();selectAll()}})
                 }
-                Component.onDestruction: if(root.nameEditor===inlineName)root.cancelRename()
+                Component.onDestruction: if(root.nameEditor===inlineName)root.clearRename()
                 onAccepted:finish(true)
-                onActiveFocusChanged:if(!activeFocus && visible)finish(false)
+                onActiveFocusChanged:if(!activeFocus && visible)finish(true)
                 Keys.onEscapePressed:event=>{finish(false);event.accepted=true}
             }
             Icon {visible:modelData.kind==="group";name:"folder";x:16;y:6;width:13;height:13;color:Theme.text}
