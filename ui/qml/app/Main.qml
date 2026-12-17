@@ -449,13 +449,23 @@ ApplicationWindow {
             Label {id:valueCaption; text: "大小"; color: Theme.muted }
             CompactSpinBox {scrubLabel: valueCaption; objectName: "brushRadius"; from: 1; to: 2000; value: Math.round(PaintClient.brushRadius*2); editable: true; implicitWidth: 76; implicitHeight: 20; onValueModified: PaintClient.brushRadius=value/2 }
             Label { text: "px"; color: Theme.muted }
-            Label { visible:!PaintClient.moveTool;text: "不透明度"; color: Theme.muted }
-            CompactSlider {objectName:"brushToolbarOpacity";visible:!PaintClient.moveTool;from:0;to:1;stepSize:.01;value:PaintClient.brushLibrary.opacity;Layout.preferredWidth:85;onMoved:PaintClient.brushLibrary.opacity=value;tooltip:"当前笔刷的整笔不透明度上限；重复覆盖不会超过此上限。"}
-            Label {visible:!PaintClient.moveTool;text:Math.round(PaintClient.brushLibrary.opacity*100)+"%";color:Theme.text;Layout.preferredWidth:32}
+            Label {id: opacityCaption;  visible:!PaintClient.moveTool;text: "不透明度"; color: Theme.muted }
+            LayerPercent {
+                objectName:"brushToolbarOpacity"; visible:!PaintClient.moveTool
+                scrubLabel: opacityCaption; Layout.preferredWidth:66
+                fraction: PaintClient.brushLibrary.opacity
+                onCommitted: amount => PaintClient.brushLibrary.opacity=amount
+                tooltip:"当前笔刷的整笔不透明度上限；重复覆盖不会超过此上限。"
+            }
             CompactCheckBox {objectName:"brushToolbarPressureOpacity";visible:!PaintClient.moveTool;text:"压感";checked:PaintClient.brushLibrary.pressureOpacity;onToggled:PaintClient.brushLibrary.pressureOpacity=checked;tooltip:"使用数位笔压力控制局部整笔不透明度上限；关闭时保留压力曲线。"}
-            Label {visible:!PaintClient.moveTool;text:"流量";color:Theme.muted}
-            CompactSlider {objectName:"brushToolbarFlow";visible:!PaintClient.moveTool;from:0;to:1;stepSize:.01;value:PaintClient.brushLibrary.flow;Layout.preferredWidth:85;onMoved:PaintClient.brushLibrary.flow=value;tooltip:"当前笔刷每个印章的流量，控制颜色或擦除累积到整笔上限的速度。"}
-            Label {visible:!PaintClient.moveTool;text:Math.round(PaintClient.brushLibrary.flow*100)+"%";color:Theme.text;Layout.preferredWidth:32}
+            Label {id: flowCaption; visible:!PaintClient.moveTool;text:"流量";color:Theme.muted}
+            LayerPercent {
+                objectName:"brushToolbarFlow"; visible:!PaintClient.moveTool
+                scrubLabel: flowCaption; Layout.preferredWidth:66
+                fraction: PaintClient.brushLibrary.flow
+                onCommitted: amount => PaintClient.brushLibrary.flow=amount
+                tooltip:"当前笔刷每个印章的流量，控制颜色或擦除累积到整笔上限的速度。"
+            }
             CompactCheckBox {objectName:"brushToolbarPressureFlow";visible:!PaintClient.moveTool;text:"压感";checked:PaintClient.brushLibrary.pressureFlow;onToggled:PaintClient.brushLibrary.pressureFlow=checked;tooltip:"使用数位笔压力控制绘画或擦除流量；关闭时保留压力曲线。"}
             Item { Layout.fillWidth: true }
         }
@@ -606,7 +616,7 @@ ApplicationWindow {
                 }
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 2
-                    Label { text: closeDialog.title; font.pixelSize: 14; font.weight: Font.DemiBold; color: Theme.strongText }
+                    Label { text: closeDialog.title; font.pixelSize: 16; font.bold: true; font.family: Qt.platform.os==="windows" ? "Microsoft YaHei UI" : Qt.application.font.family; color: Theme.strongText }
                     Label {
                         Layout.fillWidth: true; Layout.minimumWidth: 0
                         text: PaintClient.documentName || "未命名绘画"

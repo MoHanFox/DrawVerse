@@ -9,6 +9,31 @@ Control {
     ToolTip.delay:1000;ToolTip.visible:hovered && tooltip.length>0;ToolTip.text:tooltip
     id: root
     property real fraction: 1
+    property int minimumPercent: 0
+    property Item scrubLabel
+    readonly property int displayPercent: scrub.pressed ? scrub.pending : Math.round(fraction*100)
+    MouseArea {
+        id: scrub
+        parent: root.scrubLabel || root
+        anchors.fill: parent
+        enabled: !!root.scrubLabel && root.enabled && root.visible
+        cursorShape: Qt.SizeHorCursor
+        preventStealing: true
+        property real origin
+        property int initial
+        property int pending
+        onPressed: mouse => {
+            root.forceActiveFocus()
+            initial = pending = Math.round(root.fraction * 100)
+            origin = mouse.x
+        }
+        onPositionChanged: mouse => {
+            if (!pressed) return
+            const step = mouse.modifiers & Qt.ShiftModifier ? 10 : 1
+            pending = Math.max(root.minimumPercent, Math.min(100, initial + Math.trunc((mouse.x-origin)/3)*step))
+        }
+        onReleased: if (initial !== pending) root.committed(pending/100)
+    }
     signal committed(real fraction)
     function openSlider() { popup.open() }
     implicitWidth: 52
@@ -25,16 +50,17 @@ Control {
             id: edit
             objectName: root.objectName+"Input"
             Layout.fillWidth: true; implicitWidth: 34
-            text: Math.round(root.fraction*100)+"%"
-            horizontalAlignment: Text.AlignRight
+            text: root.displayPercent+"%"
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
             selectByMouse: true
             validator: RegularExpressionValidator { regularExpression: /(?:100|[0-9]{1,2})%?/ }
             background: null
             font.family: Theme.numberFamily
             color: root.enabled ? Theme.strongText : Theme.disabled; font.pixelSize: 9
             function commit() {
-                if(acceptableInput) root.committed(parseInt(text)/100)
-                text=Qt.binding(function() { return Math.round(root.fraction*100)+"%" })
+                if(acceptableInput) root.committed(Math.max(root.minimumPercent,parseInt(text,10))/100)
+                text=Qt.binding(function() { return root.displayPercent+"%" })
             }
             onEditingFinished: commit()
         }
@@ -58,7 +84,7 @@ Control {
         contentItem: CompactSlider {
             id: slider
             objectName: root.objectName+"Slider"
-            from: 0; to: 100; stepSize: 1; sizeFactor:.75
+            from: root.minimumPercent; to: 100; stepSize: 1; sizeFactor:.75
             onPressedChanged: if(!pressed) root.committed(value/100)
             Keys.onReleased: event => { if([Qt.Key_Left,Qt.Key_Right,Qt.Key_Home,Qt.Key_End].indexOf(event.key)>=0) root.committed(value/100) }
         }

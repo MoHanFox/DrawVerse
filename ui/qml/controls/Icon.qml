@@ -6,6 +6,14 @@ Item {
     id: root
     property string name: "brush"
     readonly property bool solidLayerIcon: name==="layerEye" || name==="layerFolder" || name==="layerAlpha"
+    readonly property bool toolGlyph: ["move","rectangleSelection","ellipseSelection","lassoSelection","polygonSelection","wand","brush","eraser","bucket","smudge","eyedropper","undo","redo"].includes(name)
+    readonly property string detailPath: ({
+        brush:"M9 13C5 12 5 16 4.5 18Q4 20 2 21C7 22 12 20 11 15Z",
+        bucket:"M3 12H20L12 20Q11 21 10 20ZM20 15Q16 21 20 21Q24 21 20 15Z",
+        eraser:"M8 8L13 3Q14 2 15 3L21 9Q22 10 21 11L16 16Z",
+        eyedropper:"M14 8L18.5 3.5C21 1 24 4 21.5 6.5L17 11ZM6 15H13L8 20L3 21Z",
+        wand:"M3 18L11 10L14 13L6 21Z"
+    })[name] || ""
     property color color: Theme.text
     implicitWidth: 20; implicitHeight: 20
     // Code-native vectors use a fixed view box; no font glyphs or icon-font dependency.
@@ -38,24 +46,24 @@ Item {
         liquifyTwirl:"M20 7Q18 1 10 3Q2 5 4 14Q6 22 16 19Q22 17 19 11Q17 7 12 9Q8 11 11 14Q13 16 15 13M16 5L20 7L22 3",
         liquifyReconstruct:"M4 9Q6 3 12 3Q20 3 21 12Q20 21 12 21Q5 21 3 16M4 9L2 5M4 9L9 8M8 12H16M12 8V16",
         pressure:"M4 18Q9 20 13 14L20 3L23 6L15 17Q8 23 2 21M6 8L9 11M3 12L6 14",
-        move: "M12 2V22M2 12H22M8 6L12 2L16 6M8 18L12 22L16 18M6 8L2 12L6 16M18 8L22 12L18 16",
-        rectangleSelection: "M3 7V3H7M10 3H14M17 3H21V7M21 10V14M21 17V21H17M14 21H10M7 21H3V17M3 14V10",
-        ellipseSelection: "M4 7Q5 4 8 3M11 2H13M16 3Q19 4 20 7M21 10V14M20 17Q19 20 16 21M13 22H11M8 21Q5 20 4 17M3 14V10",
-        wand: "M2 19L12 9L15 12L5 22ZM9 12L12 15M15 2V6M13 4H17M21 6V10M19 8H23M6 3V7M4 5H8",
-        bucket: "M5 11L12 4L19 11L12 18ZM12 4V2M5 11L2 14M14 18Q14 22 17 22Q20 22 20 19M12 18L14 20",
-        smudge: "M7 21L3 14Q2 12 4 11L8 14V4Q8 1 11 2V10Q12 7 14 9Q16 8 18 11Q20 11 20 14L18 21ZM8 14L10 17M4 22H20",
-        polygonSelection: "M4 5L18 3L22 13L13 20L3 16Z M3 16L6 22",
+        move: "M12 2V22M2 12H22M8.8 5.2L12 2L15.2 5.2M8.8 18.8L12 22L15.2 18.8M5.2 8.8L2 12L5.2 15.2M18.8 8.8L22 12L18.8 15.2",
+        rectangleSelection: "M3 6V3H6M10 3H14M18 3H21V6M21 10V14M21 18V21H18M14 21H10M6 21H3V18M3 14V10",
+        ellipseSelection: "M10 3Q12 2.5 14 3M17.5 4.6Q19 5.7 20 7.5M21 10.5Q21.3 12 21 13.5M20 16.5Q19 18.3 17.5 19.4M14 21Q12 21.5 10 21M6.5 19.4Q5 18.3 4 16.5M3 13.5Q2.7 12 3 10.5M4 7.5Q5 5.7 6.5 4.6",
+        wand: "M3 18L14 7L17 10L6 21ZM11 10L14 13M7 3V8M4.5 5.5H9.5M19 2V6M17 4H21M19 13V18M16.5 15.5H21.5",
+        bucket: "M3 11L11 3L20 12L12 20Q11 21 10 20L3 13Q2 12 3 11ZM5 2L12 9M3 12H20M20 15Q16 21 20 21Q24 21 20 15Z",
+        smudge: "M9 20L3.5 13.5C2 11.5 4 10 6 11.5L9 14V4A1.8 1.8 0 0 1 12.6 4V10L18.5 11.5Q21 12.2 20 16L18.5 20ZM3 21H6M13 10V12M16 11V13",
+        polygonSelection: "M4 15L6 5L18 3L21 13L12 19L4 15L7 21",
         selectionNew: "M4 4H18V18H4Z",
         selectionAdd: "M3 3H14V9H21V21H9V14H3Z",
         selectionSubtract: "M9 9H22V22H9Z",
         selectionIntersect: "M3 3H16V16H3Z M9 9H22V22H9Z M9 9H16V16H9Z",
         check: "M3 12L9 18L21 5",
-        lassoSelection: "M12 3Q4 3 3 9Q2 15 9 17Q14 18.5 19 17Q22 16 21 12M12 3Q19 3 20 8M9 17Q10 19 10 21M15 19Q16 21 15 22",
-        brush: "M9 14L17 3Q19 1 21 3Q23 5 21 7L12 16ZM9 14Q5 13 5 17Q5 20 2 21Q10 23 12 16",
-        eraser: "M3 15L13 3Q14 2 15 3L21 9Q22 10 21 11L12 21H8ZM8 10L17 19M12 21H22",
-        eyedropper: "M14 4L20 10M13 8L17 4Q19 2 21 4Q23 6 21 8L17 12M15 6L18 9M14 9L4 19L3 22L6 21L17 10",
-        undo: "M8 4L3 9L8 14M3 9H14Q21 9 21 16V20",
-        redo: "M16 4L21 9L16 14M21 9H10Q3 9 3 16V20",
+        lassoSelection: "M9 16C4 15 2 12 3 8C4 4 9 2 14 3C19 4 22 7 21 11C20 15 15 17 11 16C8 15 6 17 7 19C8 21 11 20 11 18C11 15 9 13 7 12M10 20Q12 22 16 21",
+        brush: "M9 13L17.8 3.2C20 1 23 4 20.8 6.2L11 15ZM9 13C5 12 5 16 4.5 18Q4 20 2 21C7 22 12 20 11 15M11 11L13 13",
+        eraser: "M3 13L13 3Q14 2 15 3L21 9Q22 10 21 11L11 21H8L3 16Q1.5 14.5 3 13ZM8 8L16 16M11 21H22",
+        eyedropper: "M12 6L18 12M14 8L18.5 3.5C21 1 24 4 21.5 6.5L17 11M13 7L4 16L3 21L8 20L17 11M6 15H13",
+        undo: "M8 4L3 9L8 14M3 9H13C19 9 21 12 21 16Q21 18 20 20",
+        redo: "M16 4L21 9L16 14M21 9H11C5 9 3 12 3 16Q3 18 4 20",
         imageImport: "M13 4H3V21H21V14M3 17L9 11L14 16L17 13L21 17M19 2V11M15.5 7.5L19 11L22.5 7.5M9 7.5A1 1 0 1 1 7 7.5A1 1 0 1 1 9 7.5Z",
         resetTip: "M4 4V10H10M4 10A8.5 8.5 0 1 1 5 17",
         removeTexture: "M12 4H3V21H20V13M3 16L8 11L14 17L17 14L20 17M16 3L22 9M22 3L16 9",
@@ -97,16 +105,16 @@ Item {
             anchors.fill: parent
             id: glyphShape
             Component.onCompleted: {
-                if ((root.name.startsWith("layer") || ["search","imageImport","resetTip","removeTexture"].includes(root.name)) && "preferredRendererType" in glyphShape)
+                if ((root.toolGlyph || root.name.startsWith("layer") || ["search","imageImport","resetTip","removeTexture"].includes(root.name)) && "preferredRendererType" in glyphShape)
                     glyphShape.preferredRendererType = Shape.CurveRenderer
             }
             ShapePath {
                 strokeColor:"transparent";strokeWidth:0
-                fillColor:root.name==="selectionSubtract"?root.color:"transparent"
-                PathSvg {path:"M3 3H16V9H9V16H3Z"}
+                fillColor:root.name==="selectionSubtract" || root.detailPath.length ? root.color : "transparent"
+                PathSvg {path:root.detailPath || "M3 3H16V9H9V16H3Z"}
             }
             ShapePath {
-                strokeColor: root.solidLayerIcon ? "transparent" : root.color; strokeWidth: ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : 1.6
+                strokeColor: root.solidLayerIcon ? "transparent" : root.color; strokeWidth: ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : root.toolGlyph ? 1.5 : 1.6
                 capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
                 fillColor: root.solidLayerIcon || root.name==="selectionNew" || root.name==="selectionAdd" ? root.color : "transparent"
                 PathSvg { path: root.paths[root.name] || root.paths.page }
