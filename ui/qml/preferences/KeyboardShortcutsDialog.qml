@@ -38,9 +38,13 @@ SettingsDialog {
         message = ShortcutSettings.assign(id, key)
         list.contentY = Math.max(0, Math.min(offset, list.contentHeight - list.height))
     }
-    onClosed: { stopRecording(); confirmingReset = false }
-    onOpened: search.forceActiveFocus()
-    contentItem: ColumnLayout {
+    escapeEnabled: !editingId
+    onDismissed: { stopRecording(); confirmingReset = false }
+    onPresented: search.forceActiveFocus()
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 18
+        anchors.topMargin: 56
         spacing: 10
         RowLayout {
             spacing: 8

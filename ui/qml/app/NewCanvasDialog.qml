@@ -4,19 +4,16 @@ import QtQuick.Layouts
 import "../controls"
 import "../preferences"
 import "../theme"
+import "../windows"
 
-Dialog {
+ModalWindow {
     id: root
     required property var manager
     signal createRequested()
-    modal: true
-    parent: Overlay.overlay
-    anchors.centerIn: parent
-    width: Math.min(1010, parent ? parent.width-24 : 1010)
-    height: Math.min(630, parent ? parent.height-24 : 630)
-    padding: 1
+    title: "新建画布"
+    preferredWidth: 1010
+    preferredHeight: 630
     font.pixelSize: 12
-    background: Rectangle { color: Theme.surface; radius: 10; border.color: Theme.controlEdge }
     property int category: 0
     property int selected: -1
     property bool saving: false
@@ -132,11 +129,17 @@ Dialog {
         font.pixelSize: 13
         background: Rectangle { color:"transparent"; Rectangle { width: parent.width; height: 1; y: parent.height-1; color: Theme.muted } }
     }
-    contentItem: ColumnLayout {
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 1
         spacing: 0
         Rectangle {
             Layout.fillWidth: true; implicitHeight: 44; color: Theme.raised
             topLeftRadius: 9; topRightRadius: 9
+            MouseArea {
+                anchors.fill: parent
+                onPressed: root.startSystemMove()
+            }
             Rectangle {
                 anchors.bottom: parent.bottom
                 width: parent.width; height: 1

@@ -1,26 +1,19 @@
 import QtQuick
 import QtQuick.Controls
 import "../controls"
+import "../windows"
 import "../theme"
 
-Dialog {
+ModalWindow {
     id: dialog
-    modal: true
-    parent: Overlay.overlay
-    anchors.centerIn: parent
-    width: Math.min(700, parent ? parent.width - 24 : 700)
-    height: Math.min(536, parent ? parent.height - 24 : 536)
-    padding: 18
-    topPadding: 10
-    spacing: 0
     font.pixelSize: 11
-    background: Rectangle {
-        color: Theme.surface
-        border.color: Theme.controlEdge
-        radius: 10
-    }
-    header: Item {
-        implicitHeight: 46
+    Item {
+        width: parent.width
+        height: 46
+        MouseArea {
+            anchors.fill: parent
+            onPressed: dialog.startSystemMove()
+        }
         Label {
             anchors.left: parent.left
             anchors.leftMargin: 20

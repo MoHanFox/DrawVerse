@@ -223,8 +223,8 @@ ApplicationWindow {
     }
     ResizeFrame {targetWindow:root}
     StoragePreferences { id: storagePreferences; objectName: "storagePreferences" }
-    PreferencesPanel { id: preferencesDialog; objectName: "preferencesDialog"; onShortcutsRequested: shortcutsDialog.open() }
-    KeyboardShortcutsDialog { id: shortcutsDialog; objectName: "keyboardShortcuts" }
+    PreferencesPanel { id: preferencesDialog; transientParent: root; objectName: "preferencesDialog"; onShortcutsRequested: shortcutsDialog.open() }
+    KeyboardShortcutsDialog { id: shortcutsDialog; transientParent: preferencesDialog.visible ? preferencesDialog : root; objectName: "keyboardShortcuts" }
     menuBar: MenuBar {
         objectName: "mainMenuBar"
         implicitHeight: 28; leftPadding: 30; rightPadding: 100
@@ -567,6 +567,7 @@ ApplicationWindow {
     }
     NewCanvasDialog {
         id: newDialog
+        transientParent: root
         objectName: "newDocumentDialog"
         manager: documents
         onCreateRequested: root.requestAction("new")

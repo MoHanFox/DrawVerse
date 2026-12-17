@@ -24,7 +24,7 @@ SettingsDialog {
         if (computeDevice)computeDevice.currentIndex = computeDevice.indexOfValue(root.selectedComputeDevice)
     }
     onSelectedComputeDeviceChanged: syncComputeSelection()
-    onOpened: {
+    onPresented: {
         renderMemory.value = PaintClient.renderSettings.memoryMiB
         renderGpu.value = PaintClient.renderSettings.gpuMiB
         const values = PaintClient.storageSettings
@@ -85,7 +85,10 @@ SettingsDialog {
         Label { text: parent.unit; color: Theme.muted; Layout.preferredWidth: 30; font.pixelSize: 10 }
     }
 
-    contentItem: ColumnLayout {
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 18
+        anchors.topMargin: 56
         spacing: 14
         RowLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
