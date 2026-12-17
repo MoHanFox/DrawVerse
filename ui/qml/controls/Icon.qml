@@ -9,6 +9,8 @@ Item {
     implicitWidth: 20; implicitHeight: 20
     // Code-native vectors use a fixed view box; no font glyphs or icon-font dependency.
     readonly property var paths: ({
+        saveFile: "M4 3H16L21 8V21H3V3ZM7 3V10H16V3M7 21V14H17V21",
+        keyboard: "M2 5H22V19H2ZM5 9H6M9 9H10M13 9H14M17 9H18M5 12H6M9 12H10M13 12H14M17 12H18M8 15H16",
         newPage: "M2 5H8M5 2V8M9 5H16L22 11V21H5V9M16 5V11H22",
         clipboard: "M8 5H4V22H20V5H16M8 4H10Q12 0 14 4H16V7H8Z",
         photo: "M2 4H22V20H2ZM2 16L8 10L17 19M13 15L17 11L22 16M16 8a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0",

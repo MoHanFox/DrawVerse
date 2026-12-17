@@ -333,7 +333,7 @@ ColumnLayout {
         GlassMenuItem {text:"新建子组";onTriggered:{root.groupSelectedMode=false;root.groupParentId=root.contextGroupId;groupName.text="";groupDialog.title="新建子组";groupDialog.open()}}
         GlassMenuItem {text:"重命名";onTriggered:root.beginRenameGroup(root.contextGroupId)}
         GlassMenuItem {text:root.library.selectedBrushItems.length>1?"导出选中笔刷":"导出该组笔刷";onTriggered:root.beginSelectionExport()}
-        MenuSeparator {}
+        MenuRule {}
         GlassMenuItem {text:"移动到根目录";onTriggered:root.library.moveGroupToGroup(root.contextGroupId,"")}
         GlassMenu {
             title:"移动到组"
@@ -350,7 +350,7 @@ ColumnLayout {
                 }
             }
         }
-        MenuSeparator {}
+        MenuRule {}
         GlassMenuItem {text:"解散组";onTriggered:root.library.ungroup(root.contextGroupId)}
         GlassMenuItem {text:"删除组及内容";onTriggered:root.library.removeGroup(root.contextGroupId,true)}
     }
@@ -364,7 +364,7 @@ ColumnLayout {
             onObjectRemoved:(index,object)=>presetMenu.removeItem(object)
         }
         GlassMenuItem {text:root.library.selectedBrushItems.length>1?"导出选中笔刷":"导出该笔刷";onTriggered:root.beginSelectionExport()}
-        MenuSeparator {}
+        MenuRule {}
         GlassMenuItem {text:"画笔库根目录";onTriggered:root.library.movePresetToGroup(root.contextPresetId,"")}
         GlassMenu {
             title:"移动到组"

@@ -11,7 +11,8 @@ Menu {
     property var cascadeParent:null
     property bool windowPopupsAvailable: false
     property var inputWindow:null
-    padding: 6
+    padding: 5
+    font.pixelSize: Theme.menuFontSize
     margins: 6
     // A menu closes when the user clicks elsewhere or presses Escape, never because the pointer moved
     // or the host briefly lost activation. The defaults (CloseOnReleaseOutside plus QQuickPopup's own
@@ -59,8 +60,14 @@ Menu {
     }
     background: MenuSurface {
         objectName: "menuGlassBackground"
-        radius: 0
+        radius: 6
         tint: Theme.menuGlass
+        Rectangle {
+            anchors.fill: parent
+            color: "transparent"
+            radius: 6
+            border.color: Theme.controlEdge
+        }
     }
     function popupBeside(panel) {
         if (sideWindow) { close(); return }

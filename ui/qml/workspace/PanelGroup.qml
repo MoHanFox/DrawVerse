@@ -192,7 +192,7 @@ Rectangle {
                     objectName: "panelOperationsMenu:"+root.groupData.id
                     GlassMenuItem { text: "浮动当前面板"; onTriggered: Qt.callLater(() => Workspace.detachPanel(root.groupData.id,root.selected)) }
                     GlassMenuItem { text: root.groupData.location==="floating" ? "返回工作区" : "浮动整个面板组"; onTriggered: Qt.callLater(() => { if(root.groupData.location==="floating") Workspace.returnGroup(root.groupData.id); else Workspace.detachGroup(root.groupData.id) }) }
-                    MenuSeparator {}
+                    MenuRule {}
                     GlassMenuItem { text: "折叠为图标"; onTriggered: {root.dismissRequested();Workspace.setColumnCollapsed(root.groupData.id,true)} }
                     GlassMenuItem { text: "关闭当前面板"; onTriggered: Qt.callLater(() => Workspace.hidePanel(root.groupData.id,root.selected)) }
                     GlassMenuItem { text: "关闭面板组"; onTriggered: Qt.callLater(() => Workspace.hidePanel(root.groupData.id)) }

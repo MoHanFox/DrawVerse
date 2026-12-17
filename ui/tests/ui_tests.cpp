@@ -1696,6 +1696,14 @@ private slots:
         auto *editEntry=findVisualItem(main->contentItem(),"menuEntry:编辑");QVERIFY(editEntry);QTest::mouseClick(main,Qt::LeftButton,Qt::NoModifier,editEntry->mapToScene({editEntry->width()/2,14}).toPoint());QTRY_VERIFY(edit->property("opened").toBool());QVERIFY(hover(edit,"图像"));
         image=main->findChild<QObject*>("imageMenu");QTRY_VERIFY(image->property("opened").toBool());
         auto *rotateRow=hover(image,"画布旋转");QVERIFY(rotateRow);QTRY_VERIFY(rotateRow->property("hovered").toBool());QTRY_VERIFY(rotate->property("opened").toBool());QTRY_VERIFY(!adjust->property("visible").toBool());
+        const auto menuSize=editEntry->property("font").value<QFont>().pixelSize();
+        QVERIFY(menuSize>0);
+        auto *editContent=edit->property("contentItem").value<QQuickItem*>();QVERIFY(editContent);
+        auto *categoryItem=findVisualItem(editContent,"glassMenuItem:图像");QVERIFY(categoryItem);
+        QCOMPARE(categoryItem->property("font").value<QFont>().pixelSize(),menuSize);
+        QCOMPARE(rotateRow->property("font").value<QFont>().pixelSize(),menuSize);
+        if(!preview.isEmpty() && !fallback)
+            QVERIFY(editContent->window()->grabWindow().save(preview+".edit.png"));
         QVERIFY(main->findChild<QObject*>("canvasRotateCwAction")->property("enabled").toBool());
         auto *fileEntry=findVisualItem(main->contentItem(),"menuEntry:文件");QVERIFY(fileEntry);
         auto *rotateContent=qobject_cast<QQuickItem*>(rotate->property("contentItem").value<QObject*>());QVERIFY(rotateContent && rotateContent->window());

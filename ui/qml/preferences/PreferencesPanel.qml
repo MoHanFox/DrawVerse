@@ -62,7 +62,7 @@ SettingsDialog {
         Layout.minimumWidth: 0
         implicitHeight: 30; leftPadding: 10
         font.pixelSize: 11
-        background: Rectangle { color: Theme.raised; radius: 6 }
+        background: Rectangle { color: Theme.raised; radius: 5; border.color: parent.popup.visible || parent.hovered ? Theme.controlEdge : Theme.menuRule }
     }
     component Amount: RowLayout {
         property alias value: box.value

@@ -237,15 +237,15 @@ Rectangle {
         onAvailableChanged:if(!available)close()
         Action {objectName:"contextDeselect";text:"取消选择";enabled:selectionContext.available;onTriggered:root.ownClient.clearSelection()}
         Action {objectName:"contextInvertSelection";text:"反向选择";enabled:selectionContext.available;onTriggered:root.ownClient.invertSelection()}
-        MenuSeparator {}
+        MenuRule {}
         Action {objectName:"contextFeather";text:"羽化…";enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(0)}
-        MenuSeparator {}
+        MenuRule {}
         Action {objectName:"contextCopyLayer";text:"通过复制创建图层";enabled:selectionContext.available;onTriggered:root.ownClient.selectionPixels(1)}
         Action {objectName:"contextCutLayer";text:"通过剪切创建图层";enabled:selectionContext.available;onTriggered:root.ownClient.selectionPixels(2)}
-        MenuSeparator {}
+        MenuRule {}
         Action {objectName:"contextFill";text:"填充…";enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(3)}
         Action {objectName:"contextStroke";text:"描边…";enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(4)}
-        MenuSeparator {}
+        MenuRule {}
         Action {objectName:"contextFreeTransform";text:"自由变换";enabled:selectionContext.available;onTriggered:{transformOverlay.mode=0;root.ownClient.beginTransform()}}
     }
     SelectionEditWindow {id:selectionEditWindow;controller:root.ownClient;transientParent:root.Window.window}

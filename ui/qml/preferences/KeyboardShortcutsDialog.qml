@@ -71,7 +71,7 @@ SettingsDialog {
                 font.pixelSize: 11
                 leftPadding: 10
                 model: ["全部分类", "文档", "编辑", "调整", "图层", "选择", "工具", "视图", "画布"]
-                background: Rectangle { radius: 6; color: Theme.raised }
+                background: Rectangle { radius: 5; color: Theme.raised; border.color: category.popup.visible || category.hovered ? Theme.controlEdge : Theme.menuRule }
                 onActivated: root.changeFilter()
             }
             SettingsButton {

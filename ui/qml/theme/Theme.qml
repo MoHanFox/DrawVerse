@@ -26,6 +26,10 @@ QtObject {
     readonly property int documentTabRadius: 10
     readonly property color hover: "#303237"
     readonly property color disabled: "#5c6066"
+    readonly property int menuFontSize: 10
+    readonly property int menuRowHeight: 23
+    readonly property color menuRule: "#393c41"
+    readonly property color menuHighlight: "#34373d"
     readonly property color menuGlass: surface
     readonly property color menuBarGlass: Qt.rgba(panelBar.r,panelBar.g,panelBar.b,.75)
     readonly property int menuRadius: 10
