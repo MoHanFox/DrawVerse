@@ -24,7 +24,7 @@ Dialog {
     property var recent: []
     property var saved: []
     property var clipboard: []
-    readonly property var tabs: ["最近使用项","已保存","照片","打印","图稿和插图","Web","移动设备","影片和视频"]
+    readonly property var tabs: ["最近使用项","已保存","图稿和插图"]
     function preset(name,w,h,ppi=72,transparent=false) {
         return {name:name,w:w,h:h,ppi:ppi,transparent:transparent}
     }
@@ -32,12 +32,7 @@ Dialog {
         preset("默认画布",960,640),preset("高清画布",1920,1080),preset("方形画布",2048,2048,300)]
     readonly property var groups: [
         clipboard.concat(recent.length ? recent : defaults),saved,
-        [preset("6 英寸照片",1800,1200,300),preset("肖像",2400,3000,300),preset("全画幅",6000,4000,300)],
-        [preset("A4",2480,3508,300),preset("A3",3508,4961,300),preset("A5",1748,2480,300),preset("Letter",2550,3300,300)],
-        [preset("插画",3000,4000,300),preset("方形插画",3000,3000,300,true),preset("图标",1024,1024,144,true)],
-        [preset("桌面",1440,900),preset("网页",1920,1080),preset("横幅",1200,628)],
-        [preset("手机",1080,2400),preset("平板",2048,2732),preset("竖屏",1170,2532)],
-        [preset("HD",1280,720),preset("Full HD",1920,1080),preset("4K UHD",3840,2160),preset("竖版视频",1080,1920)]
+        [preset("插画",3000,4000,300),preset("方形插画",3000,3000,300,true),preset("图标",1024,1024,144,true)]
     ]
     readonly property var items: groups[category]
     readonly property real pixelsPerUnit: [1,ppi.value/2.54,ppi.value/25.4,ppi.value][units.currentIndex] || 1
@@ -140,7 +135,13 @@ Dialog {
     contentItem: ColumnLayout {
         spacing: 0
         Rectangle {
-            Layout.fillWidth: true; implicitHeight: 44; color: Theme.raised; radius: 10
+            Layout.fillWidth: true; implicitHeight: 44; color: Theme.raised
+            topLeftRadius: 10; topRightRadius: 10
+            Rectangle {
+                anchors.bottom: parent.bottom
+                width: parent.width; height: 1
+                color: Theme.controlEdge
+            }
             Row {
                 x: 18; height: parent.height; spacing: 19
                 Repeater {
@@ -199,7 +200,8 @@ Dialog {
                 }
             }
             Rectangle {
-                Layout.preferredWidth: 286; Layout.fillHeight: true; color: Theme.raised; radius: 10
+                Layout.preferredWidth: 286; Layout.fillHeight: true; color: Theme.raised
+                bottomRightRadius: 10
                 ColumnLayout {
                     anchors.fill: parent; anchors.margins: 18; spacing: 12
                     ScrollView {
