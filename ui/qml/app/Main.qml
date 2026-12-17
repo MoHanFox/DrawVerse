@@ -94,6 +94,22 @@ ApplicationWindow {
     property url pendingOpen: ""
     property bool savingBeforeAction: false
     property string fileNotice: ""
+    property string statusWarning: ""
+    function showWarning(message) {
+        if (!message || !hasDocuments) return
+        statusWarning = message
+        warningTimeout.restart()
+        Workspace.playWarningSound()
+    }
+    Timer {
+        id: warningTimeout
+        interval: 5000
+        onTriggered: root.statusWarning = ""
+    }
+    function reportFileNotice(message) {
+        fileNotice = message
+        showWarning(message)
+    }
     property var canvasResizeTarget:null
     readonly property bool canvasAdjusting:canvasResizeTarget!==null
     function beginCanvasResize(){
@@ -155,7 +171,7 @@ ApplicationWindow {
     Component {id:documentFactory;CanvasPane {}}
     Component {id:documentWindowFactory;DocumentWindow {}}
     DocumentArea {id:mainDocumentArea;parent:canvasParking;documents:documents;presentation:root;function park(){parent=canvasParking}function attach(host){parent=host;width=Qt.binding(()=>host.width);height=Qt.binding(()=>host.height)}}
-    Connections {target:documents;function onDocumentsChanged(){root.syncDocuments()}function onGroupsChanged(){root.syncDocuments()}function onActiveChanged(){root.syncDocuments()}function onCloseRequested(id){documents.activate(id);root.pendingDocument=id;root.requestAction("closeDocument")}function onFileFailed(message){root.fileNotice=message}function onStopped(){Qt.quit()}}
+    Connections {target:documents;function onDocumentsChanged(){root.syncDocuments()}function onGroupsChanged(){root.syncDocuments()}function onActiveChanged(){root.syncDocuments()}function onCloseRequested(id){documents.activate(id);root.pendingDocument=id;root.requestAction("closeDocument")}function onFileFailed(message){root.reportFileNotice(message)}function onStopped(){Qt.quit()}}
     function syncFloating() {
         const groups=Workspace.floatingWindows, live={}
         for(let i=0;i<groups.length;i++) {
@@ -199,7 +215,7 @@ ApplicationWindow {
         else if (action === "new") newDialog.createDocument()
     }
     function requestAction(action) {
-        if(editing){fileNotice=canvasAdjusting?"请先确定或取消调整画布":PaintClient.transformActive?"请先确定或取消自由变换":"请先确定或取消液化";return}
+        if(editing){reportFileNotice(canvasAdjusting?"请先确定或取消调整画布":PaintClient.transformActive?"请先确定或取消自由变换":"请先确定或取消液化");return}
 
         pendingAction = action
         if (action==="close") {executePending();return}
@@ -520,14 +536,6 @@ ApplicationWindow {
         objectName:"editorWorkspace"
         visible:root.hasDocuments
         anchors.fill: parent; spacing: 0
-        Rectangle {
-            Layout.fillWidth: true; height: PaintClient.lastError.length>0 ? 40 : 0; visible: height>0; color: "#5d3435"
-            RowLayout {
-                anchors.fill: parent; anchors.margins: 6
-                Label { text: PaintClient.lastError; color: "#ffe4df"; Layout.fillWidth: true; elide: Text.ElideRight }
-                ToolButton { text: "×"; onClicked: PaintClient.clearError() }
-            }
-        }
         RowLayout {
             Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
             DockWorkspace {objectName:"mainDockWorkspace";Layout.fillWidth:true;Layout.fillHeight:true;canvasPane:mainDocumentArea;canvasView:canvas}
@@ -535,7 +543,7 @@ ApplicationWindow {
         WorkspaceStatusBar {
             Layout.fillWidth:true
             client:PaintClient;canvasView:root.canvas;hasDocument:documents.activeId.length>0
-            cornerRadius:root.cornerRadius;notice:root.fileNotice
+            cornerRadius:root.cornerRadius;notice:root.statusWarning
         }
     }
     Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.copy;enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.copySelectedLayers()}
@@ -671,14 +679,15 @@ ApplicationWindow {
     }
     Connections {
         target: PaintClient
+        function onErrorChanged() { root.showWarning(PaintClient.lastError) }
         function onFileFinished(success) {
-            root.fileNotice=success ? "" : "文件操作未完成"
+            root.reportFileNotice(success || PaintClient.lastError.length ? "" : "文件操作未完成")
             if (root.savingBeforeAction) {
                 root.savingBeforeAction=false
                 if (success && !PaintClient.modified) root.executePending()
                 else {
                     root.pendingAction="";root.exiting=false
-                    if (success) root.fileNotice="保存期间又有修改，请再次保存后继续"
+                    if (success) root.reportFileNotice("保存期间又有修改，请再次保存后继续")
                 }
             }
         }

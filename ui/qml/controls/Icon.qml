@@ -27,6 +27,7 @@ Item {
         layerAdd: "M3 3H21V21H3ZM7 12H17M12 7V17",
         layerClip: "M5 4V12Q5 16 9 16H19M15 12L19 16L15 20",
         layerUnlink: "M9 5L6 8Q2 12 6 16L8 18M15 19L18 16Q22 12 18 8L16 6M3 3L21 21",
+        warning: "M10.3 4Q12 1 13.7 4L22 18.5Q23 21 20.5 21H3.5Q1 21 2 18.5ZM12 9V14M12 17V17.3",
         saveFile: "M4 3H16L21 8V21H3V3ZM7 3V10H16V3M7 21V14H17V21",
         keyboard: "M2 5H22V19H2ZM5 9H6M9 9H10M13 9H14M17 9H18M5 12H6M9 12H10M13 12H14M17 12H18M8 15H16",
         newPage: "M2 5H8M5 2V8M9 5H16L22 11V21H5V9M16 5V11H22",
@@ -106,7 +107,7 @@ Item {
             anchors.fill: parent
             id: glyphShape
             Component.onCompleted: {
-                if ((root.toolGlyph || root.name.startsWith("layer") || ["search","imageImport","resetTip","removeTexture"].includes(root.name)) && "preferredRendererType" in glyphShape)
+                if ((root.toolGlyph || root.name.startsWith("layer") || ["warning","search","imageImport","resetTip","removeTexture"].includes(root.name)) && "preferredRendererType" in glyphShape)
                     glyphShape.preferredRendererType = Shape.CurveRenderer
             }
             ShapePath {

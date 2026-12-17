@@ -53,6 +53,12 @@ QRect WorkspaceManager::availableScreenGeometry(QWindow *window) const {
     auto *screen=window?window->screen():QGuiApplication::primaryScreen();
     return screen?screen->availableGeometry():QRect{};
 }
+void WorkspaceManager::playWarningSound() {
+#ifdef Q_OS_WIN
+    ::MessageBeep(MB_ICONEXCLAMATION);
+#endif
+}
+
 void WorkspaceManager::watchMenuWindow(QWindow *window,bool visible) {
     if(window && window!=m_glassWindow && window->objectName()!="mainWindow")window->setProperty("drawverseMenuOpen",visible);
     m_menuWindows.removeAll(nullptr);

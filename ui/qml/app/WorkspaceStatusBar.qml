@@ -11,7 +11,7 @@ Rectangle {
     property real cornerRadius:0
     property string notice:""
     readonly property string toolName:client.transformActive?"自由变换":client.liquifyActive?"液化":client.selectionTool?(client.selectionTool===5?"魔棒工具":client.selectionTool===4?"多边形套索":client.selectionTool===3?"套索":client.selectionTool===2?"椭圆选框":"矩形选框"):client.moveTool?"移动工具":client.eyedropperTool?"吸色工具":client.bucketTool?"油漆桶工具":client.smudgeTool?"涂抹工具":client.eraser?"橡皮擦工具":"画笔工具"
-    readonly property string operation:client.closing?"正在关闭核心…":client.fileBusy?"正在读写文件…":notice
+    readonly property string operation:client.closing?"正在关闭核心…":client.fileBusy?"正在读写文件…":""
     implicitHeight:26;color:Theme.surface;radius:cornerRadius;border.color:Theme.line
     Rectangle {x:1;y:1;width:parent.width-2;height:parent.height/2;color:parent.color}
     RowLayout {
@@ -20,9 +20,22 @@ Rectangle {
         Label {objectName:"statusBrush";text:"画笔  "+root.client.brushLibrary.selectedName;font.pixelSize:9;color:Theme.text;elide:Text.ElideRight;Layout.maximumWidth:190}
         Label {objectName:"statusCanvas";text:"画布  "+(root.hasDocument?root.client.documentWidth+" × "+root.client.documentHeight:"—");font.pixelSize:9;color:Theme.text}
         Label {objectName:"statusLayers";text:"图层  "+(root.hasDocument?root.client.layers.filter(l=>!l.mask).length:0);font.pixelSize:9;color:Theme.text}
-        Label {text:root.operation;visible:text.length>0;font.pixelSize:9;color:Theme.muted;elide:Text.ElideRight;Layout.fillWidth:visible}
+        RowLayout {
+            visible:root.notice.length>0
+            Layout.fillWidth:true; Layout.minimumWidth:0; spacing:4
+            Icon {name:"warning"; color:warningText.color; Layout.preferredWidth:13; Layout.preferredHeight:13}
+            Label {
+                id:warningText; objectName:"statusWarning"
+                text:root.notice; textFormat:Text.PlainText; color:"#ff7979"; font.pixelSize:10
+                Layout.fillWidth:true; Layout.minimumWidth:0; elide:Text.ElideRight
+                HoverHandler {id:warningHover}
+                ToolTip.visible:truncated && warningHover.hovered
+                ToolTip.text:text
+            }
+        }
+        Label {text:root.operation;visible:!root.notice.length && text.length>0;font.pixelSize:9;color:Theme.muted;elide:Text.ElideRight;Layout.fillWidth:visible}
         ToolButton {text:"取消文件任务";font.pixelSize:9;implicitHeight:22;visible:root.client.fileBusy;onClicked:root.client.cancelFile()}
-        Item {Layout.fillWidth:true}
+        Item {visible:!root.notice.length;Layout.fillWidth:true}
         RowLayout {
             spacing:4
             IconButton {objectName:"statusZoomOut";glyph:"zoomOut";tooltip:"缩小";implicitWidth:20;implicitHeight:20;padding:6;enabled:root.hasDocument && root.canvasView;onClicked:root.canvasView.zoomBy(1/1.15)}

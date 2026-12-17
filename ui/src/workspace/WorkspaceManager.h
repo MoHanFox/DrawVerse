@@ -46,6 +46,7 @@ public:
     bool applyDeveloperConsole() const;
     bool windowsWindowFrames() const;
     Q_INVOKABLE QRect availableScreenGeometry(QWindow *window) const;
+    Q_INVOKABLE void playWarningSound();
     Q_INVOKABLE void watchMenuWindow(QWindow *window, bool visible);
     Q_INVOKABLE void promoteMenuWindow(QQuickItem *content);
     Q_INVOKABLE void watchPanelFlyout(QWindow *window,QQuickItem *owner,bool visible);
