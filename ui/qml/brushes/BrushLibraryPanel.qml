@@ -228,6 +228,9 @@ ColumnLayout {
         Layout.bottomMargin: -root.spacing
         objectName:"brushPresetList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:0
         Layout.rightMargin: -root.panelInset
+        Layout.leftMargin: -root.panelInset
+        readonly property color listBase: "#212224"
+        Rectangle {parent:presetList;anchors.fill:parent;z:-1;color:presetList.listBase}
         id:presetList;interactive:!root.draggingBrush;model:visibleBrushRows
         onContentYChanged:visiblePreviewDelay.start()
         onHeightChanged:visiblePreviewDelay.start()
@@ -239,14 +242,14 @@ ColumnLayout {
             readonly property var modelData:entry
             property var panel:root
             objectName:modelData.kind==="group"?"brushGroup:"+modelData.id:"brushPreset:"+modelData.id
-            readonly property real inset: Math.min(modelData.depth*18, Math.max(0,ListView.view.width-88))
+            readonly property real inset: root.panelInset + Math.min(modelData.depth*18, Math.max(0,ListView.view.width-88))
             x:inset
             width:Math.max(1,ListView.view.width-brushScroll.width-inset);height:modelData.kind==="group"?25:49
             readonly property bool selectedRow: root.isBrushItemSelected(modelData.kind,modelData.id)
             HoverHandler { id: brushHover }
             radius: 0
-            color: selectedRow ? Theme.selected : brushHover.hovered ? Theme.hover : modelData.kind==="group" ? Theme.documentStrip : Theme.raised
-            Rectangle {anchors.bottom:parent.bottom;width:parent.width;height:1;color:Theme.surface}
+            color: selectedRow ? Theme.selected : brushHover.hovered ? Theme.hover : modelData.kind==="group" ? Theme.documentStrip : presetList.listBase
+            Rectangle {anchors.bottom:parent.bottom;width:parent.width;height:1;color:Theme.documentStrip}
             property int dropPlacement:0
             property point dropPoint
             function updateDrop(d){
