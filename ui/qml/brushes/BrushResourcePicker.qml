@@ -32,7 +32,7 @@ ColumnLayout {
             Layout.preferredWidth: 64
             Layout.preferredHeight: 64
             emptyLabel: root.resourceRole === 0 ? "程序笔尖" : "选择资源"
-            border.color: thumbnailHit.containsMouse || root.expanded ? Theme.accent : Theme.line
+            border.color: thumbnailHit.containsMouse || root.expanded ? Theme.controlEdge : Theme.line
             MouseArea {
                 id: thumbnailHit
                 anchors.fill: parent

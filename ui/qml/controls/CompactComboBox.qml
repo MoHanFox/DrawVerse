@@ -43,8 +43,8 @@ ComboBox {
         color: control.enabled ? Theme.text : Theme.disabled
         elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
     }
-    indicator: Icon { x: control.width-14; y: (control.height-height)/2; width: 10; height: 10; name: "down"; color: control.popup.visible ? Theme.accent : Theme.muted }
-    background: Rectangle { color: Theme.input; border.color: control.popup.visible || control.visualFocus ? Theme.accent : control.hovered ? Theme.controlEdge : Theme.line; radius: 3 }
+    indicator: Icon { x: control.width-14; y: (control.height-height)/2; width: 10; height: 10; name: "down"; color: control.popup.visible ? Theme.strongText : Theme.muted }
+    background: Rectangle { color: Theme.input; border.color: control.popup.visible || control.hovered ? Theme.controlEdge : Theme.line; radius: 3 }
     delegate: ItemDelegate {
         required property int index
         required property var modelData
@@ -53,7 +53,7 @@ ComboBox {
         highlighted:control.highlightedIndex===index
         contentItem:Text {
             text:control.textRole?modelData[control.textRole]:modelData
-            font:control.font;color:parent.index===control.currentIndex?Theme.accent:parent.hovered?Theme.strongText:Theme.text
+            font:control.font;color:parent.index===control.currentIndex || parent.hovered?Theme.strongText:Theme.text
             verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight
         }
         background:Rectangle {color:parent.hovered || parent.highlighted?Theme.hover:Theme.surface}

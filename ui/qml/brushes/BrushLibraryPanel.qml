@@ -217,7 +217,6 @@ ColumnLayout {
             HoverHandler { id: brushHover }
             radius: 3
             color: selectedRow ? Theme.selected : brushHover.hovered ? Theme.hover : modelData.kind==="group" ? Theme.strip : Theme.surface
-            Rectangle {visible:brushRow.selectedRow; width:2; height:parent.height-8; anchors.verticalCenter:parent.verticalCenter; color:Theme.accent; radius:1}
             border.color:Theme.line
             property int dropPlacement:0
             property point dropPoint

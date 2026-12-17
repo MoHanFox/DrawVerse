@@ -133,14 +133,13 @@ Item {
                     width:ListView.view.width;height:24
                     objectName:"historyEntry:"+depth
                     readonly property int steps: depth - PaintClient.undoDepth
-                    color: steps === 0 ? Theme.accentSurface : jump.containsMouse ? Theme.hover : "transparent"
-                    Rectangle { width: 2; height: parent.height; visible: steps === 0; color: Theme.accent }
+                    color: steps === 0 ? Theme.selected : jump.containsMouse ? Theme.hover : "transparent"
                     Icon {
                         objectName: "historyIcon:"+depth
                         anchors.verticalCenter: parent.verticalCenter
                         x: 7; width: 12; height: 12
                         name: modelData.icon
-                        color: steps === 0 ? Theme.accent : steps > 0 ? Theme.muted : Theme.text
+                        color: steps === 0 ? Theme.strongText : steps > 0 ? Theme.muted : Theme.text
                     }
                     Text {
                         objectName: "historyTitle:"+depth

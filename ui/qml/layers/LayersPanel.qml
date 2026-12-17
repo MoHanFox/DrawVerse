@@ -250,7 +250,6 @@ ColumnLayout {
                     HoverHandler { id: layerHover }
                     color: multiSelected ? Theme.selected : layerHover.hovered ? Theme.hover : Theme.surface
                     radius: 3
-                    Rectangle {visible:row.active; width:2; height:parent.height-6; anchors.verticalCenter:parent.verticalCenter; color:Theme.accent; radius:1; z:1}
                     border.width: 0
                     border.color: Theme.accent
                     MouseArea {

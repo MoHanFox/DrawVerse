@@ -213,8 +213,7 @@ ColumnLayout {
                         padding: 0
                         background: Rectangle {
                             radius: 4
-                            color: categoryButton.current ? Theme.accentSurface : categoryButton.hovered ? Theme.hover : "transparent"
-                            border.color: categoryButton.visualFocus ? Theme.accent : "transparent"
+                            color: categoryButton.current ? Theme.selected : categoryButton.hovered ? Theme.hover : "transparent"
                         }
                         contentItem: Row {
                             leftPadding: 6
@@ -223,7 +222,7 @@ ColumnLayout {
                                 anchors.verticalCenter: parent.verticalCenter
                                 width:14; height:14
                                 name: root.categoryIcons[categoryButton.index]
-                                color: categoryButton.current ? Theme.accent : categoryButton.hovered ? Theme.strongText : Theme.muted
+                                color: categoryButton.current || categoryButton.hovered ? Theme.strongText : Theme.muted
                             }
                             Label {
                                 visible: !root.compact
