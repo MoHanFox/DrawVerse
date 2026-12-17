@@ -457,7 +457,7 @@ ApplicationWindow {
                 onCommitted: amount => PaintClient.brushLibrary.opacity=amount
                 tooltip:"当前笔刷的整笔不透明度上限；重复覆盖不会超过此上限。"
             }
-            CompactCheckBox {objectName:"brushToolbarPressureOpacity";visible:!PaintClient.moveTool;text:"压感";checked:PaintClient.brushLibrary.pressureOpacity;onToggled:PaintClient.brushLibrary.pressureOpacity=checked;tooltip:"使用数位笔压力控制局部整笔不透明度上限；关闭时保留压力曲线。"}
+            IconButton {objectName:"brushToolbarPressureOpacity";visible:!PaintClient.moveTool;glyph:"pressure";checkable:true;implicitWidth:24;implicitHeight:24;padding:3;checked:PaintClient.brushLibrary.pressureOpacity;onToggled:PaintClient.brushLibrary.pressureOpacity=checked;tooltip:"使用数位笔压力控制局部整笔不透明度上限；关闭时保留压力曲线。"}
             Label {id: flowCaption; visible:!PaintClient.moveTool;text:"流量";color:Theme.muted}
             LayerPercent {
                 objectName:"brushToolbarFlow"; visible:!PaintClient.moveTool
@@ -466,7 +466,7 @@ ApplicationWindow {
                 onCommitted: amount => PaintClient.brushLibrary.flow=amount
                 tooltip:"当前笔刷每个印章的流量，控制颜色或擦除累积到整笔上限的速度。"
             }
-            CompactCheckBox {objectName:"brushToolbarPressureFlow";visible:!PaintClient.moveTool;text:"压感";checked:PaintClient.brushLibrary.pressureFlow;onToggled:PaintClient.brushLibrary.pressureFlow=checked;tooltip:"使用数位笔压力控制绘画或擦除流量；关闭时保留压力曲线。"}
+            IconButton {objectName:"brushToolbarPressureFlow";visible:!PaintClient.moveTool;glyph:"pressure";checkable:true;implicitWidth:24;implicitHeight:24;padding:3;checked:PaintClient.brushLibrary.pressureFlow;onToggled:PaintClient.brushLibrary.pressureFlow=checked;tooltip:"使用数位笔压力控制绘画或擦除流量；关闭时保留压力曲线。"}
             Item { Layout.fillWidth: true }
         }
         CanvasResizeOptionsBar {visible:root.canvasAdjusting;anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8;editor:root.canvasResizeTarget?root.canvasResizeTarget.canvasResizeOverlay:null}

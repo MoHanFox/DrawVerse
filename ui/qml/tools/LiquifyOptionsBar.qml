@@ -54,7 +54,7 @@ Flickable {
                 }
             }
         }
-        IconButton {objectName:"liquifyPressure";glyph:"pressure";Layout.preferredWidth:28;Layout.preferredHeight:26;enabled:!root.controller.liquifyBusy && !root.controller.drawing;checkable:true;checked:root.controller.liquifyPressure;tooltip:checked?"压感已开启：压力控制液化强度":"压感已关闭：点击开启";onClicked:root.controller.liquifyPressure=!root.controller.liquifyPressure}
+        IconButton {objectName:"liquifyPressure";glyph:"pressure";implicitWidth:24;implicitHeight:24;padding:3;enabled:!root.controller.liquifyBusy && !root.controller.drawing;checkable:true;checked:root.controller.liquifyPressure;tooltip:checked?"压感已开启：压力控制液化强度":"压感已关闭：点击开启";onToggled:root.controller.liquifyPressure=checked}
         CompactCheckBox {objectName:"liquifyFocus";text:"专注图层";enabled:!root.controller.liquifyBusy && !root.controller.drawing;checked:root.controller.liquifyFocus;font.pixelSize:10;onClicked:{const value=checked;Qt.callLater(()=>root.controller.liquifyFocus=value)}
             tooltip:"临时隐藏其他图层；退出液化后恢复原来的图层显示"}
     }

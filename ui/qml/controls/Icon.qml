@@ -6,8 +6,9 @@ Item {
     id: root
     property string name: "brush"
     readonly property bool solidLayerIcon: name==="layerEye" || name==="layerFolder" || name==="layerAlpha"
-    readonly property bool toolGlyph: ["move","rectangleSelection","ellipseSelection","lassoSelection","polygonSelection","wand","brush","eraser","bucket","smudge","eyedropper","undo","redo"].includes(name)
+    readonly property bool toolGlyph: ["pressure","move","rectangleSelection","ellipseSelection","lassoSelection","polygonSelection","wand","brush","eraser","bucket","smudge","eyedropper","undo","redo"].includes(name)
     readonly property string detailPath: ({
+        pressure:"M10 14L11.3 10.1L17.8 3.6L20.4 6.2L13.9 12.7ZM19 2.4L20.2 1.2Q20.8 .6 21.4 1.2L22.8 2.6Q23.4 3.2 22.8 3.8L21.6 5Z",
         brush:"M9 13C5 12 5 16 4.5 18Q4 20 2 21C7 22 12 20 11 15Z",
         bucket:"M3 12H20L12 20Q11 21 10 20ZM20 15Q16 21 20 21Q24 21 20 15Z",
         eraser:"M8 8L13 3Q14 2 15 3L21 9Q22 10 21 11L16 16Z",
@@ -45,7 +46,7 @@ Item {
         liquifyBloat:"M12 9V2M9 5L12 2L15 5M12 15V22M9 19L12 22L15 19M9 12H2M5 9L2 12L5 15M15 12H22M19 9L22 12L19 15",
         liquifyTwirl:"M20 7Q18 1 10 3Q2 5 4 14Q6 22 16 19Q22 17 19 11Q17 7 12 9Q8 11 11 14Q13 16 15 13M16 5L20 7L22 3",
         liquifyReconstruct:"M4 9Q6 3 12 3Q20 3 21 12Q20 21 12 21Q5 21 3 16M4 9L2 5M4 9L9 8M8 12H16M12 8V16",
-        pressure:"M4 18Q9 20 13 14L20 3L23 6L15 17Q8 23 2 21M6 8L9 11M3 12L6 14",
+        pressure:"M13 5.5A9 9 0 1 0 18.5 11M9.5 9A5 5 0 1 0 15 14.5",
         move: "M12 2V22M2 12H22M8.8 5.2L12 2L15.2 5.2M8.8 18.8L12 22L15.2 18.8M5.2 8.8L2 12L5.2 15.2M18.8 8.8L22 12L18.8 15.2",
         rectangleSelection: "M3 6V3H6M10 3H14M18 3H21V6M21 10V14M21 18V21H18M14 21H10M6 21H3V18M3 14V10",
         ellipseSelection: "M10 3Q12 2.5 14 3M17.5 4.6Q19 5.7 20 7.5M21 10.5Q21.3 12 21 13.5M20 16.5Q19 18.3 17.5 19.4M14 21Q12 21.5 10 21M6.5 19.4Q5 18.3 4 16.5M3 13.5Q2.7 12 3 10.5M4 7.5Q5 5.7 6.5 4.6",
@@ -114,7 +115,7 @@ Item {
                 PathSvg {path:root.detailPath || "M3 3H16V9H9V16H3Z"}
             }
             ShapePath {
-                strokeColor: root.solidLayerIcon ? "transparent" : root.color; strokeWidth: ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : root.toolGlyph ? 1.5 : 1.6
+                strokeColor: root.solidLayerIcon ? "transparent" : root.color; strokeWidth: root.name==="pressure" ? 1.25 : ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : root.toolGlyph ? 1.5 : 1.6
                 capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
                 fillColor: root.solidLayerIcon || root.name==="selectionNew" || root.name==="selectionAdd" ? root.color : "transparent"
                 PathSvg { path: root.paths[root.name] || root.paths.page }
