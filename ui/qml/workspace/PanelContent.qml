@@ -106,7 +106,7 @@ Item {
             }
         }
     }
-    Component { id: brushLibrary; BrushLibraryPanel {canvasView:root.canvasView} }
+    Component { id: brushLibrary; BrushLibraryPanel {canvasView:root.canvasView;panelInset:5} }
     Component { id: brushPanel; BrushSettingsPanel {} }
     Component { id: layersPanel; LayersPanel {canvasView:root.canvasView} }
     Component {

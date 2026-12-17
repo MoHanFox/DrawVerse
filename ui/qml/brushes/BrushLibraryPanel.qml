@@ -71,6 +71,17 @@ ColumnLayout {
         library.selectBrushItems([{kind:modelData.kind,id:modelData.id}],modelData.kind==="preset"?modelData.id:"")
     }
     property string renameGroupId:""
+    property Item groupEditor: null
+    property int panelInset: 0
+    TapHandler {
+        enabled: root.renameGroupId.length > 0
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        onPressedChanged: {
+            const editor = root.groupEditor
+            if (pressed && editor && !editor.contains(editor.mapFromItem(root, point.position)))
+                editor.finish(false)
+        }
+    }
     function beginRenameGroup(id){renameGroupId=id}
     function createSelectedGroup() {
         const names=groupMenuGroups.map(group=>group.name)
@@ -187,20 +198,34 @@ ColumnLayout {
         Label {text:"px";color:Theme.muted;font.pixelSize:8}
     }
     MappedSlider {objectName:"brushLibrarySizeSlider";Layout.fillWidth:true;from:1;to:2000;exponential:true;value:root.library.radius*2;onMoved:root.library.radius=editedValue/2}
+    component SectionRule: Rectangle {
+        Layout.fillWidth: true
+        Layout.preferredHeight: 1
+        Layout.topMargin: 2
+        Layout.bottomMargin: 2
+        color: Theme.menuRule
+    }
+    SectionRule {}
     PanelSearchField {
         id: search
         objectName: "brushSearch"
         Layout.fillWidth: true
         implicitHeight: 22
-        placeholderText: "搜索画笔"
+        leftPadding: 23
+        Icon {
+            name: "search"; color: Theme.muted
+            width: 12; height: 12; x: 6
+            anchors.verticalCenter: parent.verticalCenter
+        }
+        placeholderText: "搜索笔刷"
         rowCount: visibleBrushRows.count
         onTextChanged: root.refreshGroupedItems()
         onAccepted: root.finishSearch(false)
         Keys.onEscapePressed: event=>{root.finishSearch(true);event.accepted=true}
     }
-    RowLayout {Icon {name:"folder";width:14;height:14} Label {text:"笔刷";font.pixelSize:9;color:Theme.text}}
     ListView {
         objectName:"brushPresetList";Layout.fillWidth:true;Layout.fillHeight:true;clip:true;spacing:0
+        Layout.rightMargin: -root.panelInset
         id:presetList;interactive:!root.draggingBrush;model:visibleBrushRows
         onContentYChanged:visiblePreviewDelay.start()
         onHeightChanged:visiblePreviewDelay.start()
@@ -212,9 +237,9 @@ ColumnLayout {
             readonly property var modelData:entry
             property var panel:root
             objectName:modelData.kind==="group"?"brushGroup:"+modelData.id:"brushPreset:"+modelData.id
-            readonly property real inset: Math.min(modelData.depth*16, Math.max(0,ListView.view.width-88))
+            readonly property real inset: Math.min(modelData.depth*18, Math.max(0,ListView.view.width-88))
             x:inset
-            width:Math.max(1,ListView.view.width-inset-10);height:modelData.kind==="group"?25:49
+            width:Math.max(1,ListView.view.width-brushScroll.width-inset);height:modelData.kind==="group"?25:49
             readonly property bool selectedRow: root.isBrushItemSelected(modelData.kind,modelData.id)
             HoverHandler { id: brushHover }
             radius: 0
@@ -233,17 +258,18 @@ ColumnLayout {
             Image {id:rowPreview;visible:modelData.kind!=="group";anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.leftMargin:4;anchors.rightMargin:4;anchors.topMargin:2;height:30;source:modelData.kind==="group"?"":root.presetById(modelData.id).preview;fillMode:Image.PreserveAspectFit;asynchronous:true}
             Text {id:groupLabel;objectName:"brushGroupName:"+modelData.id;visible:modelData.kind==="group" && root.renameGroupId!==modelData.id;x:36;y:0;width:parent.width-x-8;height:25;textFormat:Text.PlainText;text:modelData.name||"";color:Theme.text;font.pixelSize:10;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight}
             TextField {
+                id: folderEditor
                 objectName:"brushGroupNameEditor:"+modelData.id;z:3
                 visible:modelData.kind==="group" && root.renameGroupId===modelData.id
                 x:groupLabel.x;y:2;width:groupLabel.width;height:21;maximumLength:80;selectByMouse:true;font.pixelSize:10
-                function finish(commit){if(root.renameGroupId!==modelData.id)return;root.renameGroupId="";if(commit && text.trim().length)root.library.renameGroup(modelData.id,text);root.forceActiveFocus()}
-                onVisibleChanged:if(visible){text=modelData.name;Qt.callLater(()=>{if(visible){forceActiveFocus();selectAll()}})}
+                function finish(commit){if(root.renameGroupId!==modelData.id)return;root.groupEditor=null;root.renameGroupId="";if(commit && text.trim().length)root.library.renameGroup(modelData.id,text);if(activeFocus)root.forceActiveFocus()}
+                onVisibleChanged:if(visible){root.groupEditor=folderEditor;text=modelData.name;Qt.callLater(()=>{if(visible){forceActiveFocus();selectAll()}})}
                 onAccepted:finish(true)
-                onActiveFocusChanged:if(!activeFocus && visible)finish(true)
+                onActiveFocusChanged:if(!activeFocus && visible)finish(false)
                 Keys.onEscapePressed:event=>{finish(false);event.accepted=true}
             }
             Icon {visible:modelData.kind==="group";name:"folder";x:16;y:6;width:13;height:13;color:Theme.text}
-            Text {visible:modelData.kind==="group";x:4;width:12;height:25;text:root.isGroupCollapsed(modelData.id)?"▸":"▾";color:Theme.text;verticalAlignment:Text.AlignVCenter}
+            Icon {visible:modelData.kind==="group";x:2;y:7;width:11;height:11;name:"down";rotation:root.isGroupCollapsed(modelData.id)?-90:0;color:Theme.muted}
             MouseArea {objectName:"brushGroupToggle:"+modelData.id;z:2;visible:modelData.kind==="group";x:0;width:33;height:25;onClicked:root.toggleGroup(modelData.id)}
             Text {visible:modelData.kind!=="group";x:6;y:32;width:parent.width-x-6;textFormat:Text.PlainText;text:root.presetById(modelData.id).name||"";color:Theme.text;font.pixelSize:9;elide:Text.ElideRight}
             MouseArea {
@@ -305,7 +331,7 @@ ColumnLayout {
         }
         ScrollBar.vertical:ScrollBar {
             id: brushScroll
-            width:9; padding:2; policy:ScrollBar.AlwaysOn
+            width:11; padding:2; z:5; policy:ScrollBar.AlwaysOn
             minimumSize:Math.min(1,18/Math.max(1,height))
             background:Rectangle {color:Theme.documentStrip}
             contentItem:Rectangle {
@@ -316,7 +342,7 @@ ColumnLayout {
         }
         DropArea {
             objectName:"brushEmptyDrop";x:0;y:Math.max(0,presetList.contentHeight-presetList.contentY)
-            width:presetList.width;height:Math.max(0,presetList.height-y)
+            width:Math.max(0,presetList.width-brushScroll.width);height:Math.max(0,presetList.height-y)
             keys:["application/x-drawverse-brush"]
             Rectangle {anchors.fill:parent;color:parent.containsDrag?Theme.selected:"transparent"}
             onDropped:function(drop){presetList.panel.dropToRoot(drop)}
@@ -326,6 +352,7 @@ ColumnLayout {
         interval:60;repeat:true;running:root.draggingBrush && root.dragViewportY>=0
         onTriggered:{const delta=root.dragViewportY<20?-16:root.dragViewportY>presetList.height-20?16:0;if(delta)presetList.contentY=Math.max(0,Math.min(Math.max(0,presetList.contentHeight-presetList.height),presetList.contentY+delta))}
     }
+    SectionRule {}
     RowLayout {
         Item {Layout.fillWidth:true}
         IconButton {objectName:"importBrushPackage";glyph:"importBrush";tooltip:"导入 VBR / ABR 笔刷包";implicitHeight:22;enabled:!PaintClient.brushFileBusy;onClicked:importDialog.open()}
