@@ -574,7 +574,7 @@ private:
     std::unique_ptr<PaintAdjustment> m_adjustmentSettings;
     bool applyAdjustmentSettings(std::unique_ptr<PaintAdjustment> settings);
     CompositionPacketPtr m_adjustmentBase,m_adjustmentFrame;
-    CompositionPacketPtr m_compositionPacket;
+    CompositionPacketPtr m_compositionPacket, m_transformHandoff;
     CompositionPacketPtr m_compositionEditBase,m_compositionEditFrame;
     QVector<quint64> m_compositionEditTargets;
     qint64 m_compositionTargetNs=0;

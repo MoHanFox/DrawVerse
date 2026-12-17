@@ -603,6 +603,7 @@ private slots:
     }
     void nonNormalTransformUsesCpuFrame_data(){
         QTest::addColumn<bool>("grouped");QTest::newRow("root-blend")<<false;QTest::newRow("group-closure")<<true;
+        QTest::newRow("child-fixed")<<true;QTest::newRow("child-warp")<<true;
     }
     void nonNormalTransformUsesCpuFrame(){
         QFETCH(bool,grouped);
@@ -611,22 +612,40 @@ private slots:
         QTRY_VERIFY(client.generation()!=generation && !client.layerEditBusy());client.addLayer("blend transform");QTRY_VERIFY(client.layers().size()==2 && !client.layerEditBusy());
         client.setBrushColor(Qt::red);client.setBrushRadius(12);auto depth=client.undoDepth();QVERIFY(client.beginStroke({{38,34},1}));client.endStroke();QTRY_COMPARE(client.undoDepth(),depth+1);
         auto revision=client.revision();QVERIFY(client.setLayerBlend(client.activeLayer(),3));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());
+        const auto target=client.activeLayer();
+        const QByteArray tag=QTest::currentDataTag();const bool child=tag.startsWith("child");
+        if(child){
+            QVERIFY(client.addMask(target));QTRY_VERIFY(client.activeLayer()!=target && !client.layerEditBusy());
+            const auto mask=client.activeLayer();client.setBrushColor(Qt::black);client.setBrushRadius(7);
+            depth=client.undoDepth();QVERIFY(client.beginStroke({{50,40},1}));client.endStroke();QTRY_COMPARE(client.undoDepth(),depth+1);
+            revision=client.revision();QVERIFY(client.setMaskLinked(mask,false));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());
+            client.selectLayer(target);QTRY_VERIFY(client.activeLayer()==target && !client.layerEditBusy());
+        }
         if(grouped){revision=client.revision();QVERIFY(client.groupLayer(client.activeLayer(),"CPU transform closure"));QTRY_VERIFY(client.revision()>revision && !client.layerEditBusy());}
+        if(child){client.selectLayer(target);QTRY_VERIFY(client.activeLayer()==target && !client.layerEditBusy());}
         QQuickWindow window;window.resize(384,288);auto *canvas=new CanvasItem(window.contentItem());canvas->setSize({384,288});canvas->setClient(&client);canvas->setAcceptedMouseButtons(Qt::NoButton);
         window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));canvas->actualSize();
         const bool software=window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software;
         QTRY_VERIFY(client.frameRevision()==client.revision() && client.frameRegion()==canvas->prefetchedDocumentRect() && client.frame().size()==requestedPixels(*canvas,window));const auto original=client.frame();depth=client.undoDepth();
         if(!software)QTRY_VERIFY(client.compositionPacket() && canvas->compositionStatistics()["nodeRevision"].toULongLong()==client.revision());
-        QVERIFY(client.beginTransform());QVERIFY(!client.compositionPacket());QTRY_VERIFY(client.transformActive() && !client.transformBusy());
-        QVERIFY(!client.compositionPacket());QVERIFY(!client.residentPreview());
+        const bool accelerated=(!grouped || child) && !software && canvas->compositionStatistics()["preciseTransform"].toInt()>0;
+        const auto uploads=canvas->compositionStatistics()["uploads"].toULongLong();
+        QVERIFY(client.beginTransform());QTRY_VERIFY(client.transformActive() && !client.transformBusy());
+        QVERIFY(!client.residentPreview());
         auto points=client.transformPoints();for(int i=0;i<16;++i)points[i]=points[i].toPointF()+QPointF(18,9);
-        revision=client.revision();QVERIFY(client.updateTransform(points,false,2));QTRY_VERIFY(client.revision()>revision && client.frameRevision()==client.revision());
-        QVERIFY(client.frame()!=original);QVERIFY(!client.compositionPacket());
+        const bool warp=tag=="child-warp";if(warp)points[5]=points[5].toPointF()+QPointF(6,-3);
+        revision=client.revision();QVERIFY(client.updateTransform(points,warp,2));QTRY_VERIFY(client.revision()>revision && client.frameRevision()==client.revision());
+        QVERIFY(client.frame()!=original);
+        if(accelerated){
+            QVERIFY(client.compositionPacket() && client.compositionPacket()->transform);
+            QTRY_COMPARE(canvas->compositionStatistics()["nodeGeometry"].toULongLong(),client.compositionPacket()->geometrySequence);
+            QCOMPARE(canvas->compositionStatistics()["uploads"].toULongLong(),uploads);
+        }else QVERIFY(!client.compositionPacket());
         QSignalSpy swapped(&window,&QQuickWindow::frameSwapped);window.update();QTRY_VERIFY(!swapped.isEmpty());const auto shown=window.grabWindow();
         qputenv("DRAWVERSE_GPU_COMPOSITION","0");emit client.frameChanged();swapped.clear();window.update();QTRY_VERIFY(!swapped.isEmpty());QVERIFY(difference(shown,window.grabWindow())<=1);
         QVERIFY(client.finishTransform(true));QTRY_VERIFY(!client.transformActive() && !client.transformBusy());QCOMPARE(client.undoDepth(),depth+1);
         client.undo();QTRY_COMPARE(client.undoDepth(),depth);QTRY_COMPARE(client.frameRevision(),client.revision());QCOMPARE(client.frame(),original);
-        save("non-normal-transform-"+QString::fromLatin1(QTest::currentDataTag()),{{"passed",true},{"cpu_fallback",true}});
+        save("non-normal-transform-"+QString::fromLatin1(QTest::currentDataTag()),{{"passed",true},{"cpu_fallback",!accelerated}});
     }
     void rootBlendAndFixedMask_data(){
         QTest::addColumn<int>("mode");QTest::addColumn<bool>("fixed");

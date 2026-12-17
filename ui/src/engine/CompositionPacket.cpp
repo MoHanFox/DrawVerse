@@ -72,7 +72,7 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         if(paint_core_composition_capabilities(core,1,&caps)==PAINT_OK)
             request.features|=caps.features & PAINT_COMPOSITION_LATEST_SNAPSHOT;
         request.revision=state.revision;request.request_id=++m_next;request.device_epoch=view.epoch;
-        request.max_nodes=64;request.max_tiles=std::min<quint32>(CompositionBudget::maxTiles,caps.max_tiles);
+        request.max_nodes=m_maxNodes=caps.max_nodes;request.max_tiles=std::min<quint32>(CompositionBudget::maxTiles,caps.max_tiles);
         request.max_pinned_bytes=std::min<quint64>(CompositionBudget::planPinLimit(),caps.max_pinned_bytes);
         request.max_metadata_bytes=std::min<quint64>(128ull*1024*1024,caps.max_metadata_bytes);
         const auto status=qEnvironmentVariable("DRAWVERSE_COMPOSITION_FAIL")=="busy"?PAINT_BUSY:paint_session_request_composition(core,session,&request,&m_lease);
@@ -99,7 +99,7 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         if(status!=PAINT_OK)return abandon(status);
         if(info.state==PAINT_COMPOSITION_PENDING)return {};
         if(info.state!=PAINT_COMPOSITION_READY)return abandon(info.status);
-        if(info.node_count>quint32(64) || info.tile_count>quint32(CompositionBudget::maxTiles))return abandon(PAINT_LIMIT_EXCEEDED);
+        if(info.node_count>m_maxNodes || info.tile_count>quint32(CompositionBudget::maxTiles))return abandon(PAINT_LIMIT_EXCEEDED);
         m_packet->info=info;
         for(quint32 i=0;i<info.node_count;++i){
             auto node=dto<PaintCompositionNode>();const auto result=paint_session_composition_node(core,session,&info.key,i,&node);

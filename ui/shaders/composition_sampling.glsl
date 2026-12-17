@@ -98,6 +98,7 @@ void main(){
     coordinates=dvec2(inverse0.x*p.x+inverse0.y*p.y+inverse0.z,inverse1.x*p.x+inverse1.y*p.y+inverse1.z)/z;
     vec4 s=vec4(0);
     if(all(greaterThanEqual(coordinates,dvec2(0))) && all(lessThanEqual(coordinates,dvec2(1))))s=transformed(coordinates)*factors.x;
+    if(factors.w==3.0){color=s;return;}
     color=s+texelFetch(backdrop,ivec2(p)-page.xy,0)*(1.0-s.a);
 #endif
 }

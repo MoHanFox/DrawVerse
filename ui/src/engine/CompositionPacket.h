@@ -145,6 +145,7 @@ public:
     CompositionPacketPtr poll(PaintCore *core,PaintSession *session,const PaintSessionInfo &state,
                               const CompositionViewRequest &view,QString &fallback);
 private:
+    quint32 m_maxNodes=0;
     PaintCore *m_core=nullptr;
     PaintSession *m_session=nullptr;
     quint64 m_lease=0,m_next=0,m_attemptRevision=~quint64(0),m_serial=0,m_epoch=0,m_generation=0;

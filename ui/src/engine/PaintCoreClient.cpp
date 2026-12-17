@@ -1257,7 +1257,7 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
             }
         }
         if(m_transformClosing && info.completed_sequence>=m_pendingTransform){m_transformClosing=false;}
-        if(!publishedTransform && info.completed_sequence>=m_pendingTransform)m_compositionTransformCpu=false;
+        if(!publishedTransform && info.completed_sequence>=m_pendingTransform){m_compositionTransformCpu=false;m_transformHandoff.reset();}
         if(!publishedTransform && m_transformActive && info.completed_sequence>=m_pendingTransform && m_afterTransform){auto action=std::move(m_afterTransform);QTimer::singleShot(0,this,std::move(action));}
         if(info.completed_sequence>=m_pendingTransform)m_transformActive=(info.flags&PAINT_SESSION_TRANSFORM)!=0;
         if(!m_transformActive && !m_residentPreview){m_transformMeshPreview=false;m_connection->transformMeshAssets.store(false);}
@@ -1406,7 +1406,8 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
            preview->sourceId==m_layerMoveSource)
             m_layerMoveAnchor=preview;
         if(m_transformMeshPreview && m_transformActive){auto next=std::make_shared<ResidentPreviewFrame>(*preview);next->meshPreview=true;preview=std::move(next);}
-        m_residentPreview=std::move(preview);
+        m_transformHandoff.reset();
+    m_residentPreview=std::move(preview);
         if(m_transformMeshPreview && m_transformActive && !m_transformClosing)refreshTransformMeshPreview();
         if(m_layerMoveAnchor)refreshLayerMovePresentation();else emit frameChanged();
     });
@@ -1451,7 +1452,8 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         InteractionTrace::point("move.frame.id",double(frameId));
         InteractionTrace::point("move.frame.imageKey",double(image.cacheKey()));
         if(m_frames[view]!=image)m_frames[view]=image;
-        m_regions[view] = region; m_frameRevisions[view] = revision;m_frameIds[view]=frameId;m_frameRequestIds[view]=request; emit frameChanged();
+        if(view==0 && revision>=m_residentPreviewFloor)m_transformHandoff.reset();
+    m_regions[view] = region; m_frameRevisions[view] = revision;m_frameIds[view]=frameId;m_frameRequestIds[view]=request; emit frameChanged();
     });
     connect(m_worker, &BackendWorker::failure, this, &PaintCoreClient::showError);
     connect(m_worker, &BackendWorker::fileResult, this, [this](PaintFileJobInfo info, const QString &message) {
@@ -1712,6 +1714,10 @@ void PaintCoreClient::requestLayerMovePreparation() {
     if(status!=PAINT_OK)m_movePreparationPendingRequest=0;
 }
 CompositionPacketPtr PaintCoreClient::compositionPacket()const{
+    // Keep the original texture until a replacement can actually be displayed.
+    if((m_transformMeshPreview || m_compositionTransformCpu) && m_transformActive && !m_residentPreview &&
+       m_transformHandoff && m_transformHandoff->info.key.document_generation==m_generation &&
+       m_frameRevisions[0]<m_residentPreviewFloor && gpuCompositionEnabled())return m_transformHandoff;
     if(m_transformMeshPreview && (m_transformActive || (m_residentPreview && (!m_compositionPacket || m_compositionPacket->info.key.revision<m_revision))))return {};
     if(!gpuCompositionEnabled() || m_blendPreviewLayer || m_compositionFinalFallback || m_compositionTransformCpu)return {};
     if(m_adjustmentBase){
@@ -1743,11 +1749,15 @@ bool PaintCoreClient::prepareCompositionMove(bool pick){
     m_compositionMoveConfirmed=false;m_compositionFinalRevision=0;return true;
 }
 bool PaintCoreClient::prepareCompositionTransform(){
-    if(m_compositionPacket && !m_compositionPacket->operations.isEmpty())return false;
     if(!m_compositionPrecisionAvailable || selectionEnabled() || currentMoveTargets().size()!=1 || !prepareCompositionMove(false))return false;
     const auto id=m_compositionEditTargets.front();
     for(const auto &node:m_compositionEditBase->nodes)if(node.layer_id==id && node.kind==0){
-        if(node.mask_index<quint32(m_compositionEditBase->nodes.size()) || quint32(node.reserved)!=0){clearCompositionEdit();return false;}
+        if(node.mask_index<quint32(m_compositionEditBase->nodes.size())){
+            const auto &mask=m_compositionEditBase->nodes[int(node.mask_index)];
+            // Linked pixels have their own source bounds and geometry.
+            if(!(mask.reserved & PAINT_COMPOSITION_NODE_FIXED_MASK) && mask.visible && mask.opacity>0 &&
+               (mask.tile_count || (mask.white_width && mask.white_height))){clearCompositionEdit();return false;}
+        }
         m_compositionTransform=true;return true;
     }
     clearCompositionEdit();return false;
@@ -1922,6 +1932,7 @@ void PaintCoreClient::compositionPrimaryAdopted(quint64 generation,quint64 epoch
 }
 void PaintCoreClient::setCompositionDevice(quint64 epoch,bool enabled){
     if(!enabled)flushTransformGeometry();
+    if(m_transformHandoff && m_transformHandoff->info.key.device_epoch!=epoch)m_transformHandoff.reset();
     if(m_adjustmentBase && (!enabled || m_adjustmentBase->info.key.device_epoch!=epoch)){
         m_adjustmentBase.reset();m_adjustmentFrame.reset();m_adjustmentFinalRevision=0;emit stateChanged();emit frameChanged();
     }
@@ -1949,7 +1960,7 @@ void PaintCoreClient::refreshCpuDisplayDemand(){
     {QMutexLocker lock(&m_connection->mutex);epoch=m_connection->compositionView.epoch;enabled=m_connection->compositionView.enabled;}
     const bool gpu=m_compositionDeviceAvailable && gpuCompositionEnabled() && qEnvironmentVariableIntValue("DRAWVERSE_CPU_DISPLAY_REFERENCE")!=1 &&
         packet && packet->info.key.document_generation==m_generation && packet->info.key.device_epoch==epoch &&
-        (enabled || (m_compositionEditBase && !m_compositionFinalFallback));
+        ((enabled && !m_compositionTransformCpu && !m_transformMeshPreview) || m_adjustmentBase || (m_compositionEditBase && !m_compositionFinalFallback));
     for(int view=0;view<2;++view){
         const bool suppressed=gpu && (view==0 ? !m_cpuSamplingRequired && !m_eyedropperTool : !m_overviewExplicit);
         if(m_cpuViewSuppressed[view]==suppressed)continue;
@@ -3077,6 +3088,7 @@ bool PaintCoreClient::beginTransform(){
     if(!selectedContentVisible())return false;
     clearLayerBlendPreview();const bool planned=m_compositionPacket && gpuCompositionEnabled();
     if(const auto device=m_transformPreviewDevice.lock()){
+        m_compositionPrecisionAvailable=device->preciseTransform.load()>0;
         const auto budget=CompositionBudget::gpuBytes.load(),reserved=CompositionBudget::gpuReservedBytes.load();
         setTransformPreviewLimits(device->maxTextureEdge.load(),budget-std::min(budget,reserved));
     }
@@ -3084,8 +3096,9 @@ bool PaintCoreClient::beginTransform(){
     m_connection->transformMeshAssets.store(m_transformMeshPreview);
     if(!m_transformMeshPreview)prepareCompositionTransform();
     m_compositionTransformCpu=planned && !m_compositionTransform && !m_transformMeshPreview;
+    m_transformHandoff=(m_transformMeshPreview || m_compositionTransformCpu) && m_compositionPacket && m_compositionPacket->info.key.revision==m_revision ? m_compositionPacket : nullptr;
     if(submitTransform(PAINT_TRANSFORM_BEGIN))return true;
-    if(m_compositionTransform)clearCompositionEdit();m_compositionTransformCpu=false;m_transformMeshPreview=false;m_connection->transformMeshAssets.store(false);return false;
+    m_transformHandoff.reset();if(m_compositionTransform)clearCompositionEdit();m_compositionTransformCpu=false;m_transformMeshPreview=false;m_connection->transformMeshAssets.store(false);return false;
 }
 bool PaintCoreClient::flushTransformGeometry(){
     if(!m_transformMeshDirty)return true;
