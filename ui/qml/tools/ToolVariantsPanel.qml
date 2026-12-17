@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import "../controls"
+import "../menus"
 import "../theme"
 
 // Right-click switcher for a tool that has several shapes (Photoshop style). Entries the engine
@@ -9,6 +10,27 @@ Popup {
     id: root
     objectName: "toolVariantPanel"
     property var canvasView
+    property var popupHost: null
+    Component { id: hostFactory; MenuPopupHost {} }
+    function openBeside(button) {
+        if (popupHost) return
+        const strip = parent
+        popupHost = hostFactory.createObject(root, {
+            menu: root, anchorItem: strip, originalParent: strip,
+            anchorY: button.mapToItem(strip, 0, 0).y
+        })
+        popupHost.showMenu()
+    }
+    onClosed: {
+        if (!popupHost) return
+        const host = popupHost
+        popupHost = null
+        parent = host.originalParent
+        width = undefined
+        height = undefined
+        host.visible = false
+        host.destroy()
+    }
     property string toolTitle: ""
     // Each entry: {id, label, icon, selected, pending}. Real entries never carry pending.
     property var entries: []
@@ -62,8 +84,8 @@ Popup {
                     objectName: "toolVariantState:" + entry.variant.id
                     anchors.right: parent.right; anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
-                    text: entry.variant.pending ? "待支持" : entry.variant.selected ? "✓" : ""
-                    color: entry.variant.pending ? Theme.disabled : Theme.accent
+                    text: entry.variant.pending ? "待支持" : ""
+                    color: Theme.disabled
                     font.pixelSize: 8
                 }
                 MouseArea {

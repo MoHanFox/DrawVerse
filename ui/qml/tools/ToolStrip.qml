@@ -46,7 +46,7 @@ Rectangle {
                 rows.push({id:"rectangle",label:"矩形选框",icon:"rectangleSelection",pending:false,selected:PaintClient.marqueeShape===1,apply:function(){PaintClient.selectionTool=1}})
                 rows.push({id:"ellipse",label:"椭圆选框",icon:"ellipseSelection",pending:false,selected:PaintClient.marqueeShape===2,apply:function(){PaintClient.selectionTool=2}})
                 variants.entries=rows
-                variants.open()
+                variants.openBeside(selectionToolButton)
             }
             TapHandler {
                 objectName:"selectionToolVariantArea"
@@ -66,7 +66,7 @@ Rectangle {
                     {id:"lasso",label:"套索",icon:"lassoSelection",pending:false,selected:PaintClient.lassoShape===3,apply:function(){PaintClient.selectionTool=3}},
                     {id:"polygon",label:"多边形套索",icon:"polygonSelection",pending:false,selected:PaintClient.lassoShape===4,apply:function(){PaintClient.selectionTool=4}}
                 ]
-                lassoVariants.open()
+                lassoVariants.openBeside(lassoButton)
             }
             TapHandler {acceptedButtons:Qt.RightButton;onTapped:lassoButton.openVariants()}
             ToolVariantsPanel {id:lassoVariants;objectName:"lassoVariantPanel";parent:root;canvasView:root.canvasView}
