@@ -35,9 +35,11 @@ RowLayout {
         }
     }
     Rectangle {Layout.preferredWidth:1;Layout.preferredHeight:24;color:Theme.line}
-    Label {text:"羽化：";color:Theme.muted}
+    Label {id:featherLabel;text:"羽化：";color:Theme.muted;font.pixelSize:10}
     CompactSpinBox {
         tooltip:"使选区边缘逐渐过渡，数值为像素半径。";objectName:"selectionFeather"
+        // The inline unit uses the same multilingual font as its label.
+        font: featherLabel.font
         from:0;to:1000;editable:true
         validator:RegularExpressionValidator {regularExpression:/[0-9]{1,4}(\s*像素)?/}
         value:Math.round(root.client.selectionFeather)

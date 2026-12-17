@@ -10,6 +10,9 @@
 #include <QQuickItemGrabResult>
 #include <QSGRendererInterface>
 #include <QtTest>
+#include <QTextLayout>
+#include <QFontInfo>
+#include <QFontMetricsF>
 #include <QQmlEngine>
 #include <QQmlIncubationController>
 #include <QQmlComponent>
@@ -435,6 +438,61 @@ Main {
         auto old=state;old["version"]=44;QVERIFY(!library.restore(QJsonDocument(old).toJson()));QCOMPARE(library.snapshot(),before);
         const auto exported=QJsonDocument::fromJson(library.exportPackage()).object().value("brushes").toArray();bool found=false;
         for(const auto &value:exported){const auto brush=value.toObject();if(!brush.contains("strokeOutline"))continue;found=true;QCOMPARE(brush.value("behaviorVersion").toInt(),37);QVERIFY(brush.value("requiredCapabilities").toArray().contains("stroke-outline-replay"));}QVERIFY(found);
+    }
+    void workspaceTypography() {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Controls
+            import "qrc:/qml/controls"
+            import "qrc:/qml/tools"
+            Column {
+                SelectionOptionsBar {
+                    width:600
+                    client: QtObject {
+                        property int selectionTool:1
+                        property int selectionOperation:0
+                        property int selectionFeather:1000
+                        property bool selectionAntialias:true
+                    }
+                }
+                Label { objectName:"caption"; text:"DrawVerse 画笔设置"; font.pixelSize:10 }
+                ParameterSlider { objectName:"diameter"; width:170; from:1; to:2000; value:2000 }
+            }
+        )",QUrl());
+        QScopedPointer<QObject> root(component.create());
+        QVERIFY2(root,qPrintable(component.errorString()));
+        auto *label=root->findChild<QObject*>("caption");
+        auto *input=root->findChild<QQuickItem*>("diameterInputText");
+        QVERIFY(label && input);
+        const auto font=label->property("font").value<QFont>();
+        const auto number=input->property("font").value<QFont>();
+        QTextLayout layout(label->property("text").toString(),font);
+        layout.beginLayout();
+        auto line=layout.createLine();
+        line.setLineWidth(300);
+        layout.endLayout();
+        QVERIFY(!line.glyphRuns().isEmpty());
+        for (const auto &run:line.glyphRuns()) {
+            qInfo()<<run.rawFont().familyName()<<run.rawFont().styleName();
+            QVERIFY(!run.glyphIndexes().contains(0));
+        }
+        qInfo()<<"Numbers"<<QFontInfo(number).family();
+        const QFontMetricsF metrics(number);
+        QVERIFY(metrics.horizontalAdvance("2000")<=input->width());
+        QVERIFY(metrics.horizontalAdvance("-180")<=input->width());
+        auto *mixed=root->findChild<QQuickItem*>("selectionFeatherText");
+        QVERIFY(mixed);
+        QCOMPARE(mixed->property("text").toString(),QStringLiteral("1000 像素"));
+        QCOMPARE(mixed->property("font").value<QFont>().families(),font.families());
+        QVERIFY(mixed->property("contentWidth").toReal()<=mixed->width());
+#ifdef Q_OS_WIN
+        if (QFontDatabase::hasFamily("Cascadia Mono")) {
+            QCOMPARE(number.family(),QStringLiteral("Cascadia Mono"));
+            QCOMPARE(metrics.horizontalAdvance("1111"),metrics.horizontalAdvance("8888"));
+        }
+#endif
     }
     void brushPanelAdaptsWithoutLosingCategory() {
         QTemporaryDir temp;

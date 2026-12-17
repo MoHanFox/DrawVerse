@@ -9,6 +9,7 @@ SpinBox {
     implicitWidth: 90; implicitHeight: 26
     readonly property real buttonSize: width < 80 ? 16 : 21
     leftPadding: buttonSize+1; rightPadding: buttonSize+1; topPadding: 1; bottomPadding: 1
+    font.family: Theme.numberFamily
     font.pixelSize: 10
     background: Rectangle { color: Theme.input; border.color: control.hovered ? Theme.controlEdge : Theme.line; radius: 3 }
     contentItem: TextInput {

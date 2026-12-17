@@ -74,7 +74,6 @@ ApplicationWindow {
             color: Theme.background
         }
     }
-    font.family: Qt.platform.os === "windows" ? "Microsoft YaHei UI" : "sans-serif"
     font.pixelSize: 10
     palette.window: Theme.surface
     palette.windowText: Theme.text

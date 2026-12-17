@@ -1,6 +1,8 @@
 pragma Singleton
 import QtQuick
 QtObject {
+    readonly property string numberFamily: Qt.platform.os === "windows" && Qt.fontFamilies().includes("Cascadia Mono")
+                                          ? "Cascadia Mono" : Qt.application.font.family
     readonly property color background: "#17191c"
     readonly property color surface: "#1c1e21"
     readonly property color raised: "#25262b"
