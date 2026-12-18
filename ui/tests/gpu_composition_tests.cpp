@@ -385,6 +385,8 @@ private slots:
     void largeRoundBrush_data(){
         QTest::addColumn<int>("width");QTest::addColumn<int>("height");
         QTest::newRow("8888")<<8888<<6666;
+        QTest::newRow("selectedPaint")<<8888<<6666;
+        QTest::newRow("selectedErase")<<8888<<6666;
         QTest::newRow("eraseStress")<<8888<<6666;
         QTest::newRow("smudgeStress")<<8888<<6666;
         QTest::newRow("combined")<<8888<<6666;
@@ -403,9 +405,11 @@ private slots:
         QTRY_VERIFY(client.documentWidth()==width && !client.layerEditBusy());
         QCOMPARE(client.documentDpi(),300);
         const bool selected=QByteArray(QTest::currentDataTag())=="selected";
-        const bool eraseStress=QByteArray(QTest::currentDataTag())=="eraseStress";
+        const auto tag=QByteArray(QTest::currentDataTag());
+        const bool selectedStress=tag=="selectedPaint" || tag=="selectedErase";
+        const bool eraseStress=tag=="eraseStress" || tag=="selectedErase";
         const bool smudgeStress=QByteArray(QTest::currentDataTag())=="smudgeStress";
-        const bool combined=eraseStress || smudgeStress || QByteArray(QTest::currentDataTag())=="combined";
+        const bool combined=selectedStress || eraseStress || smudgeStress || QByteArray(QTest::currentDataTag())=="combined";
         const bool nested=combined || selected || QByteArray(QTest::currentDataTag())=="nested";
         if(QByteArray(QTest::currentDataTag())=="empty"){
             for(int i=0;i<32;++i){
@@ -450,11 +454,6 @@ private slots:
         if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Direct3D11)QSKIP("D3D11 required");
         canvas->actualSize();canvas->zoomBy((nested?.09:.1)/window.devicePixelRatio());
         client.setBrushRadius(1000);client.setBrushSpacing(.14);client.setBrushOpacity(1);client.setBrushColor(Qt::red);
-        if(selected){
-            client.setSelectionFeather(4);
-            QVERIFY(client.editSelectionPath({{2100,2550},{6500,2400},{6800,4500},{2200,4250}},0,false));
-            QTRY_VERIFY(client.selectionEnabled() && !client.layerEditBusy());
-        }
         QTRY_COMPARE(qRound(client.brushSpacing()*50),7);
         QCOMPARE(client.brushRadius()*2,2000.);QCOMPARE(client.brushOpacity(),1.);
         const auto ready=[&]{return client.compositionPacket() && canvas->compositionStatistics()["nodeRevision"].toULongLong()==client.revision() && canvas->compositionStatistics()["nodeRequest"].toULongLong()>0;};
@@ -471,6 +470,12 @@ private slots:
             if(eraseStress)client.activateEraser();else{client.activateSmudge();client.setSmudgeStrength(.5);}
             client.setBrushRadius(1000);client.setBrushSpacing(.14);client.setBrushOpacity(1);
             QTRY_VERIFY(ready());QTest::qWait(250);
+        }
+        if(selected || selectedStress){
+            client.setSelectionFeather(4);
+            QVERIFY(client.editSelectionPath({{2100,2550},{6500,2400},{6800,4500},{2200,4250}},0,false));
+            QTRY_VERIFY(client.selectionEnabled() && !client.layerEditBusy());
+            QTRY_VERIFY_WITH_TIMEOUT(ready(),15000);QTest::qWait(250);
         }
         const auto undo=client.undoDepth();
         InputSample input;input.position={width/2.-1120,height/2.};input.pressure=1.;

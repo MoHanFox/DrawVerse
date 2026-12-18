@@ -562,16 +562,57 @@ ApplicationWindow {
     Dialog {
         id:groupDeleteDialog;objectName:"groupDeleteDialog"
         property var owner:null
-        title:"删除图层组";modal:true;anchors.centerIn:parent;width:340
-        background:Rectangle {color:Theme.surface;border.color:Theme.categorySeparator;radius:3}
+        title: "删除图层组？"
+        modal: true; focus: true; anchors.centerIn: parent; width: 354
+        padding: 18; spacing: 0
+        header: null
+        Overlay.modal: Rectangle { color: "#38000000" }
+        background: Rectangle { color: Theme.surface; radius: 9; border.color: Theme.controlEdge }
+        onOpened: cancelGroupDelete.forceActiveFocus()
         onClosed:{if(owner)owner.confirmSelectedLayerRemoval(0);owner=null}
-        ColumnLayout {
-            width:parent.width;spacing:10
-            Label {text:"如何处理选中的图层组？";color:Theme.text;Layout.fillWidth:true}
-            Label {text:"仅删除组会保留内部图层，移除组的属性及蒙版。";color:Theme.muted;wrapMode:Text.WordWrap;Layout.fillWidth:true;font.pixelSize:10}
-            Button {objectName:"deleteGroupKeepChildren";text:"仅删除组，保留内部图层";Layout.fillWidth:true;onClicked:{groupDeleteDialog.owner.confirmSelectedLayerRemoval(1);groupDeleteDialog.close()}}
-            Button {objectName:"deleteGroupSubtree";text:"删除组及全部图层";Layout.fillWidth:true;onClicked:{groupDeleteDialog.owner.confirmSelectedLayerRemoval(2);groupDeleteDialog.close()}}
-            Button {objectName:"deleteGroupCancel";text:"取消";Layout.fillWidth:true;onClicked:groupDeleteDialog.close()}
+        contentItem: ColumnLayout {
+            spacing: 10
+            RowLayout {
+                spacing: 10
+                Rectangle {
+                    implicitWidth: 32; implicitHeight: 32; radius: 6; color: Theme.hover
+                    Icon { anchors.centerIn: parent; name: "folder"; width: 19; height: 19; color: Theme.strongText }
+                }
+                Label {
+                    text: groupDeleteDialog.title; color: Theme.strongText
+                    font.pixelSize: 16; font.bold: true
+                    font.family: Qt.platform.os==="windows" ? "Microsoft YaHei UI" : Qt.application.font.family
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: "保留图层：仅移除组及其属性和蒙版。\n整组删除：同时删除组内的所有图层。"
+                font.pixelSize: 11; color: Theme.muted; wrapMode: Text.Wrap; lineHeight: 1.25
+            }
+            Rectangle { Layout.fillWidth: true; Layout.topMargin: 3; Layout.bottomMargin: 2; implicitHeight: 1; color: Theme.menuRule }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                SettingsButton {
+                    id: deleteEntireGroup
+                    objectName: "deleteGroupSubtree"; text: "整组删除"; flatAction: true
+                    contentItem: Text {
+                        text: deleteEntireGroup.text; font: deleteEntireGroup.font
+                        color: deleteEntireGroup.hovered ? "#ffb1aa" : "#e99791"
+                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                    }
+                    onClicked: { groupDeleteDialog.owner.confirmSelectedLayerRemoval(2); groupDeleteDialog.close() }
+                }
+                Item { Layout.fillWidth: true }
+                SettingsButton {
+                    id: cancelGroupDelete
+                    objectName: "deleteGroupCancel"; text: "取消"; Layout.preferredWidth: 66
+                    onClicked: groupDeleteDialog.close()
+                }
+                SettingsButton {
+                    objectName: "deleteGroupKeepChildren"; text: "保留图层"; primary: true; Layout.preferredWidth: 84
+                    onClicked: { groupDeleteDialog.owner.confirmSelectedLayerRemoval(1); groupDeleteDialog.close() }
+                }
+            }
         }
     }
     NewCanvasDialog {
