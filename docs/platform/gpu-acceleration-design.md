@@ -1,10 +1,10 @@
 # DrawVerse GPU 加速：规则、用法与代码入口
 
-日期：2026-10-20；当前分支 `master`（GPU 功能已合并）。本文是当前加速范围与接入规范的入口，实际验证范围见各验收文档。导航与光标的本轮实现状态在 [验收](../validations/interface/canvas-navigation-adaptive-cursor-validation.md) 中记录。
+日期：2026-10-20；当前分支 `master`（GPU 功能已合并）。本文是当前加速范围与接入规范的入口，实际验证范围见各验收文档。导航与光标的本轮实现状态在 [验收](../validations/interface.md#canvas-navigation-adaptive-cursor-validation) 中记录。
 
 ## 两条 GPU 路径
 
-2026-10-27 后续提案：[通用 GPU 合成与即时编辑显示](general-gpu-composition-design.md)计划保留 CPU 文档真值与后备，在 Qt 窗口设备上增量合成并直接显示；[实施提示词](../planning/general-gpu-composition-prompt.md)与[验收计划](../validations/platform/general-gpu-composition-validation.md)单独维护。该方案已实施至 G5，当前范围与限制以对应设计和验收最新节为准；下文日期段保留历史实现背景。2026-10-28 起两条路径统一遵循本文末节的计算硬件开关。
+2026-10-27 后续提案：[通用 GPU 合成与即时编辑显示](general-gpu-composition-design.md)计划保留 CPU 文档真值与后备，在 Qt 窗口设备上增量合成并直接显示；[实施提示词](../planning/general-gpu-composition-prompt.md)与[验收计划](../validations/platform.md#general-gpu-composition-validation)单独维护。该方案已实施至 G5，当前范围与限制以对应设计和验收最新节为准；下文日期段保留历史实现背景。2026-10-28 起两条路径统一遵循本文末节的计算硬件开关。
 
 2026-10-22共享蒙版判定：空蒙版及opacity=0蒙版不会改变覆盖，移动、完整/选区变换和液化（含套索）在其原支持栈中继续复用常驻纹理；固定自身及可消去祖先亦适用。仅私有显示快照省去这类蒙版，真实内容/链接/层级和确认像素保留。有实际遮挡的固定/祖先蒙版仍回退；visible=false或fill=0不单独判为无覆盖。代码入口为Document::resident_mask_is_identity/resident_has_effective_mask及partition_resident_source，复用Qt GPU显示，无新wgpu算子或ABI字段。见[共享设计](../tools/transform-resident-preview-design.md#2026-10-22-无效覆盖蒙版共用常驻预览)。
 
@@ -12,7 +12,7 @@
 
 2026-10-21变换预热扩展（ABI1.78）：进入局部选区变换时预读取恒等/移动两套静态源，窗口首个真实网格渲染帧将两套纹理提交上传；随后首拖、回原位及局部历史复用。共享ResidentPreviewTextures按窗口/sourceId提供主网格、静态上下层的同一份GPU资源，注册表只有弱引用，活动会话最多两套，不跨窗口共享。新功能可复用不可变ResidentPreviewAssets及该窗口资源入口；仍须保持源身份、CPU回退、会话销毁与最终采样边界，不可把动态像素冒充静态源。详见[变换设计](../tools/transform-resident-preview-design.md)。
 
-2026-10-21套索液化扩展（ABI1.77）：兼容普通根层允许带选区使用常驻网格预览，CPU按行采样选区、Elastic更新场，Qt GPU复用原图/上下层/目标坐标遮罩四张静态纹理。拖动不逐次物化颜色，确认才完整重采样；没有新增wgpu算子。软件及复杂图层组合保留像素路径，2048代理和遮罩允许预览近似。代码为paint-core的liquify_preview/liquify_operators、paint-ffi的liquify_api kind2、Qt的LiquifyPreviewNode和liquify.frag，详见[设计](../tools/liquify-resident-preview-design.md)及[验收](../validations/tools/liquify-resident-preview-validation.md)。
+2026-10-21套索液化扩展（ABI1.77）：兼容普通根层允许带选区使用常驻网格预览，CPU按行采样选区、Elastic更新场，Qt GPU复用原图/上下层/目标坐标遮罩四张静态纹理。拖动不逐次物化颜色，确认才完整重采样；没有新增wgpu算子。软件及复杂图层组合保留像素路径，2048代理和遮罩允许预览近似。代码为paint-core的liquify_preview/liquify_operators、paint-ffi的liquify_api kind2、Qt的LiquifyPreviewNode和liquify.frag，详见[设计](../tools/liquify-resident-preview-design.md)及[验收](../validations/tools.md#liquify-resident-preview-validation)。
 
 DrawVerse 使用 wgpu 做 Rust 算子计算，使用 Qt Quick 场景图/RHI 做界面显示。两者职责、设备和资源生命周期独立；选择 wgpu 设备不等于切换 Qt 显示设备。CPU 保持文档、历史、输入和最终像素真值。
 
@@ -46,11 +46,11 @@ DrawVerse 使用 wgpu 做 Rust 算子计算，使用 Qt Quick 场景图/RHI 做�
 
 液化会话始终保留不可变源和弹性场，画布外只是裁剪。预览资产最长边 2048、网格最多 257×257；完成才全精度物化。详细适用边界见 [常驻预览](../tools/liquify-resident-preview-design.md) 与 [GPU 算子](../tools/liquify-gpu-operators-design.md)。
 
-图层移动的会话、ABI 1.63、输入合并和代码入口见[实时移动设计](../tools/layer-move-preview-design.md)，检查范围见[验收](../validations/tools/layer-move-preview-validation.md)。移动没有新增 wgpu 算子：位移为 CPU 整数外观状态，GPU 只做纹理呈现。
+图层移动的会话、ABI 1.63、输入合并和代码入口见[实时移动设计](../tools/layer-move-preview-design.md)，检查范围见[验收](../validations/tools.md#layer-move-preview-validation)。移动没有新增 wgpu 算子：位移为 CPU 整数外观状态，GPU 只做纹理呈现。
 
 自由变换和网格变形见[常驻预览设计](../tools/transform-resident-preview-design.md)。它复用原图资产与呈现网格，但使用独立控制点曲面，液化继续使用Elastic场。Qt通过正向源层与完整画布合成保留透明上下层；无需wgpu控制点算子，当时GPU显示不受计算设备选择CPU影响；2026-10-28起统一遵循计算硬件开关。Warp确认与预览共用正向网格覆盖，CPU按瓦片定位源UV；GPU源层在有序透明通道覆盖写入，折叠处不重复叠加图层透明度。
 
-套索、魔棒和油漆桶的性能路径见[选区与填充优化](../tools/selection-complexity-performance-design.md)：CPU 共用扫描线区域算子、按行取样和瓦片写入；纯选区修改共享已有像素帧，Qt 保留相同图像的纹理身份。轮廓使用线性边界追踪和几何缓存。后续[常驻选区蚂蚁线](../tools/selection-resident-ants-design.md)增加 Qt 显示 shader：CPU 只在选择变化时栅格化文档遮罩，导航和相位复用纹理；真实 D3D11 与软件边界见[验收](../validations/tools/selection-resident-ants-validation.md)。未增加 wgpu 选色计算。
+套索、魔棒和油漆桶的性能路径见[选区与填充优化](../tools/selection-complexity-performance-design.md)：CPU 共用扫描线区域算子、按行取样和瓦片写入；纯选区修改共享已有像素帧，Qt 保留相同图像的纹理身份。轮廓使用线性边界追踪和几何缓存。后续[常驻选区蚂蚁线](../tools/selection-resident-ants-design.md)增加 Qt 显示 shader：CPU 只在选择变化时栅格化文档遮罩，导航和相位复用纹理；真实 D3D11 与软件边界见[验收](../validations/tools.md#selection-resident-ants-validation)。未增加 wgpu 选色计算。
 
 ## 新功能如何接入
 
@@ -129,7 +129,7 @@ V 移动工具或 Ctrl 拾取拖动可实时预览，松手提交一条历史，
 
 构建通过 `ui/CMakeLists.txt` 要求 Qt ShaderTools，缺失时先按项目 `tools/setup-qt.ps1` 的模块安装流程准备依赖，再运行 CMake Release 构建。不得把单机 Qt/编译器绝对路径写入仓库配置，或为适应测试而改用户全局 GPU/暂存设置。
 
-当前平台验收、构建路径与尚待实机检查的连续手感见 [导航与轮廓验收](../validations/interface/canvas-navigation-adaptive-cursor-validation.md)。
+当前平台验收、构建路径与尚待实机检查的连续手感见 [导航与轮廓验收](../validations/interface.md#canvas-navigation-adaptive-cursor-validation)。
 
 ## 笔刷的 GPU 范围与复刻描边用法
 

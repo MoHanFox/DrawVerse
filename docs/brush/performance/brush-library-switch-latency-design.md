@@ -12,7 +12,7 @@
 
 复测入口：`qt_workflow_tests liveBrushSelectionWithLargePreferences`，设置 `DRAWVERSE_BRUSH_REPRO_SETTINGS` 为隔离 INI 路径，其同级需有资源目录；用例再次复制配置及资源，不修改原件。不设置环境变量时跳过该手动实机数据用例。确定性回归使用合成默认曲线，覆盖真实曲线修改和非法状态拒绝。
 
-详见 [验收](../../../validations/brush/performance/brush-library-switch-latency-validation.md)。这不等同于已解决所有笔刷预览、冷资源、跨文档全量偏好广播与持续输入成本。
+详见 [验收](../../validations/brush/performance.md#brush-library-switch-latency-validation)。这不等同于已解决所有笔刷预览、冷资源、跨文档全量偏好广播与持续输入成本。
 
 2026-10-19。用户反馈导入约400项/32MB后切换和起笔短时强烈卡顿。公开148项ABR样本导入三次形成448项，用真实Main窗口记录首次/重复切换、同步起笔和GUI心跳；该样本不等于用户大包，不能据此宣称完全复现。
 

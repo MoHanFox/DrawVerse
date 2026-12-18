@@ -17,7 +17,7 @@ ABI 1.10 添加固定 16 字节 PaintHistoryEntry 和 exact-publication 的 pain
 
 ABI1.73 `PaintHistorySelect` 携带文档 generation、revision、scope 和深度，actor 拒绝过期/错误历史域请求；客户端从当前发布状态发一次请求，历史面板等待完成后显示目标。序列完成与视图屏障沿用既有异步协议。state44、VBR1.0 和历史磁盘编码不变。
 
-计算量仍与跨越命令及冷页读取有关；这项优化消除中间发布/合成和变换重复物化，不保证所有大历史跳转恒定耗时。验收见[用户清单验收](../validations/planning/2026-10-20-bugfix-validation.md)。
+计算量仍与跨越命令及冷页读取有关；这项优化消除中间发布/合成和变换重复物化，不保证所有大历史跳转恒定耗时。验收见[用户清单验收](../validations/planning.md#2026-10-20-bugfix-validation)。
 
 ## 2026-10-21 翻转标签
 

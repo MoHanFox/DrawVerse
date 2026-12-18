@@ -35,7 +35,7 @@
 
 U1/U2/U3/U4/U5/U6均已修复，继续原始性能项目。按用户最新指令先回原始需求：O1已完成，T1普通根层选区已接常驻预览，后续推进T2、M1/H1/P1及首次资产/实体性能复核。每项根据证据更新状态；不屏蔽警告、删除有效断言或用固定等待伪造通过。每次按改动运行最小相关核心/Qt软件与D3D11回归；ABI变动须四消费者、生成头及契约检查。性能计时注明范围，不把核心计时写成端到端延迟。
 
-[本轮验收](../validations/planning/2026-10-21-remaining-fixes-validation.md)。相关来源：[原问题清单](2026-10-20-bugfix-design.md)、[欢迎页](../interface/welcome-workspace-design.md)、[新描边](../brush/core/brush-stroke-replay-outline-design.md)。
+[本轮验收](../validations/planning.md#2026-10-21-remaining-fixes-validation)。相关来源：[原问题清单](2026-10-20-bugfix-design.md)、[欢迎页](../interface/welcome-workspace-design.md)、[新描边](../brush/core/brush-stroke-replay-outline-design.md)。
 
 ## 新增手绘板与编辑交互批次（2026-10-21）
 

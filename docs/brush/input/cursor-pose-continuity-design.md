@@ -18,7 +18,7 @@
 - 同一有效输入序列的实际绘画像素、历史及撤销/重做保持；定向复用压力/倾斜/旋转、简单/动态轮廓、B1 生命周期/窗口/快捷键及一个颜色专项。
 - Windows native 可见 Release、复用现有工具链与测试；原始证据在忽略的 `artifacts/issue-2-main-b2/`。合成 Qt 输入、OS 键盘注入与实体设备分开报告。
 
-最终范围、失效规则、复现与限制见[对应验收记录](../../validations/brush/input/cursor-pose-continuity-validation.md)；不以状态断言声称肉眼无抖动或输入到显示延迟改善。
+最终范围、失效规则、复现与限制见[对应验收记录](../../validations/brush/input.md#cursor-pose-continuity-validation)；不以状态断言声称肉眼无抖动或输入到显示延迟改善。
 
 ## 已证实缺陷与实现规则
 

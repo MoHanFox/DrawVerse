@@ -10,7 +10,7 @@
 
 后续实际笔触接入必须复用既有印章几何/纹理/双笔刷取样、尾部回放捕获和单笔事务，缓存四通道遮罩并有界发布；UI只保留新描边与允许溢出，旧格式只能读取迁移，不能把新模型伪装成旧behavior。预览和真实笔触使用同一路径，state/VBR/资源包按新实际字段校验并验证保存重开。
 
-[验收记录](../../validations/brush/core/brush-stroke-replay-outline-validation.md)。以下按接入阶段记录，当前可用范围见最后一节。
+[验收记录](../../validations/brush/core.md#brush-stroke-replay-outline-validation)。以下按接入阶段记录，当前可用范围见最后一节。
 
 ## 实际笔触算子接入（2026-10-21）
 

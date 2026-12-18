@@ -1,6 +1,6 @@
 # 液化常驻纹理预览
 
-2026-10-19，分支 `feat/wgpu-support`。取代逐输入重采样、颜色读回、瓦片发布的主预览路径；原算子与最终采样规范见 [GPU 算子设计](liquify-gpu-operators-design.md)。结果见[验收](../validations/tools/liquify-resident-preview-validation.md)。
+2026-10-19，分支 `feat/wgpu-support`。取代逐输入重采样、颜色读回、瓦片发布的主预览路径；原算子与最终采样规范见 [GPU 算子设计](liquify-gpu-operators-design.md)。结果见[验收](../validations/tools.md#liquify-resident-preview-validation)。
 
 ## 数据与职责
 

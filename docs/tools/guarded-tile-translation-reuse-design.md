@@ -24,4 +24,4 @@
 
 共用测量先提交，两侧应用同一工具。独立worktree/CMake/Cargo target，S2对齐前后各3进程交替；非对齐/S3/关闭诊断各一对代表进程。保留I/W、所有失败及历史异常；不把特例收益外推任意拖动。
 
-实际实现、完整像素与取消证据、逐次前后结果及不支持边界见[验收记录](../validations/tools/guarded-tile-translation-reuse-validation.md)。非对齐首对较慢后仅增加一对反序对照，两对均保留；未扩大快路径。
+实际实现、完整像素与取消证据、逐次前后结果及不支持边界见[验收记录](../validations/tools.md#guarded-tile-translation-reuse-validation)。非对齐首对较慢后仅增加一对反序对照，两对均保留；未扩大快路径。

@@ -1,6 +1,6 @@
 # SDF 遮罩描边
 
-2026-10-20，对应问题清单普通12/13。旧“建路径”保持现有模型及结果，新SDF已接入实际笔触、缓存、设置及交换；[验收](../../validations/brush/core/brush-sdf-outline-validation.md)记录实际完成范围。
+2026-10-20，对应问题清单普通12/13。旧“建路径”保持现有模型及结果，新SDF已接入实际笔触、缓存、设置及交换；[验收](../../validations/brush/core.md#brush-sdf-outline-validation)记录实际完成范围。
 
 ## 算子边界
 

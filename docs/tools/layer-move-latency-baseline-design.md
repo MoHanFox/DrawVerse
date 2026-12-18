@@ -12,7 +12,7 @@ S1 为 1024² 全幅红色 Normal 栅格层；S2 为 4096² 同类图层；S3 �
 
 详细运行命令、每次结果及限制放入对应验收报告；原始产物放忽略目录 artifacts/issue-2-main-c1/。没有物理设备或显示端到端测量，不据此声称学生手感已修复。
 
-验收：[C1 调查记录](../validations/tools/layer-move-latency-baseline-validation.md)。
+验收：[C1 调查记录](../validations/tools.md#layer-move-latency-baseline-validation)。
 
 ## C1 审计收尾契约
 

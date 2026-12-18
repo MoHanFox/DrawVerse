@@ -179,7 +179,7 @@ PAINT_FEATURE_DUAL_RELATIVE_SIZE=4398046511104，既有准确准备与库包接�
 
 ## ABI 1.46 时间平滑设置与完整桥
 
-PAINT_FEATURE_PATH_SMOOTHING=2199023255552，既有准确准备和库包支持state14/VBR 1.0/behavior11完整time-grid-v1。无DTO/导出签名变化。Qt至少要求ABI1.46，完整镜像/基准/关闭配置及后台规范化持久化；主/第二复用同一路径，预览使用真实时间输入，真实笔触仍按捕获修订执行。上阶段新配置暂拒已解除；无库程序子集入口仍明确Unsupported。PAINT_FEATURE_PRESSURE_SMOOTH继续仅为PCHIP插值能力，两项不混淆。见docs/validations/brush/ui/brush-smoothing-ui-validation.md。
+PAINT_FEATURE_PATH_SMOOTHING=2199023255552，既有准确准备和库包支持state14/VBR 1.0/behavior11完整time-grid-v1。无DTO/导出签名变化。Qt至少要求ABI1.46，完整镜像/基准/关闭配置及后台规范化持久化；主/第二复用同一路径，预览使用真实时间输入，真实笔触仍按捕获修订执行。上阶段新配置暂拒已解除；无库程序子集入口仍明确Unsupported。PAINT_FEATURE_PRESSURE_SMOOTH继续仅为PCHIP插值能力，两项不混淆。见docs/validations/brush/ui.md#brush-smoothing-ui-validation。
 
 ## ABI 1.45 自动平滑压力曲线
 
@@ -187,11 +187,11 @@ PAINT_FEATURE_PRESSURE_SMOOTH=1099511627776。paint_pressure_curve_samples(json,
 
 ## ABI 1.44 画笔颜色混合捕获
 
-PAINT_FEATURE_BRUSH_WRITE_BLEND=549755813888（u64）。PaintBrushBlendDesc为16字节，size/u32模式位于0/4，reserved/u64位于8；模式0..26，reserved=0。新paint_session_begin_prepared_preset_with_blend读取现有tool/background/point及此描述，经pointers.rs复制并验证，失败sequence=0；非正常擦除/涂抹和组穿透拒绝。actor捕获模式与准确准备票据，不借用caller内存；旧入口保持正常，无旧DTO或签名变化，state12/VBR 1.0不保存临时工具模式。Qt工具栏/持久化已接。最新用户要求预览固定正常，菜单跨原生面板置顶，见docs/validations/brush/wet/brush-mix-performance-validation.md；早期预览证据保留在docs/validations/brush/ui/brush-blend-ui-validation.md。
+PAINT_FEATURE_BRUSH_WRITE_BLEND=549755813888（u64）。PaintBrushBlendDesc为16字节，size/u32模式位于0/4，reserved/u64位于8；模式0..26，reserved=0。新paint_session_begin_prepared_preset_with_blend读取现有tool/background/point及此描述，经pointers.rs复制并验证，失败sequence=0；非正常擦除/涂抹和组穿透拒绝。actor捕获模式与准确准备票据，不借用caller内存；旧入口保持正常，无旧DTO或签名变化，state12/VBR 1.0不保存临时工具模式。Qt工具栏/持久化已接。最新用户要求预览固定正常，菜单跨原生面板置顶，见docs/validations/brush/wet.md#brush-mix-performance-validation；早期预览证据保留在docs/validations/brush/ui.md#brush-blend-ui-validation。
 
 ## ABI 1.43 双笔刷设置与资源入口
 
-`PAINT_FEATURE_DUAL_BRUSH=274877906944`（u64），无DTO或导出签名变化。准确准备/state12/VBR 1.0/behavior9接Qt完整双对象，PNG导入捕获预设与第二角色；新关闭默认独立路径24px/25%，显式配对保留null间距。库package解除临时拒绝，当前主/纹理/第二与来源基线PNG去重并集导出；缺失资源不改已有目标。旧无库上下文程序导出仍明确拒绝双对象。Qt至少要求ABI1.43，真实预览保持两笔尖尺寸比例，光标仍显示主笔尖。见 `docs/validations/brush/ui/brush-dual-ui-validation.md`。
+`PAINT_FEATURE_DUAL_BRUSH=274877906944`（u64），无DTO或导出签名变化。准确准备/state12/VBR 1.0/behavior9接Qt完整双对象，PNG导入捕获预设与第二角色；新关闭默认独立路径24px/25%，显式配对保留null间距。库package解除临时拒绝，当前主/纹理/第二与来源基线PNG去重并集导出；缺失资源不改已有目标。旧无库上下文程序导出仍明确拒绝双对象。Qt至少要求ABI1.43，真实预览保持两笔尖尺寸比例，光标仍显示主笔尖。见 `docs/validations/brush/ui.md#brush-dual-ui-validation`。
 
 历史双笔刷IO/准备桥阶段ABI1.42曾保留库包临时拒绝，现已被上述入口取代，原阶段证据保留。
 
@@ -199,25 +199,25 @@ PAINT_FEATURE_BRUSH_WRITE_BLEND=549755813888（u64）。PaintBrushBlendDesc为16
 
 `PAINT_FEATURE_BRUSH_TEXTURE=137438953472`（u64）。现有准确准备与库包读写支持 state11/VBR 1.0/behavior8 的预设级 texture 对象，PNG 导入沿既有覆盖资源接口。无 DTO 布局变化。库包解除临时拒绝，导出覆盖当前笔尖、纹理与来源基线 PNG 并集；无库上下文的旧程序包接口继续明确拒绝纹理。Qt 严格保存完整模型/资源/关闭值，真实预览和绘画仅由 Rust 执行，导入捕获预设与目标角色。见 `docs/brush/ui/brush-texture-ui-design.md`。
 
-历史纹理IO阶段：Rust state11/VBR 1.0/behavior8支持预设级texture资源绑定，当时ABI1.41、Qt未接。临时包拒绝已由ABI1.42入口取代，阶段证据见 `docs/validations/brush/texture/brush-texture-io-validation.md`。
+历史纹理IO阶段：Rust state11/VBR 1.0/behavior8支持预设级texture资源绑定，当时ABI1.41、Qt未接。临时包拒绝已由ABI1.42入口取代，阶段证据见 `docs/validations/brush/texture.md#brush-texture-io-validation`。
 
 ## ABI 1.41 颜色动态与背景捕获
 
-`PAINT_FEATURE_COLOR_DYNAMICS=68719476736`（u64）。新增 `PaintBrushBackgroundDesc`（24字节：size/reserved/4线性RGBA，RGBA偏移8）及 `paint_session_begin_prepared_preset_with_background`。旧ToolDesc/导出布局不变，旧入口白色背景。新入口与前景tool同时复制背景为拥有的Pixel，size/reserved/RGBA/point校验、失败sequence=0，actor等准确准备后捕获完整预设，两色不借用caller内存；所有caller读取仍在pointers.rs。state10/VBR 1.0/behavior7/model接Qt镜像，库package解除临时拒绝；旧程序子集接口保持原范围。见 `docs/validations/brush/ui/brush-color-ui-validation.md`。
+`PAINT_FEATURE_COLOR_DYNAMICS=68719476736`（u64）。新增 `PaintBrushBackgroundDesc`（24字节：size/reserved/4线性RGBA，RGBA偏移8）及 `paint_session_begin_prepared_preset_with_background`。旧ToolDesc/导出布局不变，旧入口白色背景。新入口与前景tool同时复制背景为拥有的Pixel，size/reserved/RGBA/point校验、失败sequence=0，actor等准确准备后捕获完整预设，两色不借用caller内存；所有caller读取仍在pointers.rs。state10/VBR 1.0/behavior7/model接Qt镜像，库package解除临时拒绝；旧程序子集接口保持原范围。见 `docs/validations/brush/ui.md#brush-color-ui-validation`。
 
-颜色动态IO阶段：Rust state10/VBR 1.0/behavior7保存独立colorDynamics及完整hex种子，模型严格linear-hsv-v1；ABI仍1.40，用户背景工具传入与Qt待接。库package_read/write暂对新对象返回Unsupported，读required=0且不改caller/资源，写不改目标；旧包保持原路径。见 `docs/validations/brush/core/brush-color-io-validation.md`。
+颜色动态IO阶段：Rust state10/VBR 1.0/behavior7保存独立colorDynamics及完整hex种子，模型严格linear-hsv-v1；ABI仍1.40，用户背景工具传入与Qt待接。库package_read/write暂对新对象返回Unsupported，读required=0且不改caller/资源，写不改目标；旧包保持原路径。见 `docs/validations/brush/core.md#brush-color-io-validation`。
 
 ## ABI 1.40 形状抖动入口
 
-`PAINT_FEATURE_SHAPE_JITTER=34359738368`，features为u64。state9/VBR 1.0/behavior6/shape-jitter接入准确准备与Qt镜像，没有DTO变化。库package_read/write解除形状对象临时Unsupported边界；旧程序子集入口仍只支持原子集。UI要求至少ABI1.40。每预设保留独立对象和完整seed字符串，关闭不清配置，真实预览/绘画仅Rust执行；光标显示输入笔尖而非随机样本。见 `docs/validations/brush/ui/brush-shape-jitter-ui-validation.md`。
+`PAINT_FEATURE_SHAPE_JITTER=34359738368`，features为u64。state9/VBR 1.0/behavior6/shape-jitter接入准确准备与Qt镜像，没有DTO变化。库package_read/write解除形状对象临时Unsupported边界；旧程序子集入口仍只支持原子集。UI要求至少ABI1.40。每预设保留独立对象和完整seed字符串，关闭不清配置，真实预览/绘画仅Rust执行；光标显示输入笔尖而非随机样本。见 `docs/validations/brush/ui.md#brush-shape-jitter-ui-validation`。
 
-形状抖动IO阶段：Rust state9/VBR 1.0/behavior6保存独立shapeJitter对象及16位十六进制u64种子；ABI仍1.39，Qt尚未接入。package_read/write暂对新对象返回Unsupported，读required=0且不改caller字节或资源目录，写不改目标；默认和既有包保留原路径。见 `docs/validations/brush/dynamics/brush-shape-jitter-io-validation.md`。
+形状抖动IO阶段：Rust state9/VBR 1.0/behavior6保存独立shapeJitter对象及16位十六进制u64种子；ABI仍1.39，Qt尚未接入。package_read/write暂对新对象返回Unsupported，读required=0且不改caller字节或资源目录，写不改目标；默认和既有包保留原路径。见 `docs/validations/brush/dynamics.md#brush-shape-jitter-io-validation`。
 
 ## ABI 1.39 散布入口
 
-`PAINT_FEATURE_BRUSH_SCATTER=17179869184`（features为u64）。state8/VBR 1.0/behavior5/scatter-stamps使用既有准确准备与捕获笔触，没有DTO布局变化。package_read/write解除ABI1.38对散布对象的临时Unsupported边界；Qt独立保存对象及完整种子字符串。散布运算仅在Rust，预览/实际笔触共用；关闭保留配置，旧目录默认不升级。见 `docs/validations/brush/ui/brush-scatter-ui-validation.md`。
+`PAINT_FEATURE_BRUSH_SCATTER=17179869184`（features为u64）。state8/VBR 1.0/behavior5/scatter-stamps使用既有准确准备与捕获笔触，没有DTO布局变化。package_read/write解除ABI1.38对散布对象的临时Unsupported边界；Qt独立保存对象及完整种子字符串。散布运算仅在Rust，预览/实际笔触共用；关闭保留配置，旧目录默认不升级。见 `docs/validations/brush/ui.md#brush-scatter-ui-validation`。
 
-散布IO阶段：Rust state8/VBR 1.0/behavior5保存独立scatterDynamics及16位十六进制u64种子；ABI1.38和Qt尚未接入。package_read/write暂对scatterDynamics对象返回Unsupported，读required=0且不改caller字节或资源目录，写不改现有目标；默认和既有包保留原路径。见 `docs/validations/brush/dynamics/brush-scatter-io-validation.md`。
+散布IO阶段：Rust state8/VBR 1.0/behavior5保存独立scatterDynamics及16位十六进制u64种子；ABI1.38和Qt尚未接入。package_read/write暂对scatterDynamics对象返回Unsupported，读required=0且不改caller字节或资源目录，写不改现有目标；默认和既有包保留原路径。见 `docs/validations/brush/dynamics.md#brush-scatter-io-validation`。
 
 ## ABI1.38：实时笔尖姿态
 
@@ -225,17 +225,17 @@ PAINT_FEATURE_BRUSH_WRITE_BLEND=549755813888（u64）。PaintBrushBlendDesc为16
 
 read接受既有sized PaintPoint、严格0/1的pressure_known/direction_known和有限方向向量，未知方向必须零向量，已知方向非零；输出24字节PaintTipPose（struct_size/reserved/radius/angle/roundness/reserved_tail，radius offset8/angle12/roundness16）。输出保留字段为零，Busy/错误清输出，成功半径可因零压力为零。使用原生尺寸/几何算法；未知压力返回名义半径，缺设备通道回退基础几何。读取只try_result，不等待，不做caller线程文件IO，冷准备在独立池排任务；生命周期与查询均禁止在回调内调用。caller内存通过pointers.rs，安全前提见生成头。
 
-Qt绘画姿态绑定与BeginPrepared相同的记录/ID/半径，悬停独立，图像轮廓身份在本笔保留；此接口不修改文档/历史/预设或保存格式。见 `docs/validations/brush/input/brush-live-pose-validation.md`。
+Qt绘画姿态绑定与BeginPrepared相同的记录/ID/半径，悬停独立，图像轮廓身份在本笔保留；此接口不修改文档/历史/预设或保存格式。见 `docs/validations/brush/input.md#brush-live-pose-validation`。
 
 ## ABI1.37：设备笔尖动态入口
 
-`PAINT_FEATURE_DEVICE_TIP_DYNAMICS=4294967296`，features为u64。state7/VBR 1.0/behavior4/tip-dynamics接入准确原生准备和Qt镜像；library_package_read/write解除设备对象临时Unsupported边界。曲线和设备控制分别保存，旧C参数编辑保留完整动态；无DTO布局变化。Qt仅校验/展示，不执行几何。实际输入与预览沿同一内核，实时光标pose接口仍在后续范围，见 `docs/validations/brush/ui/brush-device-ui-validation.md`。
+`PAINT_FEATURE_DEVICE_TIP_DYNAMICS=4294967296`，features为u64。state7/VBR 1.0/behavior4/tip-dynamics接入准确原生准备和Qt镜像；library_package_read/write解除设备对象临时Unsupported边界。曲线和设备控制分别保存，旧C参数编辑保留完整动态；无DTO布局变化。Qt仅校验/展示，不执行几何。实际输入与预览沿同一内核，实时光标pose接口仍在后续范围，见 `docs/validations/brush/ui.md#brush-device-ui-validation`。
 
-设备动态IO阶段：Rust state7/VBR 1.0已有独立tipDynamics保存，现有Qt仍只接受state6/behavior3。ABI36 package_read/write对tipDynamics对象暂返回Unsupported（读required=0且不改caller字节，写不改已有目标），不宣称旧Qt已支持新数据；新原生能力和Qt接入后解除边界。无DTO变化，来源/压力包保持原路径。见 `docs/validations/brush/core/brush-device-io-validation.md`。
+设备动态IO阶段：Rust state7/VBR 1.0已有独立tipDynamics保存，现有Qt仍只接受state6/behavior3。ABI36 package_read/write对tipDynamics对象暂返回Unsupported（读required=0且不改caller字节，写不改已有目标），不宣称旧Qt已支持新数据；新原生能力和Qt接入后解除边界。无DTO变化，来源/压力包保持原路径。见 `docs/validations/brush/core.md#brush-device-io-validation`。
 
 ## ABI 1.36：独立不透明度压感
 
-`PAINT_FEATURE_OPACITY_PRESSURE=2147483648`（features为u64）。现有目录状态接受v6，package接口支持VBR 1.0/behavior3/opacity-pressure。pressureDynamics增加可选opacity对象，curve/minimum沿既有有界控制、enabled为严格布尔；v5不能携带此对象。普通绘画/擦除/蒙版起笔捕获局部压力上限，流量独立，较低压力不反向清除原颜色；涂抹继续强度语义。无DTO布局改变，旧C编辑保留动态，caller-memory边界不变。设计与验收见 `docs/brush/dynamics/brush-opacity-pressure-design.md` / `docs/validations/brush/dynamics/brush-opacity-pressure-validation.md`。
+`PAINT_FEATURE_OPACITY_PRESSURE=2147483648`（features为u64）。现有目录状态接受v6，package接口支持VBR 1.0/behavior3/opacity-pressure。pressureDynamics增加可选opacity对象，curve/minimum沿既有有界控制、enabled为严格布尔；v5不能携带此对象。普通绘画/擦除/蒙版起笔捕获局部压力上限，流量独立，较低压力不反向清除原颜色；涂抹继续强度语义。无DTO布局改变，旧C编辑保留动态，caller-memory边界不变。设计与验收见 `docs/brush/dynamics/brush-opacity-pressure-design.md` / `docs/validations/brush/dynamics.md#brush-opacity-pressure-validation`。
 
 ## ABI 1.35：压力动态入口与整笔不透明度修复
 
@@ -419,7 +419,7 @@ Wrap 包含指定图层/组及其子树；新组成为活动节点。Reparent �
 
 结构命令只保留元数据，删除子树可使用有界无损磁盘历史。组操作遵守 idle、撤销屏障与 modified 规则，撤销/重做仍忽略当前锁状态。层 ID 单调且不复用；ORA 重开重新分配 IDs，不能跨代际复用旧 ID。
 
-正式源：`core/crates/paint-ffi/src/abi/api.rs` 与导出函数 `src/lib.rs` / `src/engine/session_api.rs` / `src/files/file_api.rs` / `src/engine/storage_api.rs` / `src/document/layer_api.rs`（均相对 paint-ffi crate）；其余入口按职责位于 `src/brushes` / `src/document`。正式头：`ui/include/paint_api.h`，固定 cbindgen 0.29.2 自动生成。旧 draft.h 仅为设计历史。1.0 验证见 `docs/validations/platform/ffi-validation.md`，1.1 设计/验证见 `docs/platform/task-render-design.md` / `docs/validations/platform/task-render-validation.md`。
+正式源：`core/crates/paint-ffi/src/abi/api.rs` 与导出函数 `src/lib.rs` / `src/engine/session_api.rs` / `src/files/file_api.rs` / `src/engine/storage_api.rs` / `src/document/layer_api.rs`（均相对 paint-ffi crate）；其余入口按职责位于 `src/brushes` / `src/document`。正式头：`ui/include/paint_api.h`，固定 cbindgen 0.29.2 自动生成。旧 draft.h 仅为设计历史。1.0 验证见 `docs/validations/platform.md#ffi-validation`，1.1 设计/验证见 `docs/platform/task-render-design.md` / `docs/validations/platform.md#task-render-validation`。
 
 ## 版本与类型
 
@@ -572,7 +572,7 @@ PaintSelectionDetails=16字节，struct_size(0)、point_count(4)、feather(8)。
 
 ## 历史时间平滑IO准备阶段（当时ABI1.45，现已接入1.46）
 
-Rust IO新增state14/VBR 1.0/behavior11/time-grid-v1，旧默认不升级。当前原生准确准备拒绝非默认平滑，公开库包/程序包写入及库包资源交接拒绝含smoothing对象的包，以防尚只支持state13的Qt丢字段。未公布平滑路径能力，PAINT_FEATURE_PRESSURE_SMOOTH仍仅表示压力插值，不表示时间平滑设置已经接入。见docs/validations/brush/dynamics/brush-smoothing-io-validation.md。
+Rust IO新增state14/VBR 1.0/behavior11/time-grid-v1，旧默认不升级。当前原生准确准备拒绝非默认平滑，公开库包/程序包写入及库包资源交接拒绝含smoothing对象的包，以防尚只支持state13的Qt丢字段。未公布平滑路径能力，PAINT_FEATURE_PRESSURE_SMOOTH仍仅表示压力插值，不表示时间平滑设置已经接入。见docs/validations/brush/dynamics.md#brush-smoothing-io-validation。
 
 ## ABI1.49 复合基础笔尖几何
 
@@ -638,13 +638,13 @@ Encoded display cache is limited to 8 entries/4 MiB and 512 KiB per PNG. A cache
 
 Grouped state forward guard (no ABI version change): Rust state20 can carry ordered-tree-v1 organization. Existing Legacy/Wet/Taper/WetDual preparation recipes reject any nonempty group record set before adoption, including empty folders; current Qt cannot mirror it. Flat older states retain their bytes and accepted semantics. This is not a grouped C ABI entry or grouped VBR support; those require explicit integration.
 
-VBR 1.0 organization is currently a Rust IO capability only. The four library package readers (Legacy/Wet/Taper/WetDual) reject bundles with group records, including empty folders, before installing resources or emitting flat Package JSON; required is zero on rejection. Their strict flat writers reject an added organization field. Plain flat VBR behavior remains compatible. Grouped state20 preparation protection remains in place; no new ABI entry or capability is claimed in this stage. Destination-library atomic merge and the complete grouped native/Qt handoff remain future work. See docs/validations/brush/library/brush-groups-vbr-validation.md.
+VBR 1.0 organization is currently a Rust IO capability only. The four library package readers (Legacy/Wet/Taper/WetDual) reject bundles with group records, including empty folders, before installing resources or emitting flat Package JSON; required is zero on rejection. Their strict flat writers reject an added organization field. Plain flat VBR behavior remains compatible. Grouped state20 preparation protection remains in place; no new ABI entry or capability is claimed in this stage. Destination-library atomic merge and the complete grouped native/Qt handoff remain future work. See docs/validations/brush/library.md#brush-groups-vbr-validation.
 
 ## ABI 1.54 — explicit grouped state preparation
 
 PAINT_FEATURE_BRUSH_GROUP_STATE (bit49) adds paint_brush_library_prepare_state_groups with the same live-library, bounded readable JSON and writable nonoverlapping sequence contract as older preparation functions. It accepts validated state20 organization and all prior complete parameters, including closed wet dual/taper settings. Invalid call arguments clear sequence; accepted requests return a ticket whose eventual result may still be a validation/resource error. prepared_state exposes the exact canonical snapshot and normal current/mutate publication uses the same ticket pipeline, immutable source receipts and cold-rebuild support identity.
 
-The four older preparation levels still reject group records, including empty folders. Existing legacy library package readers/writers remain protected: GROUP_STATE does not claim grouped VBR package handoff or directory commands, and current Qt has not yet mirrored group state. state20 and VBR 1.0 do not change. See docs/validations/brush/library/brush-groups-abi-validation.md.
+The four older preparation levels still reject group records, including empty folders. Existing legacy library package readers/writers remain protected: GROUP_STATE does not claim grouped VBR package handoff or directory commands, and current Qt has not yet mirrored group state. state20 and VBR 1.0 do not change. See docs/validations/brush/library.md#brush-groups-abi-validation.
 
 ## ABI 1.55 — complete grouped package handoff
 

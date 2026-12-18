@@ -1,6 +1,6 @@
 # 平滑画布导航与自适应笔尖轮廓
 
-日期：2026-10-19。GPU 总体规则与代码入口见 [GPU 加速](../platform/gpu-acceleration-design.md)；验收见 [最小回归](../validations/interface/canvas-navigation-adaptive-cursor-validation.md)。
+日期：2026-10-19。GPU 总体规则与代码入口见 [GPU 加速](../platform/gpu-acceleration-design.md)；验收见 [最小回归](../validations/interface.md#canvas-navigation-adaptive-cursor-validation)。
 
 ## 行为与约束
 

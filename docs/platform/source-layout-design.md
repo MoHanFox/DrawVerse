@@ -156,4 +156,4 @@ core/crates/paint-io/tests/fixtures/schema-history/
 
 ## 验证入口
 
-本次范围为可构建运行，执行记录见 [目录调整验收](../validations/platform/source-layout-validation.md)。常规完整验证仍使用根目录 `python tools/check.py`；环境初始化见 [构建复现](build-reproducibility.md)。目录调整不另增第二套验证框架。
+本次范围为可构建运行，执行记录见 [目录调整验收](../validations/platform.md#source-layout-validation)。常规完整验证仍使用根目录 `python tools/check.py`；环境初始化见 [构建复现](build-reproducibility.md)。目录调整不另增第二套验证框架。
