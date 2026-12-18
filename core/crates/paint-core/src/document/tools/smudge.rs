@@ -163,6 +163,66 @@ impl Document {
             point.x - stroke.last_carrier.x,
             point.y - stroke.last_carrier.y,
         );
+        // Read contiguous source spans before writing the dab. One tile pin
+        // serves up to 64 pixels, including both taps of fractional shifts.
+        if !finger && !all_layers {
+            let left = (x0 as f64 - dx).floor() as i64;
+            let right = (x1 as f64 - 1. - dx).floor() as i64 + 2;
+            let read = |y: i64| -> Result<Vec<Pixel>> {
+                let mut row = vec![Pixel::TRANSPARENT; (right - left) as usize];
+                let from = left.max(0);
+                let to = right.min(i64::from(self.width));
+                if y >= 0 && y < i64::from(self.height) && from < to {
+                    let data = layer.read_canvas_row(from as u32, y as u32, (to - from) as u32)?;
+                    row[(from - left) as usize..(to - left) as usize].copy_from_slice(&data);
+                }
+                Ok(row)
+            };
+            let taps: Vec<_> = (x0..x1)
+                .map(|x| {
+                    let sx = x as f64 - dx;
+                    (
+                        (sx.floor() as i64 - left) as usize,
+                        (sx - sx.floor()) as f32,
+                    )
+                })
+                .collect();
+            let mut previous = None;
+            for y in y0..y1 {
+                let sy = y as f64 - dy;
+                let iy = sy.floor() as i64;
+                let fy = (sy - iy as f64) as f32;
+                let top = match previous.take() {
+                    Some((n, row)) if n == iy => row,
+                    _ => read(iy)?,
+                };
+                if fy == 0. && dx.fract() == 0. {
+                    pixels.extend_from_slice(&top[..width]);
+                    continue;
+                }
+                let bottom = if fy == 0. { None } else { Some(read(iy + 1)?) };
+                for &(i, fx) in &taps {
+                    let get = |row: &[Pixel]| {
+                        if fx == 0. {
+                            row[i]
+                        } else {
+                            row[i].mix(row[i + 1], fx)
+                        }
+                    };
+                    let a = get(&top);
+                    pixels.push(bottom.as_ref().map_or(a, |b| a.mix(get(b), fy)));
+                }
+                previous = bottom.map(|b| (iy + 1, b));
+            }
+            return Ok(Some(SmudgeDab {
+                pixels,
+                x: x0,
+                y: y0,
+                width,
+                finger,
+                colored,
+            }));
+        }
         for y in y0..y1 {
             for x in x0..x1 {
                 if finger {
@@ -208,5 +268,232 @@ impl Document {
             finger,
             colored,
         }))
+    }
+}
+
+impl Document {
+    // Stage changed destination tiles before writing. The dab reads
+    // immutable old pixels even when source and destination overlap.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn smudge_round_tiles(
+        &mut self,
+        before: &mut BTreeMap<TileCoord, Option<Arc<Tile>>>,
+        index: usize,
+        point: InputPoint,
+        (shift_x, shift_y): (f64, f64),
+        flow: f32,
+        (core, width): (f64, f64),
+        (x0, y0, x1, y1): (i64, i64, i64, i64),
+        falloff: impl Fn(f64, f64) -> f32 + Sync,
+    ) -> Result<bool> {
+        let (dx, dy) = (shift_x.ceil() as i64, shift_y.ceil() as i64);
+        let (extra_x, extra_y) = (
+            i64::from(shift_x.fract() != 0.),
+            i64::from(shift_y.fract() != 0.),
+        );
+        let outer = core + 8. * width.max(0.25);
+        let layer = &self.layers[index];
+        let (canvas_w, canvas_h) = (i64::from(self.width), i64::from(self.height));
+        let rows = (y1 - 1) / 64 - y0 / 64 + 1;
+        let workers = if rows >= 8 {
+            std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(8)
+                .min(rows as usize)
+        } else {
+            1
+        };
+        // Pin each tile once, before the workers contend on the page LRU.
+        // Both footprints may overlap, including across worker boundaries.
+        let mut pins = BTreeMap::new();
+        for (sx, sy, ex, ey) in [(0, 0, 0, 0), (dx, dy, extra_x, extra_y)] {
+            for ty in (y0 - sy).div_euclid(64)..=(y1 - 1 - sy + ey).div_euclid(64) {
+                for tx in (x0 - sx).div_euclid(64)..=(x1 - 1 - sx + ex).div_euclid(64) {
+                    let key = TileCoord::from_signed(tx as i32, ty as i32);
+                    if let Some(tile) = layer.tiles.get(&key) {
+                        if let std::collections::btree_map::Entry::Vacant(slot) = pins.entry(key) {
+                            slot.insert(tile.try_pixels()?);
+                        }
+                    }
+                }
+            }
+        }
+        // All workers read the same immutable layer. Do not publish writes
+        // until every band has finished, preserving transport across seams.
+        let render = |lane: usize| -> Result<Vec<(TileCoord, Vec<Pixel>)>> {
+            let mut output = Vec::new();
+            for ty in (y0 / 64 + lane as i64..=(y1 - 1) / 64).step_by(workers) {
+                for tx in x0 / 64..=(x1 - 1) / 64 {
+                    let (ox, oy) = (tx * 64, ty * 64);
+                    let ax = (ox as f64 + 32. - point.x).abs();
+                    let ay = (oy as f64 + 32. - point.y).abs();
+                    if (ax - 31.5).max(0.).hypot((ay - 31.5).max(0.)) > outer + 1e-7 {
+                        continue;
+                    }
+                    let full = (ax + 31.5).hypot(ay + 31.5) < core - 1e-7;
+                    let coord = TileCoord::from_signed(tx as i32, ty as i32);
+                    let src = pins.get(&coord).cloned();
+                    let mut pixels = None;
+                    let mut left = x0.max(ox);
+                    let end = x1.min(ox + 64);
+                    while left < end {
+                        let u = (left - dx).div_euclid(64);
+                        let right = end.min(((u + 1) * 64 + dx - extra_x).max(left + 1));
+                        let mut top = y0.max(oy);
+                        while top < y1.min(oy + 64) {
+                            let v = (top - dy).div_euclid(64);
+                            let bottom = y1
+                                .min(oy + 64)
+                                .min(((v + 1) * 64 + dy - extra_y).max(top + 1));
+                            // Split at both tap boundaries. Each tap then uses one
+                            // immutable tile throughout this rectangle.
+                            let tap = |x: i64, y: i64| {
+                                let key = TileCoord::from_signed(
+                                    x.div_euclid(64) as i32,
+                                    y.div_euclid(64) as i32,
+                                );
+                                (
+                                    pins.get(&key),
+                                    (y.rem_euclid(64) * 64 + x.rem_euclid(64)) as usize,
+                                )
+                            };
+                            let (sx, sy) = (left - dx, top - dy);
+                            let taps = [
+                                tap(sx, sy),
+                                tap(sx + extra_x, sy),
+                                tap(sx, sy + extra_y),
+                                tap(sx + extra_x, sy + extra_y),
+                            ];
+                            if src.is_some() || taps.iter().any(|t| t.0.is_some()) {
+                                for y in top..bottom {
+                                    let py = y as f64 + 0.5 - point.y;
+                                    let row = ((y - oy) * 64 + left - ox) as usize;
+                                    let fy = ((y as f64 - shift_y) - (y - dy) as f64) as f32;
+                                    for k in 0..(right - left) as usize {
+                                        let x = left + k as i64;
+                                        let a =
+                                            src.as_ref().map_or(Pixel::TRANSPARENT, |p| p[row + k]);
+                                        let read = (y - top) as usize * 64 + k;
+                                        let sample = |i: usize| {
+                                            let xx = x - dx + (i as i64 & 1);
+                                            let yy = y - dy + (i as i64 >> 1);
+                                            if xx < 0 || yy < 0 || xx >= canvas_w || yy >= canvas_h
+                                            {
+                                                return Pixel::TRANSPARENT;
+                                            }
+                                            let (tile, offset) = taps[i];
+                                            tile.map_or(Pixel::TRANSPARENT, |p| p[offset + read])
+                                        };
+                                        let b = if extra_x == 0 && extra_y == 0 {
+                                            sample(0)
+                                        } else {
+                                            let fx =
+                                                ((x as f64 - shift_x) - (x - dx) as f64) as f32;
+                                            let line = |i| {
+                                                if fx == 0. {
+                                                    sample(i)
+                                                } else {
+                                                    sample(i).mix(sample(i + 1), fx)
+                                                }
+                                            };
+                                            if fy == 0. {
+                                                line(0)
+                                            } else {
+                                                line(0).mix(line(2), fy)
+                                            }
+                                        };
+                                        let amount = if full {
+                                            flow
+                                        } else {
+                                            let px = (left + k as i64) as f64 + 0.5 - point.x;
+                                            let d = px * px + py * py;
+                                            if d > outer * outer + 1e-6 {
+                                                continue;
+                                            }
+                                            if d < core * core - 1e-6 {
+                                                flow
+                                            } else {
+                                                falloff(px, py) * flow
+                                            }
+                                        };
+                                        if a == b && (amount == 0.5 || amount == 1.) {
+                                            continue;
+                                        }
+                                        let result = a.mix(b, amount);
+                                        if result != a {
+                                            pixels.get_or_insert_with(|| {
+                                                src.as_ref().map_or_else(
+                                                    || vec![Pixel::TRANSPARENT; 4096],
+                                                    |p| p.to_vec(),
+                                                )
+                                            })[row + k] = result;
+                                        }
+                                    }
+                                }
+                            }
+                            top = bottom;
+                        }
+                        left = right;
+                    }
+                    if let Some(values) = pixels {
+                        output.push((coord, values));
+                    }
+                }
+            }
+            Ok(output)
+        };
+        let bands = std::thread::scope(|scope| -> Result<Vec<_>> {
+            let mut handles = Vec::new();
+            for lane in 1..workers {
+                let render = &render;
+                handles.push(
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || render(lane))
+                        .map_err(|_| Error::ResourceLimit("smudge worker unavailable"))?,
+                );
+            }
+            let mut bands = vec![render(0)?];
+            for handle in handles {
+                bands.push(
+                    handle
+                        .join()
+                        .map_err(|_| Error::ResourceLimit("smudge worker failed"))??,
+                );
+            }
+            Ok(bands)
+        })?;
+        let mut changed = false;
+        drop(pins);
+        // Equal output blocks may share the same immutable upload. Samples
+        // only choose a candidate. Compare the full block before reuse.
+        let mut shared = std::collections::HashMap::<_, Arc<Tile>>::new();
+        for band in bands {
+            for (coord, values) in band {
+                let current = self.layers[index].tiles.get(&coord);
+                if current.is_none() && self.tile_count() >= self.options.max_document_tiles {
+                    return Err(Error::ResourceLimit(
+                        "logical document tile limit; entire stroke rolled back",
+                    ));
+                }
+                before.entry(coord).or_insert_with(|| current.cloned());
+                let key = [0, 31, 2047, 4095].map(|i| values[i].components().map(f32::to_bits));
+                let tile = if let Some(t) = shared.get(&key).filter(|t| {
+                    t.try_pixels()
+                        .is_ok_and(|data| data.as_ref().as_ref() == values.as_slice())
+                }) {
+                    t.clone()
+                } else {
+                    let t = Arc::new(Tile::from_pixels(values)?);
+                    self.pool.attach(&t)?;
+                    shared.insert(key, t.clone());
+                    t
+                };
+                self.layers[index].tiles.insert(coord, tile);
+                self.dirty_tile(coord);
+                self.pool.trim()?;
+                changed = true;
+            }
+        }
+        Ok(changed)
     }
 }

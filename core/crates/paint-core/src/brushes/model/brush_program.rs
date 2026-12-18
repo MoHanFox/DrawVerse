@@ -503,6 +503,27 @@ impl BrushProgram {
     }
     pub(crate) fn step(&self, brush: Brush) -> f64 {
         if matches!(brush.mode, crate::BrushMode::Smudge { .. }) {
+            // A large dry tip should not replay the entire footprint every
+            // two pixels. Respect tighter preset spacing, capping transport
+            // at seven percent of diameter to keep successive tips overlapping.
+            if brush.radius >= 64.
+                && !self.wet.enabled()
+                && self.mask.is_none()
+                && self.texture.is_none()
+                && self.dual.is_none()
+                && matches!(
+                    brush.mode,
+                    crate::BrushMode::Smudge {
+                        all_layers: false,
+                        ..
+                    }
+                )
+            {
+                return brush
+                    .step()
+                    .min(f64::from(brush.radius * self.tip.roundness * 0.14))
+                    .max(0.25);
+            }
             // Transport a continuous field rather than inherit the preset's stamp spacing.
             // Bound both tiny-tip sampling and large-tip work; paging still limits each input.
             (f64::from(brush.radius * self.tip.roundness) * self.spacing_scale() / 10.)
@@ -801,6 +822,10 @@ fn smudge_sampling_is_bounded_and_paint_keeps_preset_spacing() {
                 ..brush
             };
             let step = program.step(brush);
+            if radius >= 64. {
+                assert_eq!(step, f64::from(radius * spacing.min(0.14)));
+                continue;
+            }
             assert!((0.25..=2.).contains(&step));
             assert_eq!(
                 step,

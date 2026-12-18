@@ -165,7 +165,7 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
             m_cache.insert(identity,data);++reads;
         }
         m_packet->data.append(std::move(data));
-        if(reads>=128 || elapsed.elapsed()>=4)return {};
+        if((!state.stroke_active && reads>=128) || elapsed.elapsed()>=4)return {};
     }
     m_attemptRevision=m_packet->info.key.revision;
     auto result=CompositionPacketPtr(std::move(m_packet));paint_session_release_composition(core,session,m_lease);m_lease=0;

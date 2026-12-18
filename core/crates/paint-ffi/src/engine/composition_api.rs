@@ -337,9 +337,21 @@ pub unsafe extern "C" fn paint_session_read_composition_tile(
         }
         pointers::valid_pointer(buffer)?;
         let _staging = Charge::read()?;
-        let bytes = tile.read(&cancel).map_err(composition::error)?;
+        #[cfg(target_endian = "little")]
+        let pixels = tile.pin_pixels(&cancel).map_err(composition::error)?;
+        // SAFETY: Pixel is transparent over four initialized f32 components.
+        // The immutable pin lives through publish_read and the ABI copy.
+        #[cfg(target_endian = "little")]
+        let bytes = std::slice::from_raw_parts(
+            pixels.as_ptr().cast::<u8>(),
+            std::mem::size_of_val(&pixels[..]),
+        );
+        #[cfg(target_endian = "big")]
+        let storage = tile.read(&cancel).map_err(composition::error)?;
+        #[cfg(target_endian = "big")]
+        let bytes = storage.as_slice();
         service.publish_read(key, || {
-            pointers::copy_buffer(&bytes, buffer, capacity, required)
+            pointers::copy_buffer(bytes, buffer, capacity, required)
         })
     })
 }

@@ -3,6 +3,7 @@ use crate::{Error, Result};
 /// Linear premultiplied components. Construction preserves 0 <= RGB <= alpha <= 1.
 /// HDR/unbounded scene color will need a separate validated color policy.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(transparent)]
 pub struct Pixel([f32; 4]);
 
 impl Pixel {

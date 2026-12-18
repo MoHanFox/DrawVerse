@@ -181,15 +181,24 @@ pub struct SourceTile {
     tile: Arc<Tile>,
 }
 impl SourceTile {
-    /// A worker-only read: may page in. One full linear little-endian tile,
-    /// bounded to 64KiB; storage errors are never replaced with transparency.
-    pub fn read(&self, cancel: &CancellationToken) -> Result<Vec<u8>, PlanError> {
+    /// Pin one immutable linear tile for a worker-side native upload.
+    pub fn pin_pixels(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<Box<[paint_core::Pixel]>>, PlanError> {
         checkpoint(cancel)?;
         let pixels = self
             .tile
             .try_pixels()
             .map_err(|e| PlanError::Storage(e.to_string()))?;
         checkpoint(cancel)?;
+        Ok(pixels)
+    }
+
+    /// A worker-only read: may page in. One full linear little-endian tile,
+    /// bounded to 64KiB; storage errors are never replaced with transparency.
+    pub fn read(&self, cancel: &CancellationToken) -> Result<Vec<u8>, PlanError> {
+        let pixels = self.pin_pixels(cancel)?;
         let mut bytes = Vec::with_capacity(TILE_BYTES);
         for row in pixels.chunks(TILE_SIZE as usize) {
             checkpoint(cancel)?;

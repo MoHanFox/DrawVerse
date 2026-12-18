@@ -85,7 +85,7 @@ public:
     explicit BackendWorker(std::shared_ptr<BackendConnection> connection, QString settingsFile,std::shared_ptr<BrushCatalogConnection> catalog) : m_catalog(std::move(catalog)),m_settingsFile(std::move(settingsFile)), m_connection(std::move(connection)) {
         m_timer = new QTimer(this); m_timer->setInterval(16);
         connect(m_timer, &QTimer::timeout, this, &BackendWorker::poll);
-        m_compositionTimer=new QTimer(this);m_compositionTimer->setInterval(2);
+        m_compositionTimer=new QTimer(this);m_compositionTimer->setInterval(1);
         m_compositionTimer->setTimerType(Qt::PreciseTimer);
         connect(m_compositionTimer,&QTimer::timeout,this,[this]{
             if(!m_session || m_stopped){m_compositionTimer->stop();return;}
@@ -1585,7 +1585,7 @@ bool PaintCoreClient::submit(int type, const InputSample &sample, quint64 id, co
         if ((type == Move || type == AirbrushTick || type == End) && (status == PAINT_LIMIT_EXCEEDED || status == PAINT_CANCELLED)) m_dropStroke = true;
         showError(error); return false;
     }
-    if(type==Properties)observeInteractiveEdit();
+    if(type==Properties || type==Begin || type==End)observeInteractiveEdit();
     if(type==Undo || type==Redo)observeInteractiveEdit(sequence);
     if(type==End && m_strokeColor.isValid())m_pendingStrokeColors.insert(sequence,m_strokeColor);
     if (type == New || type == NewWhite) { m_initialDpi=72; m_pendingNew = sequence; m_ready = false; emit stateChanged(); }

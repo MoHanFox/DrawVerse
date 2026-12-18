@@ -385,6 +385,9 @@ private slots:
     void largeRoundBrush_data(){
         QTest::addColumn<int>("width");QTest::addColumn<int>("height");
         QTest::newRow("8888")<<8888<<6666;
+        QTest::newRow("eraseStress")<<8888<<6666;
+        QTest::newRow("smudgeStress")<<8888<<6666;
+        QTest::newRow("combined")<<8888<<6666;
         QTest::newRow("selected")<<8888<<6666;
         QTest::newRow("empty")<<8888<<6666;
         QTest::newRow("nested")<<8888<<6666;
@@ -400,7 +403,10 @@ private slots:
         QTRY_VERIFY(client.documentWidth()==width && !client.layerEditBusy());
         QCOMPARE(client.documentDpi(),300);
         const bool selected=QByteArray(QTest::currentDataTag())=="selected";
-        const bool nested=selected || QByteArray(QTest::currentDataTag())=="nested";
+        const bool eraseStress=QByteArray(QTest::currentDataTag())=="eraseStress";
+        const bool smudgeStress=QByteArray(QTest::currentDataTag())=="smudgeStress";
+        const bool combined=eraseStress || smudgeStress || QByteArray(QTest::currentDataTag())=="combined";
+        const bool nested=combined || selected || QByteArray(QTest::currentDataTag())=="nested";
         if(QByteArray(QTest::currentDataTag())=="empty"){
             for(int i=0;i<32;++i){
                 client.addLayer("empty");QTRY_COMPARE(client.layers().size(),i+2);
@@ -422,7 +428,18 @@ private slots:
                 const auto old=client.activeLayer();
                 QVERIFY(client.groupLayer(old,"nested"));QTRY_VERIFY(!client.layerEditBusy() && client.activeLayer()!=old);
             }
-            for(int i=0;i<6;++i){
+            if(combined){
+                for(int i=0;i<32;++i)add("empty");
+                for(int i=0;i<2;++i){
+                    add(i?"clip":"base");
+                    client.setBrushRadius(300);
+                    client.setBrushColor(i?Qt::blue:Qt::yellow);
+                    const auto before=client.undoDepth();
+                    dab.position={width/2.+i*100.,height/2.+850};
+                    QVERIFY(client.beginStroke(dab));client.endStroke();QTRY_COMPARE(client.undoDepth(),before+1);
+                }
+                QVERIFY(client.setLayerClipping(client.activeLayer(),true));QTRY_VERIFY(!client.layerEditBusy());
+            }else for(int i=0;i<6;++i){
                 add("empty");
                 if(i>=4){QVERIFY(client.setLayerClipping(client.activeLayer(),true));QTRY_VERIFY(!client.layerEditBusy());}
             }
@@ -442,9 +459,75 @@ private slots:
         QCOMPARE(client.brushRadius()*2,2000.);QCOMPARE(client.brushOpacity(),1.);
         const auto ready=[&]{return client.compositionPacket() && canvas->compositionStatistics()["nodeRevision"].toULongLong()==client.revision() && canvas->compositionStatistics()["nodeRequest"].toULongLong()>0;};
         QTRY_VERIFY_WITH_TIMEOUT(ready(),15000);QTest::qWait(250);
+        if(eraseStress || smudgeStress){
+            for(int side=0;side<(smudgeStress?2:1);++side){
+                client.setBrushColor(side?Qt::blue:Qt::red);
+                const auto depth=client.undoDepth();
+                InputSample paint;paint.position={width/2.+(side?980:-2240),height/2.};paint.pressure=1;
+                QVERIFY(client.beginStroke(paint));
+                for(int j=0;j<(side?9:32);++j){paint.position.rx()+=140;paint.timestamp+=10000000;client.strokeTo(paint);}
+                client.endStroke();QTRY_COMPARE_WITH_TIMEOUT(client.undoDepth(),depth+1,15000);
+            }
+            if(eraseStress)client.activateEraser();else{client.activateSmudge();client.setSmudgeStrength(.5);}
+            client.setBrushRadius(1000);client.setBrushSpacing(.14);client.setBrushOpacity(1);
+            QTRY_VERIFY(ready());QTest::qWait(250);
+        }
         const auto undo=client.undoDepth();
         InputSample input;input.position={width/2.-1120,height/2.};input.pressure=1.;
         QElapsedTimer clock;clock.start();quint64 seen=client.revision();int updates=0;qint64 last=0,maxGap=0;
+        if(combined){
+            QCOMPARE(client.brushRadius(),1000.);
+            QVERIFY(qAbs(client.brushSpacing()-.14)<1e-5);
+            QCOMPARE(client.brushOpacity(),1.);
+            if(smudgeStress){
+                const auto initial=window.grabWindow();
+                QVERIFY(initial.pixelColor(initial.width()/2,initial.height()/2).blue()>240);
+            }
+            clock.restart();
+            input.position.setX(width/2.-2240);
+            const auto start=InteractionTrace::now();
+            qint64 previous=start,peak=0,first=0;
+            QList<qint64> gaps;
+            QVERIFY(client.beginStroke(input));
+            auto sample=[&]{
+                const auto stats=canvas->compositionStatistics();
+                const auto revision=stats["revision"].toULongLong();
+                const auto stamp=stats["lastSubmitNs"].toLongLong();
+                if(revision>seen && stamp>previous){
+                    if(!first)first=stamp-start;
+                    else {gaps.append(stamp-previous);peak=std::max(peak,stamp-previous);}
+                    previous=stamp;seen=revision;
+                }
+            };
+            for(int i=1;i<=128;++i){
+                while(InteractionTrace::now()-start<i*2500000LL){QTest::qWait(1);sample();}
+                input.position.rx()+=35.;input.timestamp+=2500000;client.strokeTo(input);
+            }
+            client.endStroke();
+            while(clock.elapsed()<10000 && (client.undoDepth()!=undo+1 || !ready())){
+                QTest::qWait(1);sample();
+            }
+            qInfo()<<"combined error"<<client.lastError()<<client.drawing()<<client.undoDepth();
+            qInfo()<<"combined ms first/max/total"<<first/1e6<<peak/1e6<<clock.elapsed()<<"updates"<<gaps.size()+1;
+            QCOMPARE(client.undoDepth(),undo+1);QVERIFY(ready());
+            QVERIFY(client.lastError().isEmpty());
+            QVERIFY(gaps.size()>1);
+            const auto image=window.grabWindow();QVERIFY(!image.isNull());
+            const auto center=image.pixelColor(image.width()/2,image.height()/2);
+            qInfo()<<"combined center"<<center;
+            if(eraseStress)QVERIFY(center.green()>240);
+            else QVERIFY(center.green()<128);
+            if(smudgeStress){
+                QVERIFY(center.red()>128);
+                bool mixed=false;
+                for(int x=image.width()/2;x<image.width();++x){
+                    const auto c=image.pixelColor(x,image.height()/2);
+                    if(c.red()>32 && c.blue()>32 && c.green()<50){mixed=true;break;}
+                }
+                QVERIFY(mixed);
+            }
+            return;
+        }
         QVERIFY(client.beginStroke(input));
         for(int i=1;i<=64;++i){
             input.position.rx()+=35.;input.timestamp+=8000000;client.strokeTo(input);QTest::qWait(8);

@@ -3,7 +3,7 @@ use crate::{Error, InputPoint, Result};
 use std::sync::Arc;
 
 pub const MAX_INPUT_PAGE_DABS: usize = 8192;
-pub const MAX_INPUT_PAGE_VISITS: usize = 8_000_000;
+pub const MAX_INPUT_PAGE_VISITS: usize = 8 * 1024 * 1024;
 pub const MAX_INPUT_SEGMENTS: usize = 4096;
 pub const MAX_INPUT_SCHEDULE_DABS: usize = 131_072;
 pub const MAX_INPUT_SCHEDULE_VISITS: usize = 512_000_000;

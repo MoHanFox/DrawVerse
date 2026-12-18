@@ -23,3 +23,11 @@ nested 每种变换 24 次绝对输入，逐次等待 lastSubmitGeometry，1 ms 
 同 nested 参数，selected 加 4 px 羽化四边形，64 次输入。D3D11 Release 旧版 4 次节点更新、最大间隔 228 ms、含输入等待追平 969 ms，最终 15 次、60 ms、615 ms，同轮无选区 15 次、62 ms、618 ms。非实体输入及显示延迟。核心 large_round_tiles_match_scalar_and_survive_partial_edits 增加两组羽化形状，像素、擦除和历史对照通过。
 
 原窗口用例先因菜单 padding 预期 6 实际 5 失败，按 GlassMenu 当前值修正后旧版普通 Esc 已通过。补画布直接按键分支后 emptyTransformAndCancelPublishClosedState 和 nested 连续变形后 Esc 关闭、历史不变通过。未定位用户当时焦点，未验证所有浮窗、复杂笔尖或涂抹工具。标准 Release 已更新。
+
+## 大圆橡皮与涂抹组合压力
+
+Release D3D11 largeRoundBrush 的 combined、eraseStress、smudgeStress。8888×6666、300 DPI、9% 视图、2000 px、7% 间距、100% 不透明度、32 空层、八层嵌套、上层蒙版与剪贴链，编辑独立普通层。橡皮先铺红色，涂抹强度 50% 跨红蓝。128 次 35 px 输入，目标每 2.5 ms 一次，约 10 ms 一个笔印。按观察到的不同 revision 的 lastSubmitNs 统计，含追平阶段，不代表物理屏幕或实体手写笔。
+
+最终单轮首提交 / 后续最大间隔 / 总耗时 ms，画笔 23.29 / 12.25 / 332（31 次更新），橡皮 23.02 / 13.06 / 334（32 次），涂抹 26.72 / 66.69 / 623（18 次）。三场景历史、中心像素及涂抹混色检查通过。原画笔首提交 140.97 / 最大 45.53，涂抹原超工作量、随后超时，中间版本最大 192.28。涂抹仍有积压，未达 20 ms。首提交均未达 20 ms。
+
+paint-core release large_round_ 两项逐像素及撤销重做对照通过，计时项原忽略。扩展 smudge 过滤单测和集成各 3 通过 1 失败，taper_document_wet_and_smudge_restore_carrier_with_tail_and_paging 与 composite_sampling_offsets_selection_alpha_lock_and_masks_share_pipeline 浮点精确断言在 HEAD 导出基线均复现。未跑完整套件。

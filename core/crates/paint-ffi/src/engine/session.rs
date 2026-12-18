@@ -349,12 +349,20 @@ impl Session {
                     // retain their existing publication and cancellation guards.
                     service_after_batch |= matches!(
                         command.operation,
-                        Operation::Undo | Operation::Redo | Operation::HistorySelect { .. }
+                        Operation::Begin(..) | Operation::BeginPrepared(..) | Operation::Move(..) | Operation::End
+                        | Operation::Undo | Operation::Redo | Operation::HistorySelect { .. }
                         | Operation::Translate(..) | Operation::PickLayer(..) | Operation::LayerMoves(..)
                         | Operation::LayerMove(..) | Operation::TransformLayers(..)
                         | Operation::Liquify(PAINT_LIQUIFY_UNDO | PAINT_LIQUIFY_REDO, _)
                     ) || matches!(command.operation, Operation::Transform(kind, _) if kind != PAINT_TRANSFORM_UPDATE);
+                    let moving = matches!(command.operation, Operation::Move(..));
                     engine.receive(command);
+                    // Expensive dabs can keep the FIFO nonempty for an entire
+                    // stroke. Publish complete pages even during a burst.
+                    if moving && engine.dirty && Instant::now() >= engine.next_service {
+                        engine.tick();
+                        engine.next_service = Instant::now() + Duration::from_millis(8);
+                    }
                 } else {
                     service_after_batch = false;
                     engine.resume_input();

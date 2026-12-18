@@ -367,7 +367,10 @@ private:
             passes.clear();completePasses=false;maps.clear();cache.clear();slotIds.assign(size_t(needed),0);slotUse.assign(size_t(needed),0);
             atlas.reset(rhi->newTexture(QRhiTexture::RGBA32F,atlasSize(needed)));
             if(!atlas->create())return fail("CPU: composition atlas growth allocation");
-            atlasCapacity=needed;changed=QRect(QPoint(),doc);
+            atlasCapacity=needed;
+            // The display texture survives atlas growth. Paged workspaces
+            // rebuild all inputs for each damaged page independently.
+            if(!paged(packet))changed=QRect(QPoint(),doc);
         }
         if(packet->transform && counters->preciseTransform.load()!=1)return fail("CPU: precise transform device capability");
         if((compositeSource(packet) || (packet->transform && packet->transform->geometry.warp)) && !scratch.texture){
@@ -446,9 +449,11 @@ private:
         if((paged(next) && packet && (next->region!=packet->region || next->pixels!=packet->pixels)) || !packet || next->info.key.document_generation!=packet->info.key.document_generation ||
            next->info.document_width!=packet->info.document_width || next->info.document_height!=packet->info.document_height ||
            next->nodes.size()!=packet->nodes.size() ||
-           next->operations.size()!=packet->operations.size() || next->surfaceCount!=packet->surfaceCount || next->outputSurface!=packet->outputSurface ||
+           next->surfaceCount!=packet->surfaceCount ||
+           ((!paged(next) || next->preview || packet->preview) &&
+            (next->operations.size()!=packet->operations.size() || next->outputSurface!=packet->outputSurface ||
+             (!next->operations.isEmpty() && std::memcmp(next->operations.constData(),packet->operations.constData(),size_t(next->operations.size())*sizeof(PaintCompositionOperation))))) ||
            next->adjustment!=packet->adjustment ||
-           (!next->operations.isEmpty() && std::memcmp(next->operations.constData(),packet->operations.constData(),size_t(next->operations.size())*sizeof(PaintCompositionOperation))) ||
            (next->geometrySequence!=packet->geometrySequence && (next->transform || packet->transform))){changed=full;return;}
         QRect visibilityDamage;
         for(int i=0;i<next->nodes.size();++i){
@@ -771,7 +776,16 @@ private:
         if(uploads)counters->lastUploadNs=InteractionTrace::now();
         counters->uploads.fetch_add(uploads);counters->uploadBytes.fetch_add(bytes);
         maps.resize(size_t(packet->nodes.size()));
+        QSet<int> referenced;
+        if(!packet->operations.isEmpty()){
+            for(const auto &op:packet->operations){
+                referenced.insert(int(op.node_index));
+                const auto mask=packet->nodes[int(op.node_index)].mask_index;
+                if(mask<quint32(packet->nodes.size()))referenced.insert(int(mask));
+            }
+        }
         for(int i=0;i<packet->nodes.size();++i){
+            if(i && !referenced.isEmpty() && !referenced.contains(i) && !packet->part(i))continue;
             // Flat empty layers have no draw call. Keep slot zero for the
             // clear/display bindings and retain mask maps for their owners.
             if(i && packet->operations.isEmpty() && packet->nodes[i].kind==0 && !drawsRaster(packet->nodes[i]))continue;
@@ -938,7 +952,7 @@ private:
         const quint64 cells=quint64((documentSize.width()+63)/64+2)*((documentSize.height()+63)/64+2);
         const quint64 pages=quint64((documentSize.width()+work.width()-1)/work.width())*
                             ((documentSize.height()+work.height()-1)/work.height());
-        sharedMaps=streaming && packet->transform && capacityTotal<=atlasCapacity &&
+        sharedMaps=streaming && (packet->transform || packet->tiles.size()<=4096) && capacityTotal<=atlasCapacity &&
                    cells<=pages*512 && cells<=CompositionBudget::viewPixels() &&
                    documentSize.width()/64+3<rhi->resourceLimit(QRhi::TextureSizeMax) &&
                    documentSize.height()/64+3<rhi->resourceLimit(QRhi::TextureSizeMax);

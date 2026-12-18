@@ -1878,10 +1878,14 @@ impl Document {
         let dual = program.dual.as_ref();
         let paired = dual.filter(|d| d.step().is_none());
         let path = dual.filter(|d| d.step().is_some());
-        let sample_cost = if matches!(brush.mode, BrushMode::Smudge { .. }) {
-            5
-        } else {
-            1
+        let sample_cost = match brush.mode {
+            // Contiguous row snapshot plus destination pass. Composite
+            // sampling still resolves up to four independent source pixels.
+            BrushMode::Smudge {
+                all_layers: false, ..
+            } if wet_work == 0 => 2,
+            BrushMode::Smudge { .. } => 5,
+            _ => 1,
         } + if program.has_texture() { 8 } else { 0 }
             + if program.write_blend != crate::BlendMode::Normal {
                 8
@@ -2452,7 +2456,7 @@ impl Document {
         before: &mut BTreeMap<TileCoord, Option<Arc<Tile>>>,
         coverage: &mut BTreeMap<TileCoord, Arc<Tile>>,
         solid_tiles: &mut Vec<(Pixel, Arc<Tile>)>,
-        paint: Pixel,
+        paint: Option<Pixel>,
         index: usize,
         coord: TileCoord,
         position: (i64, i64),
@@ -2464,10 +2468,10 @@ impl Document {
         let base = layer.default_pixel(tx * 64, ty * 64);
         let uniform =
             base == layer.default_pixel(tx * 64 + 63, ty * 64 + 63) && !(tx < 0 || ty < 0);
-        if paint.alpha() != 1. && (original.is_some() || !uniform) {
+        if paint.is_some_and(|p| p.alpha() != 1.) && (original.is_some() || !uniform) {
             return Ok(None);
         }
-        let result = paint.over(base);
+        let result = paint.map_or(Pixel::TRANSPARENT, |p| p.over(base));
         let same = if let Some(tile) = current {
             tile.try_pixels()?.iter().all(|p| *p == result)
         } else {
@@ -2784,6 +2788,54 @@ impl Document {
             )
         });
         let wet_smudge = wet.is_some() && matches!(stroke.brush.mode, BrushMode::Smudge { .. });
+        if !SELECTED
+            && !IMAGED
+            && !DUAL
+            && !TEXTURED
+            && radius >= 64.
+            && !alpha_locked
+            && !mask
+            && stroke.wet.is_none()
+            && stroke.taper.is_none()
+            && stroke.outline.is_none()
+            && matches!(
+                stroke.brush.mode,
+                BrushMode::Smudge {
+                    all_layers: false,
+                    finger_painting: false,
+                    ..
+                }
+            )
+            && appearance.offset_x == 0
+            && appearance.offset_y == 0
+            && self.layers[index].white == (0, 0)
+        {
+            let dx = point.x - stroke.last_carrier.x;
+            let dy = point.y - stroke.last_carrier.y;
+            #[cfg(test)]
+            let tiled = !self.reference_round_path;
+            #[cfg(not(test))]
+            let tiled = true;
+            if tiled {
+                if let Some(profile) = stroke.program.round_profile(radius, geometry) {
+                    stroke.first_dab = false;
+                    return self.smudge_round_tiles(
+                        &mut stroke.before,
+                        index,
+                        point,
+                        (dx, dy),
+                        flow,
+                        profile,
+                        (x0, y0, x1, y1),
+                        |x, y| {
+                            stroke
+                                .program
+                                .procedural_coverage_with_geometry(x, y, radius, geometry)
+                        },
+                    );
+                }
+            }
+        }
         let smudge = if wet_smudge {
             None
         } else {
@@ -2824,7 +2876,6 @@ impl Document {
             && !DUAL
             && radius >= 64.
             && stroke.wet.is_none()
-            && smudge.is_none()
             && stroke.taper.is_none()
             && stroke.outline.is_none()
             && !stroke.program.airbrush.enabled()
@@ -2841,9 +2892,10 @@ impl Document {
         };
         let solid = skip_saturated
             && round.is_some()
+            && smudge.is_none()
             && !mask
             && !alpha_locked
-            && !erase
+            && (!erase || stroke.brush.opacity == 1.)
             && stroke.coverage_tool_stable
             && !stroke.program.color.active()
             && write_blend == crate::BlendMode::Normal
@@ -2895,7 +2947,7 @@ impl Document {
                                 &mut stroke.before,
                                 &mut stroke.coverage,
                                 &mut stroke.solid_tiles,
-                                stroke.color_sample.scaled(stroke.brush.opacity),
+                                (!erase).then(|| stroke.color_sample.scaled(stroke.brush.opacity)),
                                 index,
                                 coord,
                                 (tx, ty),
@@ -4197,6 +4249,7 @@ fn large_round_tiles_match_scalar_and_survive_partial_edits() {
             doc.begin_stroke(
                 Brush {
                     mode: BrushMode::Erase,
+                    radius: 128.,
                     ..Default::default()
                 },
                 InputPoint::new(159., 159., 1.),
@@ -4223,5 +4276,59 @@ fn large_round_tiles_match_scalar_and_survive_partial_edits() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn large_round_smudge_matches_scalar() {
+    let mut fast = Document::new(600, 520).unwrap();
+    let mut slow = Document::new(600, 520).unwrap();
+    slow.reference_round_path = true;
+    for doc in [&mut fast, &mut slow] {
+        doc.begin_stroke(
+            Brush {
+                radius: 172.,
+                color: Pixel::WHITE,
+                ..Default::default()
+            },
+            InputPoint::new(170., 240., 1.),
+        )
+        .unwrap();
+        assert!(doc.end_stroke().unwrap());
+        doc.begin_stroke(
+            Brush {
+                radius: 256.,
+                opacity: 0.5,
+                spacing: 0.125,
+                mode: BrushMode::Smudge {
+                    all_layers: false,
+                    finger_painting: false,
+                    pressure_strength: false,
+                },
+                ..Default::default()
+            },
+            InputPoint::new(232., 240., 1.),
+        )
+        .unwrap();
+        doc.stroke_to(InputPoint::new(360., 240., 1.)).unwrap();
+        doc.stroke_to(InputPoint::new(302.25, 309.5, 1.)).unwrap();
+        assert!(doc.end_stroke().unwrap());
+    }
+    for step in 0..3 {
+        for doc in [&mut fast, &mut slow] {
+            if step == 1 {
+                assert!(doc.undo().unwrap());
+            }
+            if step == 2 {
+                assert!(doc.redo().unwrap());
+            }
+        }
+        for (key, t) in &fast.layers[0].tiles {
+            assert!(
+                t.try_pixels().unwrap() == slow.layers[0].tiles[key].try_pixels().unwrap(),
+                "{step} {key:?}"
+            );
+        }
+        assert_eq!(fast.layers[0].tiles.len(), slow.layers[0].tiles.len());
     }
 }
