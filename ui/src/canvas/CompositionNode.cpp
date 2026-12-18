@@ -588,6 +588,7 @@ private:
     bool prepareMesh(QRhiResourceUpdateBatch *batch){
         if(!packet->transform || !packet->transform->geometry.warp)return true;
         meshRanges.clear();
+        pageMesh.clear();
         quint64 bytes=0;
         auto append=[&](const CompositionTransform &t){
             const quint32 count=(t.display.columns-1)*(t.display.rows-1)*2;
@@ -614,6 +615,30 @@ private:
                     for(auto index:indices){std::memcpy(out,source+index*4,16);out+=16;}
                 }
             }
+            // Keep triangle order for folds. Each page gets a single contiguous
+            // slice of the vertex buffer, including any boundary triangles.
+            if(paged(packet)){
+                const auto work=workSize(packet);
+                const int nx=(documentSize.width()+work.width()-1)/work.width();
+                const int ny=(documentSize.height()+work.height()-1)/work.height();
+                auto &ranges=pageMesh[it.key()];
+                ranges.resize(nx*ny);
+                const auto *v=reinterpret_cast<const float*>(triangles.constData());
+                for(int i=0;i<count;++i,v+=12){
+                    const auto page=[](float pos,int size,int limit){
+                        return int(std::clamp(std::floor(double(pos)/size),0.,double(limit-1)));
+                    };
+                    const int x0=page(std::min({v[0],v[4],v[8]})-1,work.width(),nx);
+                    const int x1=page(std::max({v[0],v[4],v[8]})+1,work.width(),nx);
+                    const int y0=page(std::min({v[1],v[5],v[9]})-1,work.height(),ny);
+                    const int y1=page(std::max({v[1],v[5],v[9]})+1,work.height(),ny);
+                    for(int y=y0;y<=y1;++y)for(int x=x0;x<=x1;++x){
+                        auto &range=ranges[y*nx+x];
+                        if(!range.second)range.first=quint32(i);
+                        range.second=quint32(i+1);
+                    }
+                }
+            }
             batch->updateDynamicBuffer(meshVertices.get(),it.value().first,triangles.size(),triangles.constData());
         }
         return true;
@@ -636,6 +661,9 @@ private:
             (packet->nodes.isEmpty() || !std::memcmp(packet->nodes.constData(),before->nodes.constData(),size_t(packet->nodes.size())*sizeof(PaintCompositionNode))) &&
             (packet->tiles.isEmpty() || !std::memcmp(packet->tiles.constData(),before->tiles.constData(),size_t(packet->tiles.size())*sizeof(PaintCompositionTile)));
     }
+    static bool drawsRaster(const PaintCompositionNode &n){
+        return n.kind==0 && n.visible && (n.tile_count || (n.white_width && n.white_height));
+    }
     bool reusablePaintingPasses()const{
         const auto &before=renderedPacket;
         if(paged(packet) || !before || !completePasses || passes.empty() || packet->transform || before->transform ||
@@ -648,6 +676,7 @@ private:
         if(!packet->operations.isEmpty() && std::memcmp(packet->operations.constData(),before->operations.constData(),size_t(packet->operations.size())*sizeof(PaintCompositionOperation)))return false;
         for(int i=0;i<packet->nodes.size();++i){
             auto a=packet->nodes[i],b=before->nodes[i];
+            if(drawsRaster(a)!=drawsRaster(b))return false;
             a.first_tile=a.tile_count=b.first_tile=b.tile_count=0;
             if(std::memcmp(&a,&b,sizeof(a)))return false;
         }
@@ -680,7 +709,7 @@ private:
         }
         if(reusableTransformPasses()){
             if(packet->geometrySequence!=renderedPacket->geometrySequence){
-                if(!prepareMesh(batch))return false;
+                if(!pageSourcesReady && !prepareMesh(batch))return false;
                 for(auto &pass:passes)if(pass->precise){
                     transformParameters(pass->parameters,*packet->part(pass->partIndex));
                     batch->updateDynamicBuffer(pass->uniform.get(),0,sizeof(Parameters),&pass->parameters);
@@ -689,7 +718,7 @@ private:
             ++counters->geometryReuses;return true;
         }
         const bool reusePainting=reusablePaintingPasses();
-        if(!pageSourcesReady || paged(packet)){
+        if(!pageSourcesReady || (paged(packet) && !sharedMaps)){
         if(!reusePainting){
             passes.clear();completePasses=!changed.isEmpty();
             // Node identity survives visibility/opacity changes.
@@ -699,7 +728,7 @@ private:
             if(!sameNodes)maps.clear();
         }
         QVector<int> needed;
-        if(paged(packet))needed=pageTiles(packet,QRect(pageOrigin,workSize(packet)));
+        if(paged(packet) && !sharedMaps)needed=pageTiles(packet,QRect(pageOrigin,workSize(packet)));
         else{needed.reserve(packet->tiles.size());for(int i=0;i<packet->tiles.size();++i)needed.append(i);}
         QHash<quint64,int> locations;
         // Retain every source needed by this packet before choosing eviction slots.
@@ -743,9 +772,12 @@ private:
         counters->uploads.fetch_add(uploads);counters->uploadBytes.fetch_add(bytes);
         maps.resize(size_t(packet->nodes.size()));
         for(int i=0;i<packet->nodes.size();++i){
-            QRect sourceRect=paged(packet)?pageSourceRect(packet,i,QRect(pageOrigin,workSize(packet))):packet->part(i)?packet->part(i)->sourceBounds.toAlignedRect().adjusted(-2,-2,2,2):QRect();
+            // Flat empty layers have no draw call. Keep slot zero for the
+            // clear/display bindings and retain mask maps for their owners.
+            if(i && packet->operations.isEmpty() && packet->nodes[i].kind==0 && !drawsRaster(packet->nodes[i]))continue;
+            QRect sourceRect=paged(packet) && !sharedMaps?pageSourceRect(packet,i,QRect(pageOrigin,workSize(packet))):packet->part(i)?packet->part(i)->sourceBounds.toAlignedRect().adjusted(-2,-2,2,2):QRect();
             if(!packet->selectionAlpha.isEmpty() && packet->part(i))
-                sourceRect=paged(packet)?sourceRect.united(QRect(pageOrigin,workSize(packet))):QRect();
+                sourceRect=paged(packet) && !sharedMaps?sourceRect.united(QRect(pageOrigin,workSize(packet))):QRect();
             if(!map(maps[size_t(i)],packet->nodes[i],locations,sourceRect))return fail("CPU: composition page table allocation");
             batch->uploadTexture(maps[size_t(i)].texture.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,QRhiTextureSubresourceUploadDescription(maps[size_t(i)].bytes))}));
         }
@@ -753,7 +785,7 @@ private:
         }
         if(reusePainting)return true;
         if(paged(packet))passes.clear();
-        if(!prepareMesh(batch))return false;
+        if(!pageSourcesReady && !prepareMesh(batch))return false;
         if(!pageSourcesReady && (!axisX || !axisY || !renderedPacket || renderedPacket->region!=packet->region || renderedPacket->pixels!=packet->pixels)){
             QByteArray xs,ys;axisX=axis(outputSize.width(),packet->region.x(),packet->region.width(),documentSize.width(),xs);
             axisY=axis(outputSize.height(),packet->region.y(),packet->region.height(),documentSize.height(),ys);
@@ -823,7 +855,7 @@ private:
             batch->updateDynamicBuffer(clear->uniform.get(),0,sizeof(p),&p);passes.push_back(std::move(clear));
         }
         for(int i=0;i<packet->nodes.size();++i){
-            const auto &node=packet->nodes[i];if(node.kind!=0 || !node.visible)continue;
+            const auto &node=packet->nodes[i];if(!drawsRaster(node))continue;
             if(changed.isEmpty()){current=1-current;continue;}
             const int mi=node.mask_index<quint32(packet->nodes.size())?int(node.mask_index):i;
             const auto &mask=packet->nodes[mi];
@@ -870,7 +902,7 @@ private:
         const auto receiver=counters->readback;
         const auto readRequest=receiver?receiver->pending(*packet,readVersion):std::nullopt;
         const bool readRequested=readRequest.has_value();
-        if(failed || (!dirty && !readRequested))return;
+        if(failed || (!dirty && !readRequest))return;
         if(qEnvironmentVariable("DRAWVERSE_COMPOSITION_FAIL")=="upload"){fail("CPU: injected composition upload failure");return;}
         if(qEnvironmentVariable("DRAWVERSE_COMPOSITION_FAIL")=="device"){fail("CPU: injected composition device epoch lost");return;}
         auto *ri=window->rendererInterface();
@@ -881,7 +913,7 @@ private:
         InteractionTrace::Scope trace("composition.record");
         if(InteractionTrace::enabled.load())InteractionTrace::point("composition.previous_completed_gpu_ms",cb->lastCompletedGpuTime()*1000.);
         int finalLinear=packet->outputSurface;
-        if(packet->operations.isEmpty())for(const auto &node:packet->nodes)if(node.kind==0 && node.visible)finalLinear=1-finalLinear;
+        if(packet->operations.isEmpty())for(const auto &node:packet->nodes)if(drawsRaster(node))finalLinear=1-finalLinear;
         struct LinearCapture{QByteArray bytes;std::mutex mutex;int remaining=0;};
         std::shared_ptr<LinearCapture> capture;
         if(readRequested && paged(packet)){
@@ -901,6 +933,20 @@ private:
         const QRect damage=changed;
         const auto work=workSize(packet);
         const bool streaming=paged(packet);
+        // A resident transform reads the same immutable tiles on every page.
+        // Share one table per node when it fits the paged metadata allowance.
+        const quint64 cells=quint64((documentSize.width()+63)/64+2)*((documentSize.height()+63)/64+2);
+        const quint64 pages=quint64((documentSize.width()+work.width()-1)/work.width())*
+                            ((documentSize.height()+work.height()-1)/work.height());
+        sharedMaps=streaming && packet->transform && capacityTotal<=atlasCapacity &&
+                   cells<=pages*512 && cells<=CompositionBudget::viewPixels() &&
+                   documentSize.width()/64+3<rhi->resourceLimit(QRhi::TextureSizeMax) &&
+                   documentSize.height()/64+3<rhi->resourceLimit(QRhi::TextureSizeMax);
+        if(sharedMaps){
+            for(int i=0;i<packet->nodes.size();++i)if(const auto *part=packet->part(i)){
+                if(!QRectF(QPointF(),QSizeF(documentSize)).contains(part->sourceBounds)){sharedMaps=false;break;}
+            }
+        }
         for(int py=0;py<documentSize.height();py+=streaming?work.height():documentSize.height())
         for(int px=0;px<documentSize.width();px+=streaming?work.width():documentSize.width()){
         pageOrigin={px,py};
@@ -921,7 +967,7 @@ private:
            renderedPacket->info.document_width==packet->info.document_width && renderedPacket->info.document_height==packet->info.document_height &&
            !changed.isEmpty() && changed!=QRect(QPoint(),documentSize)){
             int previousLinear=renderedPacket->outputSurface;
-            for(const auto &node:renderedPacket->nodes)if(node.kind==0 && node.visible)previousLinear=1-previousLinear;
+            for(const auto &node:renderedPacket->nodes)if(drawsRaster(node))previousLinear=1-previousLinear;
             // Visibility can change ping-pong parity. The other target contains
             // an intermediate stack, not the previous final image outside damage.
             if(!streaming && previousLinear!=finalLinear)batch->copyTexture(linear[finalLinear].texture.get(),linear[previousLinear].texture.get());
@@ -950,10 +996,16 @@ private:
             cb->setShaderResources(pass.bindings.get());
             if(pass.mesh){
                 const auto [offset,meshTriangleCount]=meshRanges.value(pass.partIndex);
-                for(quint32 start=0;start<meshTriangleCount;start+=1024){
+                quint32 first=0,end=meshTriangleCount;
+                if(streaming){
+                    const int nx=(documentSize.width()+work.width()-1)/work.width();
+                    const auto &range=pageMesh.constFind(pass.partIndex).value().at(py/work.height()*nx+px/work.width());
+                    first=range.first;end=range.second;
+                }
+                for(quint32 start=first;start<end;start+=1024){
                     const QRhiCommandBuffer::VertexInput chunk(meshVertices.get(),offset+start*48);
                     cb->setVertexInput(0,1,&chunk);
-                    cb->draw(6,std::min(1024u,meshTriangleCount-start));
+                    cb->draw(6,std::min(1024u,end-start));
                 }
             }
             else cb->draw(3);
@@ -977,7 +1029,7 @@ private:
         }
         composedArea+=quint64(changed.width())*changed.height();composedWork+=quint64(changed.width())*changed.height()*(passes.size()-1);
         counters->passes.fetch_add(passes.size());
-        if(streaming){pageSourcesReady=true;retiredPasses[size_t(frameSlot)].emplace_back(std::move(passes));retiredMaps[size_t(frameSlot)].emplace_back(std::move(maps));}
+        if(streaming){pageSourcesReady=true;retiredPasses[size_t(frameSlot)].emplace_back(std::move(passes));if(!sharedMaps)retiredMaps[size_t(frameSlot)].emplace_back(std::move(maps));}
         }
         changed=damage;
         ++counters->adoptions;counters->revision=packet->info.key.revision;
@@ -1016,7 +1068,7 @@ private:
     QSize documentSize,outputSize;
     QRect changed;
     QPoint pageOrigin;
-    bool pageSourcesReady=false;
+    bool pageSourcesReady=false,sharedMaps=false;
     std::array<std::vector<std::vector<std::unique_ptr<Pass>>>,8> retiredPasses;
     std::array<std::vector<std::vector<PageMap>>,8> retiredMaps;
     std::unique_ptr<QRhiSampler> sampler;
@@ -1028,6 +1080,7 @@ private:
     Target display,scratch,maskScratch;
     std::unique_ptr<QRhiBuffer> meshVertices;
     QHash<int,QPair<quint32,quint32>> meshRanges;
+    QHash<int,QVector<QPair<quint32,quint32>>> pageMesh;
     std::vector<PageMap> maps;
     std::vector<std::unique_ptr<Pass>> passes;
     std::unique_ptr<QRhiShaderResourceBindings> pipelineLayout;

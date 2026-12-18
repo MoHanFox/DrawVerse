@@ -455,6 +455,7 @@ void CanvasItem::refresh() {
     if(wasForward!=forwardPreview())emit residentPresentationChanged();
     if (m_fitPending) fitToView();
     update();
+    if(m_compositionPacket && m_compositionPacket->transform && window())window()->update();
 }
 void CanvasItem::requestView() {
     if(m_previewPart)return;

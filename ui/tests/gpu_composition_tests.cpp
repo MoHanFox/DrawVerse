@@ -385,6 +385,7 @@ private slots:
     void largeRoundBrush_data(){
         QTest::addColumn<int>("width");QTest::addColumn<int>("height");
         QTest::newRow("8888")<<8888<<6666;
+        QTest::newRow("empty")<<8888<<6666;
         QTest::newRow("nested")<<8888<<6666;
         QTest::newRow("16000")<<16000<<12000;
     }
@@ -398,6 +399,11 @@ private slots:
         QTRY_VERIFY(client.documentWidth()==width && !client.layerEditBusy());
         QCOMPARE(client.documentDpi(),300);
         const bool nested=QByteArray(QTest::currentDataTag())=="nested";
+        if(QByteArray(QTest::currentDataTag())=="empty"){
+            for(int i=0;i<32;++i){
+                client.addLayer("empty");QTRY_COMPARE(client.layers().size(),i+2);
+            }
+        }
         if(nested){
             auto add=[&](QString name){
                 const auto depth=client.undoDepth();client.addLayer(name);QTRY_COMPARE(client.undoDepth(),depth+1);
@@ -464,14 +470,27 @@ private slots:
         QVERIFY(client.finishAdjustment(false));QTRY_VERIFY(!client.adjustmentActive());QTRY_VERIFY_WITH_TIMEOUT(ready(),30000);
         QVERIFY(client.beginTransform());QTRY_VERIFY_WITH_TIMEOUT(client.transformActive() && !client.transformBusy(),15000);
         auto points=client.transformPoints();QCOMPARE(points.size(),16);
-        for(int step=0;step<2;++step){
-            for(auto &v:points)v=v.toPointF()+QPointF(100,0);
-            QVERIFY(client.updateTransform(points,false,2));
-            QTRY_VERIFY_WITH_TIMEOUT(client.compositionPacket() && client.compositionPacket()->transform &&
-                canvas->compositionStatistics()["nodeGeometry"].toULongLong()==client.compositionPacket()->geometrySequence,10000);
-            QTest::qWait(120);
-            qInfo()<<"transform area"<<canvas->compositionStatistics()["lastDirtyArea"];
-            if(step)QVERIFY(localized());
+        for(bool warp:{false,true}){
+            QElapsedTimer elapsed;elapsed.start();
+            QList<qint64> timings;
+            for(int step=0;step<24;++step){
+                const auto start=elapsed.nsecsElapsed();
+                const int delta=step<12?10:-10;
+                if(warp)points[5]=points[5].toPointF()+QPointF(delta,delta);
+                else for(auto &v:points)v=v.toPointF()+QPointF(delta,0);
+                QVERIFY(client.updateTransform(points,warp,2));
+                const auto adopted=[&]{
+                    const auto packet=client.compositionPacket();
+                    return packet && packet->transform &&
+                        canvas->compositionStatistics()["lastSubmitGeometry"].toULongLong()==packet->geometrySequence;
+                };
+                while(!adopted() && elapsed.nsecsElapsed()-start<10000000000LL)QTest::qWait(1);
+                QVERIFY(adopted());
+                timings.append((elapsed.nsecsElapsed()-start)/1000);
+            }
+            std::sort(timings.begin(),timings.end());
+            qInfo()<<"drag frames"<<warp<<"us median/p95/max"<<timings[12]<<timings[22]<<timings.last();
+            QVERIFY(localized());
         }
         QVERIFY(client.finishTransform(false));QTRY_VERIFY(!client.transformActive());
     }
