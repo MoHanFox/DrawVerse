@@ -849,7 +849,7 @@ impl Document {
         if self.revision != 0 || self.layers.len() != 1 || self.tile_count() != 0 {
             return Err(Error::InvalidArgument("background requires new document"));
         }
-        self.layers[0].name = "背景".into();
+        self.layers[0].name = "鑳屾櫙".into();
         self.layers[0].white = (self.width, self.height);
         Ok(())
     }
@@ -2822,7 +2822,6 @@ impl Document {
         let round = if !IMAGED
             && !TEXTURED
             && !DUAL
-            && !SELECTED
             && radius >= 64.
             && stroke.wet.is_none()
             && smudge.is_none()
@@ -2854,6 +2853,8 @@ impl Document {
         for ty in y0.div_euclid(64)..=(y1 - 1).div_euclid(64) {
             for tx in x0.div_euclid(64)..=(x1 - 1).div_euclid(64) {
                 let coord = TileCoord::from_signed(tx as i32, ty as i32);
+                use crate::selection::TileCoverage;
+                let mut selection_tile = None;
                 if let Some((core, width)) = round {
                     let dx = (tx as f64 * 64. + 32. - px).abs();
                     let dy = (ty as f64 * 64. + 32. - py).abs();
@@ -2862,7 +2863,18 @@ impl Document {
                     {
                         continue;
                     }
-                    if solid {
+                    if SELECTED {
+                        let tile = self.selection_cache.tile(
+                            &self.selection,
+                            tx * 64 + i64::from(appearance.offset_x),
+                            ty * 64 + i64::from(appearance.offset_y),
+                        );
+                        if matches!(tile, TileCoverage::Empty) {
+                            continue;
+                        }
+                        selection_tile = Some(tile);
+                    }
+                    if solid && !matches!(selection_tile, Some(TileCoverage::Partial(_))) {
                         // A shared full-coverage tile is also a constant-time
                         // saturation test for later, partially overlapping dabs.
                         if stroke.coverage.get(&coord).is_some_and(|tile| {
@@ -2947,7 +2959,14 @@ impl Document {
                 for y in y0.max(ty * 64)..y1.min((ty + 1) * 64) {
                     let start_x = x0.max(tx * 64);
                     let end_x = x1.min((tx + 1) * 64);
-                    let selection_row = if SELECTED {
+                    let selection_row = if let Some(TileCoverage::Partial(values)) = &selection_tile
+                    {
+                        let offset = ((y - ty * 64) * 64 + start_x - tx * 64) as usize;
+                        let mut row = [0.; 64];
+                        let count = (end_x - start_x) as usize;
+                        row[..count].copy_from_slice(&values[offset..offset + count]);
+                        row
+                    } else if SELECTED && selection_tile.is_none() {
                         self.selection_cache.row(
                             &self.selection,
                             start_x + i64::from(appearance.offset_x),
@@ -4130,11 +4149,31 @@ fn large_round_brush_timing() {
 #[cfg(test)]
 #[test]
 fn large_round_tiles_match_scalar_and_survive_partial_edits() {
-    for (opacity, hardness) in [(1., 1.), (0.07, 1.), (0.65, 0.9)] {
+    for (opacity, hardness, selected) in [
+        (1., 1., false),
+        (0.07, 1., false),
+        (0.65, 0.9, false),
+        (1., 1., true),
+        (0.65, 0.9, true),
+    ] {
         let mut fast = Document::new(520, 490).unwrap();
         let mut slow = Document::new(520, 490).unwrap();
         slow.reference_round_path = true;
         for doc in [&mut fast, &mut slow] {
+            if selected {
+                let shape = crate::SelectionShape::polygon(
+                    vec![[12., 80.], [462., 26.], [400., 425.], [45., 305.]],
+                    true,
+                    4.,
+                )
+                .unwrap();
+                doc.set_selection(
+                    crate::Selection::all(520, 490)
+                        .apply(shape, crate::SelectionOperation::Replace, 520, 490)
+                        .unwrap(),
+                )
+                .unwrap();
+            }
             let tip = crate::BrushTip {
                 hardness,
                 ..Default::default()

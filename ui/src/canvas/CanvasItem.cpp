@@ -960,6 +960,10 @@ void CanvasItem::keyPressEvent(QKeyEvent *e) {
     else if(m_selecting && m_selectionKind==3 && e->key()==Qt::Key_Backspace) {if(!m_selectionPoints.isEmpty())m_selectionPoints.removeLast();if(m_selectionPoints.isEmpty())cancelSelectionDrag();else emit selectionDragChanged();e->accept();}
     else if (e->key() == Qt::Key_Alt) {setAltHeld(true); e->accept(); }
     else if (e->key() == Qt::Key_Control) {setCtrlHeld(true); e->accept(); }
+    else if (e->key() == Qt::Key_Escape && m_client && m_client->transformActive()) {
+        if(!e->isAutoRepeat())m_client->finishTransform(false);
+        e->accept();
+    }
     else if (e->key() == Qt::Key_Escape) { if(m_moving)cancelLayerMove("move.cancel.Escape");else if(m_client && m_client->liquifyActive()){m_client->cancelStroke();m_client->finishLiquify(false);}else if(m_selecting) cancelSelectionDrag();else if (m_client) m_client->cancelStroke(); m_stroke = false; m_tablet = false; m_moving=false; e->accept(); }
     else if(m_client && m_client->moveTool() && !m_moving && e->key()>=Qt::Key_Left && e->key()<=Qt::Key_Down) {
         const int step=e->modifiers().testFlag(Qt::ShiftModifier) ? 10 : 1;

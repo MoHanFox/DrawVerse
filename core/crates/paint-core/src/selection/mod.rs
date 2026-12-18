@@ -1014,6 +1014,14 @@ impl Selection {
             output.fill(1.);
             return;
         }
+        if let [SelectionStep {
+            operation: SelectionOperation::Replace,
+            shape: Some(shape),
+        }] = self.steps.as_ref()
+        {
+            shape.coverage_samples(x, y, spacing, output);
+            return;
+        }
         output.fill(0.);
         let mut shape = vec![0.; output.len()];
         for step in self.steps.iter() {
@@ -1204,15 +1212,117 @@ impl Selection {
 // Auxiliary working set only: never serialized, retained by snapshots or stored in history.
 const COVERAGE_BLOCK: usize = 64;
 const MAX_COVERAGE_BLOCKS: usize = 4096;
+#[derive(Clone, Debug)]
+pub(crate) enum TileCoverage {
+    Empty,
+    Full,
+    Partial(Arc<[f32]>),
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct SelectionCoverageCache {
     identity: Option<Selection>,
+    tiles: std::collections::HashMap<(i64, i64), TileCoverage>,
+    tile_order: std::collections::VecDeque<(i64, i64)>,
     blocks: std::collections::HashMap<(i64, i64, bool), Arc<[f32; COVERAGE_BLOCK]>>,
     order: std::collections::VecDeque<(i64, i64, bool)>,
 }
 impl SelectionCoverageCache {
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
+    }
+    fn bind(&mut self, selection: &Selection) {
+        if !self.identity.as_ref().is_some_and(|old| {
+            old.enabled == selection.enabled && Arc::ptr_eq(&old.steps, &selection.steps)
+        }) {
+            self.tiles.clear();
+            self.tile_order.clear();
+            self.blocks.clear();
+            self.order.clear();
+            self.identity = Some(selection.clone());
+        }
+    }
+    // Document-space origins include the layer offset. Keep exact f32 values
+    // only along partial edges, including holes and feathered regions.
+    pub(crate) fn tile(&mut self, selection: &Selection, x: i64, y: i64) -> TileCoverage {
+        if !selection.enabled {
+            return TileCoverage::Full;
+        }
+        if let [SelectionStep {
+            operation: SelectionOperation::Replace,
+            shape: Some(shape),
+        }] = selection.steps.as_ref()
+        {
+            // Only classify a whole tile when even its feather/AA margin
+            // cannot reach the boundary. Ambiguous tiles use exact spans.
+            let margin = shape.feather + 1.;
+            let (cx, cy) = (x as f64 + 32., y as f64 + 32.);
+            let r = 32. + margin;
+            let (rx, ry) = (shape.width * 0.5, shape.height * 0.5);
+            let (dx, dy) = ((cx - shape.x - rx).abs(), (cy - shape.y - ry).abs());
+            if dx > rx + r || dy > ry + r {
+                return TileCoverage::Empty;
+            }
+            match shape.kind {
+                SelectionKind::Rectangle if dx + r < rx && dy + r < ry => {
+                    return TileCoverage::Full
+                }
+                SelectionKind::Ellipse if rx > 0. && ry > 0. => {
+                    if ((dx + r) / rx).hypot((dy + r) / ry) < 1. {
+                        return TileCoverage::Full;
+                    }
+                    if ((dx - r).max(0.) / rx).hypot((dy - r).max(0.) / ry) > 1. {
+                        return TileCoverage::Empty;
+                    }
+                }
+                SelectionKind::Polygon if shape.points.len() <= 128 => {
+                    // Test all segments, including the closing edge. Checking
+                    // the four corners alone would miss concavities and holes.
+                    let mut a = shape.points[shape.points.len() - 1];
+                    let touches = shape.points.iter().any(|&b| {
+                        let hit = a[0].min(b[0]) <= cx + r
+                            && a[0].max(b[0]) >= cx - r
+                            && a[1].min(b[1]) <= cy + r
+                            && a[1].max(b[1]) >= cy - r;
+                        a = b;
+                        hit
+                    });
+                    if !touches {
+                        return if shape.coverage(cx, cy) == 1. {
+                            TileCoverage::Full
+                        } else {
+                            TileCoverage::Empty
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.bind(selection);
+        let key = (x, y);
+        if let Some(tile) = self.tiles.get(&key) {
+            return tile.clone();
+        }
+        let mut values = [0.; 4096];
+        for (row, span) in values.chunks_exact_mut(64).enumerate() {
+            selection.coverage_span(x as f64 + 0.5, (y + row as i64) as f64 + 0.5, span);
+        }
+        let tile = if values.iter().all(|&v| v == 1.) {
+            TileCoverage::Full
+        } else if values.iter().all(|&v| v == 0.) {
+            TileCoverage::Empty
+        } else {
+            TileCoverage::Partial(Arc::from(values.as_slice()))
+        };
+        // Bound even the all-partial case to 32 MiB of sample data.
+        if self.tiles.len() >= 2048 {
+            if let Some(old) = self.tile_order.pop_front() {
+                self.tiles.remove(&old);
+            }
+        }
+        self.tile_order.push_back(key);
+        self.tiles.insert(key, tile.clone());
+        tile
     }
     fn block(
         &mut self,
@@ -1221,13 +1331,7 @@ impl SelectionCoverageCache {
         y: i64,
         centered: bool,
     ) -> Arc<[f32; COVERAGE_BLOCK]> {
-        if !self.identity.as_ref().is_some_and(|old| {
-            old.enabled == selection.enabled && Arc::ptr_eq(&old.steps, &selection.steps)
-        }) {
-            self.blocks.clear();
-            self.order.clear();
-            self.identity = Some(selection.clone());
-        }
+        self.bind(selection);
         let key = (x.div_euclid(COVERAGE_BLOCK as i64), y, centered);
         let offset = if centered { 0.5 } else { 0.0 };
         if let Some(block) = self.blocks.get(&key) {

@@ -385,6 +385,7 @@ private slots:
     void largeRoundBrush_data(){
         QTest::addColumn<int>("width");QTest::addColumn<int>("height");
         QTest::newRow("8888")<<8888<<6666;
+        QTest::newRow("selected")<<8888<<6666;
         QTest::newRow("empty")<<8888<<6666;
         QTest::newRow("nested")<<8888<<6666;
         QTest::newRow("16000")<<16000<<12000;
@@ -398,7 +399,8 @@ private slots:
         client.initializeCanvasMetadata("large",300);client.newDocument(width,height);
         QTRY_VERIFY(client.documentWidth()==width && !client.layerEditBusy());
         QCOMPARE(client.documentDpi(),300);
-        const bool nested=QByteArray(QTest::currentDataTag())=="nested";
+        const bool selected=QByteArray(QTest::currentDataTag())=="selected";
+        const bool nested=selected || QByteArray(QTest::currentDataTag())=="nested";
         if(QByteArray(QTest::currentDataTag())=="empty"){
             for(int i=0;i<32;++i){
                 client.addLayer("empty");QTRY_COMPARE(client.layers().size(),i+2);
@@ -431,6 +433,11 @@ private slots:
         if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Direct3D11)QSKIP("D3D11 required");
         canvas->actualSize();canvas->zoomBy((nested?.09:.1)/window.devicePixelRatio());
         client.setBrushRadius(1000);client.setBrushSpacing(.14);client.setBrushOpacity(1);client.setBrushColor(Qt::red);
+        if(selected){
+            client.setSelectionFeather(4);
+            QVERIFY(client.editSelectionPath({{2100,2550},{6500,2400},{6800,4500},{2200,4250}},0,false));
+            QTRY_VERIFY(client.selectionEnabled() && !client.layerEditBusy());
+        }
         QTRY_COMPARE(qRound(client.brushSpacing()*50),7);
         QCOMPARE(client.brushRadius()*2,2000.);QCOMPARE(client.brushOpacity(),1.);
         const auto ready=[&]{return client.compositionPacket() && canvas->compositionStatistics()["nodeRevision"].toULongLong()==client.revision() && canvas->compositionStatistics()["nodeRequest"].toULongLong()>0;};
@@ -452,7 +459,7 @@ private slots:
         QVERIFY(updates>1);QVERIFY2(client.lastError().isEmpty(),qPrintable(client.lastError()));
         auto shot=window.grabWindow();QVERIFY(!shot.isNull());
         QVERIFY(shot.pixelColor(shot.width()/2,shot.height()/2).green()<128);
-        if(!nested)return;
+        if(!nested || selected)return;
         qInfo()<<"ops"<<client.compositionPacket()->operations.size()<<"surfaces"<<client.compositionPacket()->surfaceCount;
         const auto curveUploads=canvas->compositionStatistics()["uploads"].toULongLong();
         QVERIFY(client.beginAdjustment(0));QTRY_VERIFY(!client.adjustmentBusy());QVERIFY(client.adjustmentGpuPreview());
@@ -492,7 +499,10 @@ private slots:
             qInfo()<<"drag frames"<<warp<<"us median/p95/max"<<timings[12]<<timings[22]<<timings.last();
             QVERIFY(localized());
         }
-        QVERIFY(client.finishTransform(false));QTRY_VERIFY(!client.transformActive());
+        canvas->forceActiveFocus();
+        QTest::keyClick(&window,Qt::Key_Escape);
+        QTRY_VERIFY(!client.transformActive() && !client.transformBusy());
+        QCOMPARE(client.undoDepth(),undo+1);
     }
     void pagedLargeCanvas_data(){
         QTest::addColumn<int>("side");QTest::addColumn<bool>("dense");QTest::addColumn<int>("gpuMiB");

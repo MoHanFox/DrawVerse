@@ -17,3 +17,9 @@ Windows Release D3D11 largeRoundBrush:nested，8888×6666、300 DPI、9% 物理�
 Windows D3D11 Release，旧版由 HEAD 的 CompositionNode 和 CanvasItem 源文件另编，同一测试程序代码及 8888×6666、300 DPI、2000 px、间距 7%、不透明度 100%。largeRoundBrush:empty（10%，新建 32 空层后画在最上层）两版各 16 次节点更新，最大采样间隔 99→44 ms，含等待拖动 718→564 ms。nested（9%）15→16 次，59→44 ms，拖动 564→569 ms。
 
 nested 每种变换 24 次绝对输入，逐次等待 lastSubmitGeometry，1 ms 轮询。中位/P95/最大 ms 普通 12.598/14.688/39.588→11.435/14.857/35.682，变形 45.953/47.973/49.383→27.904/30.783/31.443。两版两个场景均通过。此前逐次抓图约 1 秒的等待和 10 ms 轮询的节点时间均不纳入。简化插值和额外着色器分支尝试未见稳定收益，已撤除。单次配对，非物理显示或实体笔，未验证极限显存和折叠画面。标准 Release 已构建。
+
+## 2026-12-18 羽化选区与 Esc
+
+同 nested 参数，selected 加 4 px 羽化四边形，64 次输入。D3D11 Release 旧版 4 次节点更新、最大间隔 228 ms、含输入等待追平 969 ms，最终 15 次、60 ms、615 ms，同轮无选区 15 次、62 ms、618 ms。非实体输入及显示延迟。核心 large_round_tiles_match_scalar_and_survive_partial_edits 增加两组羽化形状，像素、擦除和历史对照通过。
+
+原窗口用例先因菜单 padding 预期 6 实际 5 失败，按 GlassMenu 当前值修正后旧版普通 Esc 已通过。补画布直接按键分支后 emptyTransformAndCancelPublishClosedState 和 nested 连续变形后 Esc 关闭、历史不变通过。未定位用户当时焦点，未验证所有浮窗、复杂笔尖或涂抹工具。标准 Release 已更新。
