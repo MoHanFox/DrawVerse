@@ -451,10 +451,7 @@ fn bad_original_record_missing_baseline_and_bad_manifest_never_return_partial_bu
                 value["version"]["major"] = 2.into();
                 *data = serde_json::to_vec(&value).unwrap();
             }
-            if mutation == 4 && name.starts_with("originals/") {
-                return false;
-            }
-            true
+            !(mutation == 4 && name.starts_with("originals/"))
         });
         assert!(vbr_image::decode(&edited, &token).is_err());
     }
