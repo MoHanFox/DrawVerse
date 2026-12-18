@@ -16,4 +16,4 @@
 
 没有新增 GPU 算子、Rust/ABI/state/VBR 修改。Qt 使用原有软件或硬件显示后端。
 
-[验收](../validations/interface/collapsed-panel-flyout-merge-validation.md)
+[验收](../validations/interface.md#collapsed-panel-flyout-merge-validation)

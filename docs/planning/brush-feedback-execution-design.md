@@ -26,6 +26,6 @@
 - UI行为补 Qt 测试，数值/像素语义补 Rust 测试，跨格式修改覆盖旧值与新目录往返。每步只执行相关最小测试，不将它们写成全量通过。
 - 新持久化语义先设计与验收条件，再实现核心→IO→原生→Qt；VBR继续为1.0，ABI/state/behavior独立演进。
 - 性能修复记录可复现输入与结果；不从CPU/GPU占用推断瓶颈，不把用户对一种场景的验收外推到所有组合。
-- 完成状态与实际命令记录在[验收记录](../validations/planning/brush-feedback-execution-validation.md)。
+- 完成状态与实际命令记录在[验收记录](../validations/planning.md#brush-feedback-execution-validation)。
 
 2026-10-19 追加反馈已实现[公共参数/资源布局](../brush/ui/brush-settings-resource-layout-design.md)、[大目录起笔缓存](../brush/performance/brush-library-switch-latency-design.md)与[液化有界并行](../tools/liquify-bounded-parallel-design.md)，结果与实机待复核边界见逐步验收。

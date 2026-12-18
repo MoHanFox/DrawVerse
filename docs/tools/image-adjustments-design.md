@@ -24,7 +24,7 @@ CPU 文档仍为线性预乘 RGBA32F；调色时去预乘、转显示 sRGB，执
 
 ABI1.87 新增独立 `paint_session_adjustment` 和 sized `PaintAdjustment`；旧 DTO 不变。BEGIN/UPDATE/COMMIT/CANCEL 输入复制后排队，publication flag64 表示活动调整。历史新增42/43/44；文档文件、笔刷state不变。
 
-验证见[验收](../validations/tools/image-adjustments-validation.md)。核心事务、选择/偏移、分页撤销；已知颜色的独立数值断言；实际 GPU/CPU 对照；软件/D3D11实际 QML 窗口、截图、确认及 Escape；C/C++静态/共享ABI、生成头、Clippy、fmt 与 Release。
+验证见[验收](../validations/tools.md#image-adjustments-validation)。核心事务、选择/偏移、分页撤销；已知颜色的独立数值断言；实际 GPU/CPU 对照；软件/D3D11实际 QML 窗口、截图、确认及 Escape；C/C++静态/共享ABI、生成头、Clippy、fmt 与 Release。
 
 ## 2026-10-28 拖动窗口及常驻预览修订
 
@@ -49,4 +49,4 @@ ABI1.87 新增独立 `paint_session_adjustment` 和 sized `PaintAdjustment`；�
 
 ## 2026-10-28 紧凑窗口及导航续接
 
-窗口改为NonModal，标题与浮窗一致28px/9px并保留全应用UiScale；紧凑控件与Ctrl+M/L/U入口已接通。原ApplicationModal记录为历史行为。预算/采样与最终最小验证见 `docs/platform/general-gpu-composition-design.md`、`docs/validations/platform/general-gpu-composition-validation.md` 末节。
+窗口改为NonModal，标题与浮窗一致28px/9px并保留全应用UiScale；紧凑控件与Ctrl+M/L/U入口已接通。原ApplicationModal记录为历史行为。预算/采样与最终最小验证见 `docs/platform/general-gpu-composition-design.md`、`docs/validations/platform.md#general-gpu-composition-validation` 末节。

@@ -6,4 +6,4 @@ LayersPanel 用 ID 对齐 ListModel：移动现有行、插入新行、删除消
 
 该调整消除 UI 重建，不扩大核心常驻移动源的支持范围；组内单层、固定蒙版等回退仍需单独优化。没有 ABI、文件格式或 GPU 算子变化。
 
-验收见 [记录](../validations/layers/layer-row-residency-validation.md)。
+验收见 [记录](../validations/layers.md#layer-row-residency-validation)。

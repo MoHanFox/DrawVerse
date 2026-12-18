@@ -42,7 +42,7 @@
 
 PhotoCraft采用Bezier曲面与预览纹理/mip缓存；本实现保留DrawVerse插值Catmull节点与既有六种最终颜色插值；Warp的预览与最终取样共享三角覆盖，后绘制的面拥有像素，未移植其Bezier曲面或整个GPU合成器。预览是有界细分、RGBA8与2048静态代理，极端透视、放大细节、代理量化和采样核可能导致预览与最终像素有差别；不声称与Photoshop或PhotoCraft逐像素等价。首次代理准备与最终重采样仍有后台开销。
 
-实测见[验收](../validations/tools/transform-resident-preview-validation.md)。
+实测见[验收](../validations/tools.md#transform-resident-preview-validation)。
 
 ## 折叠网格一致性修复（2026-10-19）
 
@@ -52,7 +52,7 @@ PhotoCraft采用Bezier曲面与预览纹理/mip缓存；本实现保留DrawVerse
 
 固定拓扑为预览近似与最终采样定义相同的表面，不能声称任意曲率下等于连续Catmull曲面精确求逆。目标输出/瓦片预算继续生效，三角-瓦片引用另设上限，失败不得发布部分结果。最小回归须覆盖强折叠多根区域、透明源、共享边、画布外及确认/撤销，并对比GPU预览与最终画面。
 
-折叠修复的验证见[一致性验收](../validations/tools/transform-fold-consistency-validation.md)。
+折叠修复的验证见[一致性验收](../validations/tools.md#transform-fold-consistency-validation)。
 
 
 ## 完整链接子树的变换预览（2026-10-20）
@@ -61,7 +61,7 @@ PhotoCraft采用Bezier曲面与预览纹理/mip缓存；本实现保留DrawVerse
 
 单层置入继续使用原始模型；复合源包含置入、固定蒙版、Dissolve、依赖外部背景的穿透混合、非连续多选、组内单层或选区继续回退。蒙版与所有者在最终阶段分别重采样，预览预合成及2048代理会在半透明边缘与非线性Warp局部细分产生近似差异，不能将预合成纹理写回图层或声称逐像素相同。必须验证最终像素与既有CPU路径完全一致、原始瓦片及静态源身份在多次更新中不变，取消/undo/redo及资源失败保留事务，真实D3D11确认前显示实际变化、软件路径保持。
 
-核心状态保存 roots 与 preview_bounds：普通/置入源沿原图局部bounds计算UV，复合源沿会话初始世界坐标选框计算UV，避免带offset的蒙版/子层重复平移。resident_subtree_source显式验证所有非空目标均被会话捕获，直接单层入口未变换蒙版时不能误用完整子树。验证与固定组基准见[验收](../validations/tools/transform-resident-preview-validation.md#完整链接子树变换预览2026-10-20)。
+核心状态保存 roots 与 preview_bounds：普通/置入源沿原图局部bounds计算UV，复合源沿会话初始世界坐标选框计算UV，避免带offset的蒙版/子层重复平移。resident_subtree_source显式验证所有非空目标均被会话捕获，直接单层入口未变换蒙版时不能误用完整子树。验证与固定组基准见[验收](../validations/tools.md#完整链接子树变换预览2026-10-20)。
 
 ## 大图局部选区常驻预览（2026-10-21）
 

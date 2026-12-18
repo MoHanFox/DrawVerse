@@ -1,6 +1,6 @@
 # 通用 GPU 合成实施提示词
 
-日期：2026-10-27。本文是后续开发任务的可复制提示词，不表示运行时已实现。架构、阶段和验收规则分别以[设计](../platform/general-gpu-composition-design.md)和[验收计划](../validations/platform/general-gpu-composition-validation.md)为准，不在此复制一套规格。
+日期：2026-10-27。本文是后续开发任务的可复制提示词，不表示运行时已实现。架构、阶段和验收规则分别以[设计](../platform/general-gpu-composition-design.md)和[验收计划](../validations/platform.md#general-gpu-composition-validation)为准，不在此复制一套规格。
 
 ## 主提示词
 
@@ -8,7 +8,7 @@
 
 ```text
 你正在开发 DrawVerse。请按 docs/platform/general-gpu-composition-design.md 和
-docs/validations/platform/general-gpu-composition-validation.md，分阶段实现通用 GPU
+docs/validations/platform.md#general-gpu-composition-validation，分阶段实现通用 GPU
 合成，在保留 CPU 兼容、文档真值和故障恢复的前提下，改善连续绘画、移动图层与
 自由变换的实际画面响应。重点验收首个有效位移到内容显示，不能只证明稳定拖动快。
 

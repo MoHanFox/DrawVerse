@@ -1,6 +1,6 @@
 # GPU 算子与可恢复弹性液化
 
-2026-10-19，功能分支 `feat/wgpu-support`。验收记录见 [验收](../validations/tools/liquify-gpu-operators-validation.md)。
+2026-10-19，功能分支 `feat/wgpu-support`。验收记录见 [验收](../validations/tools.md#liquify-gpu-operators-validation)。
 
 后续实时显示架构已由[常驻纹理预览](liquify-resident-preview-design.md)扩展：适用栅格栈拖动时只更新场，GPU 直接采样静态纹理，旧像素预览保留为回退。下文描述早期像素预览路径，不代表直接预览仍每次生成颜色瓦片。
 

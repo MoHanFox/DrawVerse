@@ -25,4 +25,4 @@ CanvasItem 的派生成员先于 QQuickItem 基类析构；实测基类析构仍
 
 新增受控 Qt 事件用例覆盖多画布接触移动、非所属设备离笔、窗口悬停交接；复用实际按钮/菜单、快捷键与文本焦点、重复笔触/失抓/异常离笔、真实像素/历史/撤销重做、帧发布及颜色路径专项。合成设备命名不构成真实驱动验证；OS SendInput 与 Qt 合成输入分开报告。
 
-部署完整 Release（含 Qt DLL/QML 插件），提供隔离配置启动方式与学生实体复测清单。方向噪声留待 B2；状态断言不能证明肉眼无闪烁。验收记录见 [专项验收](../../validations/brush/input/tablet-input-cursor-ownership-validation.md)。
+部署完整 Release（含 Qt DLL/QML 插件），提供隔离配置启动方式与学生实体复测清单。方向噪声留待 B2；状态断言不能证明肉眼无闪烁。验收记录见 [专项验收](../../validations/brush/input.md#tablet-input-cursor-ownership-validation)。

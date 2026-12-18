@@ -30,4 +30,4 @@ DrawVerse 当前魔棒逐像素读取/解锁瓦片、每个匹配点入队四邻
 
 本轮未新增 wgpu 选色或 GPU 填充算子；CPU 区域判断与 Qt 显示各司其职。轮廓仍通过 `QQuickPaintedItem` 构建 CPU 线条并由 Qt 显示，未改为独立 GPU 蚂蚁线 shader。笔刷轮廓线宽现有初始化与旧文件缺省读取均已是 0（单条自适应细线），本轮复核默认与保存值保留，未重置用户已保存偏好。
 
-实测与限制见[验收](../validations/tools/selection-complexity-performance-validation.md)。
+实测与限制见[验收](../validations/tools.md#selection-complexity-performance-validation)。

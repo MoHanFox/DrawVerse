@@ -12,4 +12,4 @@ ABI增补独立只读的任务进度快照：任务序列、文档generation、�
 
 偏好写入在GUI线程串行处理（仅用户修改设置时），各文档同步只恢复值、不重复写盘，避免不同后台线程的旧值覆盖最新选择。
 
-[验收记录](../validations/tools/long-task-progress-validation.md)。
+[验收记录](../validations/tools.md#long-task-progress-validation)。

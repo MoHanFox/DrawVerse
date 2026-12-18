@@ -6,4 +6,4 @@
 
 既有小尺寸参数保持；VBR维持1.0，ABI布局不变。不扩大单印章/分页/整笔预算，不将“可选2000px”解释为所有湿混/图片/文档组合均已通过性能验收。ABR超2000的来源值保留，执行值钳制并报告。
 
-实施前最小验收：核心1/2000px边界、超限拒绝与真实像素/单历史；IO state/VBR主副尺寸往返，ABR钳制回归；Qt编辑、保存重开、真实原生绘画和光标姿态。实际结果写入[分步记录](../../validations/planning/brush-feedback-execution-validation.md)。扁平图片间距另列6b，不能仅放大尺寸上限后宣称间距已修复。
+实施前最小验收：核心1/2000px边界、超限拒绝与真实像素/单历史；IO state/VBR主副尺寸往返，ABR钳制回归；Qt编辑、保存重开、真实原生绘画和光标姿态。实际结果写入[分步记录](../../validations/planning.md#brush-feedback-execution-validation)。扁平图片间距另列6b，不能仅放大尺寸上限后宣称间距已修复。

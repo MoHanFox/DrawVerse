@@ -18,4 +18,4 @@ SelectionOverlay 增加静态 maskOnly 模式，只在选区/文档变化时将�
 
 软件路径、既有几何与相位回归保持；真实 D3D11 显示复杂 4096×2160 选区，动画有黑白边缘且中间透明。连续导航和相位推进期间 mask 的实际栅格化计数不增长，路径身份保持；灰度、孔洞/岛和大文档回退可复核。仅记录固定样本，不外推所有设备/输入延迟。
 
-验收见[Windows 软件与 D3D11 回归](../validations/tools/selection-resident-ants-validation.md)。
+验收见[Windows 软件与 D3D11 回归](../validations/tools.md#selection-resident-ants-validation)。

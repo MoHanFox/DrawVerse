@@ -6,4 +6,4 @@
 
 提交使用临时 editedValue 发出 moved，模型仍是唯一持久状态，控件不赋值覆盖调用方的 value 绑定。左右/上下键每次一个实际步长，Home/End到两端；像素加减按钮仍为1px，精确输入保持原范围与校验。ParameterSlider 依据单位和范围选择映射，其他独立像素滑条显式启用。存储、核心算法、ABI/state/VBR均不改变，不增加GPU计算。
 
-[验收](../validations/interface/pixel-slider-exponential-validation.md)
+[验收](../validations/interface.md#pixel-slider-exponential-validation)

@@ -15,14 +15,14 @@
 | 性能3：重复魔棒 | 根因修复已提交 | 实机连续导航复核 |
 | 性能4–5：复杂蚂蚁线/AA | 部分完成 | 常驻GPU蚂蚁线已接入；初始生成、AA观感及软件/大图回退复核 |
 
-所有“验证”均指对应最小/专项测试，未宣称全量、跨平台或全部实机手感通过。详细结果见[分项验收](../validations/planning/2026-10-20-bugfix-validation.md)。
+所有“验证”均指对应最小/专项测试，未宣称全量、跨平台或全部实机手感通过。详细结果见[分项验收](../validations/planning.md#2026-10-20-bugfix-validation)。
 
 ## 本轮追加需求
 
 用户后续反馈覆盖历史完成记录中的部分方案；历史记录不作为新要求已完成的证明。
 
-- 笔尖方向盘：主与可编辑第二笔尖已接入，参考 PhotoCraft 的角度/圆度手柄与右侧数值；见[设计](../brush/ui/brush-tip-shape-control-design.md)和[验收](../validations/brush/ui/brush-tip-shape-control-validation.md)。
-- 快捷键焦点已修复并通过主窗口真实按钮/键盘最小回归。无关组/蒙版导致根层预览降级已修复，共享于变换/移动/液化；移动已扩展完整根组/链接蒙版和连续多选；变换已接入链接自身蒙版、完整根组和连续根多选；组内单层、固定蒙版、非连续多目标、部分选区及首次移动仍待，见[专项验收](../validations/tools/transform-resident-preview-validation.md)。
+- 笔尖方向盘：主与可编辑第二笔尖已接入，参考 PhotoCraft 的角度/圆度手柄与右侧数值；见[设计](../brush/ui/brush-tip-shape-control-design.md)和[验收](../validations/brush/ui.md#brush-tip-shape-control-validation)。
+- 快捷键焦点已修复并通过主窗口真实按钮/键盘最小回归。无关组/蒙版导致根层预览降级已修复，共享于变换/移动/液化；移动已扩展完整根组/链接蒙版和连续多选；变换已接入链接自身蒙版、完整根组和连续根多选；组内单层、固定蒙版、非连续多目标、部分选区及首次移动仍待，见[专项验收](../validations/tools.md#transform-resident-preview-validation)。
 - 历史面板已改为一次异步到达目标；文档/变换/液化只发布最终状态，替代20ms逐项回放，参考PhotoCraft私有游标后一次恢复。错误读取与陈旧请求原子拒绝，保留redo；见历史设计及本轮验收。
 - 历史笔刷已按最后指令删除，旧偏好字段忽略且不再写出；最近颜色和工具隔离保留。
 - 双重笔刷来源与通用覆盖组合已置顶；已有来源继承自身纹理，独立资源编辑隐藏，CPU笔触/预览和新资源库交换、重启专项通过。
@@ -58,7 +58,7 @@ Qt 在提交开始时乐观打开会话；原生拒绝空内容或成功取消�
 
 验收：空图层开始失败后覆盖层关闭、非空图层取消和真实 Esc 都关闭、无多余历史，且之后可继续绘画/变换。状态和几何分别使用既有通知，不改变 ABI。
 
-结果见[验收记录](../validations/planning/2026-10-20-bugfix-validation.md)。
+结果见[验收记录](../validations/planning.md#2026-10-20-bugfix-validation)。
 
 ## 普通 1：背景名称
 
@@ -197,4 +197,4 @@ PhotoCraft 本地参考 crates/engine/src/history_select_cmds.rs（d95fdf3181c01
 
 ## 长任务真实进度与延迟显示
 
-液化完成、自由变换完成、整图翻转已接独立快照与实际完成瓦片计数，设置默认1000ms延迟，0可立即显示；准备与历史阶段无法预知总数时使用不定进度。复用既有64×64候选、分页缓存和原子提交，低资源失败保留原像素、历史与编辑会话；不是按动画估计百分比。见[设计](../tools/long-task-progress-design.md)与[验收](../validations/tools/long-task-progress-validation.md)。不扩展为任意任务的全局进度，不承诺任意硬件上单瓦片时限。
+液化完成、自由变换完成、整图翻转已接独立快照与实际完成瓦片计数，设置默认1000ms延迟，0可立即显示；准备与历史阶段无法预知总数时使用不定进度。复用既有64×64候选、分页缓存和原子提交，低资源失败保留原像素、历史与编辑会话；不是按动画估计百分比。见[设计](../tools/long-task-progress-design.md)与[验收](../validations/tools.md#long-task-progress-validation)。不扩展为任意任务的全局进度，不承诺任意硬件上单瓦片时限。

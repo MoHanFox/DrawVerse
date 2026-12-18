@@ -4,13 +4,13 @@ QML 界面编辑另有按需 `qml-preview` 构建预设和 `ui/qml/.qtcreator/pr
 
 ## 当前应用构建与运行入口（2026-10-21）
 
-Windows 默认启用 `DRAWVERSE_PRECOMPILE_MOVE_SHADERS`，仅将共享移动/液化材质的 HLSL 编译为 DXBC。配置时要求 Developer Shell 中 Windows SDK 的 `fxc` 可从 PATH 找到，生成后验证实际 DXBC；找不到工具或产物不符会明确失败。可显式配置 `-DDRAWVERSE_PRECOMPILE_MOVE_SHADERS=OFF` 回退原运行时 HLSL 路径。非 Windows 不启用此预编译，其他 shader 目标保持。此工具只在构建机需要，完整部署包的使用者无需安装 `fxc`。产物与有限前后验证见 [C3 最新验收节](../validations/tools/move-start-tracking-validation.md#c3-shader-artifact-check--precompile-comparison2026-10-23)。
+Windows 默认启用 `DRAWVERSE_PRECOMPILE_MOVE_SHADERS`，仅将共享移动/液化材质的 HLSL 编译为 DXBC。配置时要求 Developer Shell 中 Windows SDK 的 `fxc` 可从 PATH 找到，生成后验证实际 DXBC；找不到工具或产物不符会明确失败。可显式配置 `-DDRAWVERSE_PRECOMPILE_MOVE_SHADERS=OFF` 回退原运行时 HLSL 路径。非 Windows 不启用此预编译，其他 shader 目标保持。此工具只在构建机需要，完整部署包的使用者无需安装 `fxc`。产物与有限前后验证见 [C3 最新验收节](../validations/tools.md#c3-shader-artifact-check--precompile-comparison2026-10-23)。
 
 标准用户Release目录统一为 `build/bin/Release`，手动CMake使用 `-B build`；旧记录中的build/qt及各验证目录是当时的证据位置，不批量改写。Debug应用使用 `cmake-build-debug/bin/Debug`。README保留完整构建命令。
 
 CMakePresets.json提供build/Release和run/Debug两个Ninja配置，开启Qt界面，共用项目Qt SDK默认路径；本机可通过CMake profile或CMakeUserPresets.json覆盖。共享CLion运行配置在.run/：build选中drawverse_runtime作只构建目标，run先构建drawverse_runtime，再执行drawverse。虽然codemodel中的UI子项目名为DrawVerseUI，CLion读取配置后实际规范化为根项目DrawVerse；共享XML保留IDE实际采用的名称。CLion重新加载并启用相同名称的profile后使用。
 
-drawverse_runtime只构建应用、LICENSE并部署对应配置的Qt DLL及QML，避免一键应用构建隐式编译大型Qt测试；完整默认all仍通过deploy_qt构建并部署测试程序和offscreen插件，统一验证入口不缩减。Qt部署步骤在依赖链中顺序执行，不并发写同一运行库目录。核心仍沿用现有Rust release库，Debug表示C++/Qt配置，不声称Rust debug。两配置分别构建，避免同时重写同一Cargo产物。详见[应用构建配置验收](../validations/platform/application-build-profiles-validation.md)。
+drawverse_runtime只构建应用、LICENSE并部署对应配置的Qt DLL及QML，避免一键应用构建隐式编译大型Qt测试；完整默认all仍通过deploy_qt构建并部署测试程序和offscreen插件，统一验证入口不缩减。Qt部署步骤在依赖链中顺序执行，不并发写同一运行库目录。核心仍沿用现有Rust release库，Debug表示C++/Qt配置，不声称Rust debug。两配置分别构建，避免同时重写同一Cargo产物。详见[应用构建配置验收](../validations/platform.md#application-build-profiles-validation)。
 
 ## 2026-10-21：构建后启动报核心错误8
 
@@ -18,7 +18,7 @@ drawverse_runtime只构建应用、LICENSE并部署对应配置的Qt DLL及QML�
 
 按用户要求，ScratchSpace初始化先递归创建配置目录，再沿用原canonicalize、空间预留、命名空间与租约校验。已有目录保持，缺失父目录可补齐，不更换保存的路径，不回退系统盘；盘符离线、权限不足或文件占位时仍失败，并在错误中写明尝试创建的路径与系统原因。目录创建在既有后台路径执行，不把磁盘操作移到GUI。暂存关闭只清理受管文件，不删除配置的目录或父目录，配置和笔刷资源保持。
 
-README的Rust职责表按core/Cargo.toml补齐全部八个运行库和paint-api-gen构建工具，区分paint-ops纯计算、paint-gpu执行设备与Qt显示职责。验收见[暂存目录自动创建](../validations/platform/scratch-directory-creation-validation.md)。
+README的Rust职责表按core/Cargo.toml补齐全部八个运行库和paint-api-gen构建工具，区分paint-ops纯计算、paint-gpu执行设备与Qt显示职责。验收见[暂存目录自动创建](../validations/platform.md#scratch-directory-creation-validation)。
 
 默认暂存配置仍以空字符串表示“每次运行使用系统临时目录”，性能设置和旧暂存对话框的目录输入框将其显示为 `默认：<实际系统临时目录>`。切换到“使用系统目录”立即恢复此提示，输入自定义路径时显示输入值；提示不写入配置，不把本机临时路径固定成自定义目录。
 
@@ -53,9 +53,9 @@ README的Rust职责表按core/Cargo.toml补齐全部八个运行库和paint-api-
 
 本次用户桌面副本的原因是桌面目录带有可继承的 Windows 低完整性标签，EXE 继承后以低完整性运行，不能写入普通中完整性的用户配置和临时目录。它与 Qt DLL 缺失、CWD 或 VBR 版本无关。可用 `icacls <Release路径>` 与 `icacls <Release路径>/drawverse.exe` 核对 Mandatory Label。处理应限制在已确认的应用副本范围，恢复其普通中完整性标签，或重新部署到具有正常权限的目录；不要放宽用户数据目录的写权限，也无需把应用设为管理员运行。
 
-本机仅修正了用户指定的 `C:/Users/MOHAN/Desktop/Release` 及子文件，保留桌面本身的权限。新建的其他桌面文件夹仍可能继承桌面的低完整性标签，遇到同类问题需要重新核对。详见 [Release 目录权限验收](../validations/platform/release-directory-permissions-validation.md)。
+本机仅修正了用户指定的 `C:/Users/MOHAN/Desktop/Release` 及子文件，保留桌面本身的权限。新建的其他桌面文件夹仍可能继承桌面的低完整性标签，遇到同类问题需要重新核对。详见 [Release 目录权限验收](../validations/platform.md#release-directory-permissions-validation)。
 
 
 ## 打包 QML 构建时字节码（2026-10-22）
 
-原手动CMake命令及build/run输出目录保持。UI构建通过同一资源清单生成Qt字节码，原qrc地址不变；应用和测试显式保留静态库缓存初始化，避免仅生成却被链接器剔除。首次构建增加62个小型生成源，后续按文件增量更新。磁盘源码预览不使用内置URL缓存，Qt Creator编辑重载保持。详见[设计](qml-bytecode-design.md)与[验收](../validations/platform/qml-bytecode-validation.md)。
+原手动CMake命令及build/run输出目录保持。UI构建通过同一资源清单生成Qt字节码，原qrc地址不变；应用和测试显式保留静态库缓存初始化，避免仅生成却被链接器剔除。首次构建增加62个小型生成源，后续按文件增量更新。磁盘源码预览不使用内置URL缓存，Qt Creator编辑重载保持。详见[设计](qml-bytecode-design.md)与[验收](../validations/platform.md#qml-bytecode-validation)。

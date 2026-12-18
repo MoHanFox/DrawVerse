@@ -8,4 +8,4 @@
 
 界面只显示当前模式的长度输入，统一保留两位小数；“端部透明”复用该端不透明度控制的minimum，关闭设为1、开启设为0，曲线保留。尺寸曲线独立生效。
 
-实施前验收：相对/显式像素的实际笔触一致，改变直径后按比例变化，像素模式不变；边界和透明开关；state/VBR开关值往返与非法/降级拒绝；Qt显隐、真实预览与绘画、新目录交换和重开。结果记入[分步记录](../../validations/planning/brush-feedback-execution-validation.md)。
+实施前验收：相对/显式像素的实际笔触一致，改变直径后按比例变化，像素模式不变；边界和透明开关；state/VBR开关值往返与非法/降级拒绝；Qt显隐、真实预览与绘画、新目录交换和重开。结果记入[分步记录](../../validations/planning.md#brush-feedback-execution-validation)。

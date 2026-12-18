@@ -1,6 +1,6 @@
 # 主线 C2-B — Exact Tile Cache Reuse
 
-本轮[验收、逐次数据与未归因失败](../validations/tools/exact-tile-cache-reuse-validation.md)与旧 guarded 记录分别保留。
+本轮[验收、逐次数据与未归因失败](../validations/tools.md#exact-tile-cache-reuse-validation)与旧 guarded 记录分别保留。
 
 本轮从 C1/C2-A 正常合并后的 develop `9462f84c10b34daf97296416df41d148468d3475` 建立 `perf/issue-2-move-tile-cache-reuse`。既有 guarded 实现和测试历史通过 merge 保留，不重写旧分支；[原资格证明](guarded-tile-translation-reuse-design.md)继续适用。旧报告是合并前历史结果，不改写成新版本采样。
 

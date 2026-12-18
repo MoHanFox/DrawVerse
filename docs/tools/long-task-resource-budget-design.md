@@ -35,7 +35,7 @@ DrawVerse 已有私有历史跳转、一次修订/发布和瓦片换页；但 `h
 
 Adobe 公开文档可用于确认用户可调的历史、缓存、内存和暂存盘机制，不能证明 Photoshop 私有历史容器、快照布局、线程或液化网格精度。此次网络访问未获得可核验正文，故这里不将上述私有实现归于 Photoshop。
 
-验收见 [资源预算验收](../validations/tools/long-task-resource-budget-validation.md)。
+验收见 [资源预算验收](../validations/tools.md#long-task-resource-budget-validation)。
 
 ## 2026-10-21 已完成大液化的结果历史
 

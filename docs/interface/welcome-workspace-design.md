@@ -14,7 +14,7 @@
 
 这里只改变 Qt 应用启动和显示，Rust/ABI 1.74、state44、VBR 不变。内部服务仍有核心会话；本次不等同于消除所有冷启动计算或把全部初始化搬离 GUI 线程。
 
-[验收](../validations/interface/welcome-workspace-validation.md)
+[验收](../validations/interface.md#welcome-workspace-validation)
 
 ## 2026-10-21：不显示通用文件成功提示
 

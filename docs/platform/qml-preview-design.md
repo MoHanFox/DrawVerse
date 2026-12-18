@@ -10,6 +10,6 @@
 
 组件台 `ui/qml/preview/ComponentGallery.qml` 复用欢迎页、笔尖方向盘、参数滑条、画笔列表、画笔设置和图层，使用真实后台，可改容器宽高/缩放/背景。它只从源码入口运行，不加入正式应用资源。共享工作区配置提供完整界面、临时画布及组件台的运行项，其中前两项为监听模式；不写用户的 project.json.user，不以 IDE 的默认 MinGW/MSYS Kit 重编译 MSVC 程序。
 
-原计划直接以 SDK qmlpreview 启动开发宿主，但本机测试中未能可靠刷新根源码，故共享入口采用上述独立监听机制。开启开发调试服务不等于已验收 Qt Creator 自带 QML Preview 的完整重载行为。实际使用见 [QML 编辑说明](../../ui/qml/README.md)，证据见 [验收](../validations/platform/qml-preview-validation.md)。
+原计划直接以 SDK qmlpreview 启动开发宿主，但本机测试中未能可靠刷新根源码，故共享入口采用上述独立监听机制。开启开发调试服务不等于已验收 Qt Creator 自带 QML Preview 的完整重载行为。实际使用见 [QML 编辑说明](../../ui/qml/README.md)，证据见 [验收](../validations/platform.md#qml-preview-validation)。
 
 限制：保存后全会话重建，不承诺保留文档或控制台调试状态；启动后台和加载 QML 的耗时仍存在。显式文件保存/导出仍写用户选择的位置。原生 C++、shader 和模块依赖变化需重编译。目录工作区的静态类型推导可能不完整，建议需要 C++ 导航时打开根 CMake 项目；不是 Qt Designer 拖拽表单支持。

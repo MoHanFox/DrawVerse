@@ -2,7 +2,7 @@
 
 日期：2026-10-28。状态：G0–G2纵向交付，G3有限范围实现、性能及完整回归部分完成；G4栅格支持矩阵已完成根混合/固定蒙版、隔离/穿透组、有效祖先蒙版、完整剪贴与Dissolve；矩阵外明确CPU；G5交付Windows/D3D11支持范围默认接入、多窗口/DPI/配额与注入故障恢复，真实驱动故障及其他硬件仍未测。初稿依据 `develop` 的 `4dba287`；本次实际起点为 `General-purpose-GPU-synthesis` / `d13e62b`，准确二进制与工作区证据见验收各阶段记录。不固定历史分支或ABI版本。
 
-实施提示词：[开发任务入口](../planning/general-gpu-composition-prompt.md)。验收与阶段记录：[验收计划](../validations/platform/general-gpu-composition-validation.md)。当前已实现范围仍以 [GPU 加速入口](gpu-acceleration-design.md)及原专项验收为准。
+实施提示词：[开发任务入口](../planning/general-gpu-composition-prompt.md)。验收与阶段记录：[验收计划](../validations/platform.md#general-gpu-composition-validation)。当前已实现范围仍以 [GPU 加速入口](gpu-acceleration-design.md)及原专项验收为准。
 
 ## 1. 目标与范围
 
@@ -139,7 +139,7 @@ GPU 缓存可全部丢弃并由 CPU 文档重建。设备失败不重放已提�
 
 ## 11. 验收口径与工程边界
 
-验收矩阵、时序、门槛与记录模板见[验收计划](../validations/platform/general-gpu-composition-validation.md)。功能与 CPU 文档结果保持既有严格断言；新增 GPU 浮点误差须分阶段预先定义，不能放宽旧断言掩盖差异。软件后备和真实硬件直显分别验证。
+验收矩阵、时序、门槛与记录模板见[验收计划](../validations/platform.md#general-gpu-composition-validation)。功能与 CPU 文档结果保持既有严格断言；新增 GPU 浮点误差须分阶段预先定义，不能放宽旧断言掩盖差异。软件后备和真实硬件直显分别验证。
 
 文档阶段不改变 ABI 1.80、state45、behavior、VBR 或运行时。实施阶段如新增 ABI 功能，必须按实际版本增量维护生成头及契约。文档持久化版本不因显示后端改变而升版。
 

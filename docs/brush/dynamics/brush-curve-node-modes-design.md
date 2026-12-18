@@ -8,4 +8,4 @@
 
 nodeModes仅允许搭配显式平滑插值标记（普通动态smooth-pchip-v1、起收笔pchip）。state40、VBR1.0/behavior32/curve-node-modes根据实际字段保存，包括关闭控制；拒绝null、数量不符、非bool和state降级。ABI增加节点采样能力，编辑器图形和实际核心采用同一求值器。原有两个采样模型不变。
 
-实施前验收：所有节点组合的有界性、全平滑/全直线旧结果一致、内部平滑导数与真实笔触差异；主副压力、设备动态与起收笔的state/VBR关闭值往返及非法数据拒绝；公开采样和Qt Ctrl点击/拖动/新增删除/最小值/保存重开、新目录真实像素一致。结果写入[分步记录](../../validations/planning/brush-feedback-execution-validation.md)。
+实施前验收：所有节点组合的有界性、全平滑/全直线旧结果一致、内部平滑导数与真实笔触差异；主副压力、设备动态与起收笔的state/VBR关闭值往返及非法数据拒绝；公开采样和Qt Ctrl点击/拖动/新增删除/最小值/保存重开、新目录真实像素一致。结果写入[分步记录](../../validations/planning.md#brush-feedback-execution-validation)。
