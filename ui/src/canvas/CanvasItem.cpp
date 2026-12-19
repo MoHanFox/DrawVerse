@@ -76,6 +76,9 @@ CanvasItem::CanvasItem(QQuickItem *parent) : QQuickItem(parent) {
         if(tabletCursorOwner==this && m_observedWindow && m_cursorInside && isVisible() && isEnabled() && m_interactive)
             m_observedWindow->setCursor(cursor());
     });
+    m_pickRetry.setInterval(2);
+    m_pickRetry.setTimerType(Qt::PreciseTimer);
+    connect(&m_pickRetry,&QTimer::timeout,this,&CanvasItem::refreshPendingSample);
     m_poseRetry.setInterval(16);connect(&m_poseRetry,&QTimer::timeout,this,&CanvasItem::refreshBrushCursor);
     m_shortcutStateTimer.setInterval(16);
     connect(&m_shortcutStateTimer,&QTimer::timeout,this,&CanvasItem::refreshShortcutCursor);
@@ -136,7 +139,7 @@ CanvasItem::~CanvasItem() {
     if (m_observedWindow) m_observedWindow->removeEventFilter(this);
     if (m_client && !m_interactive && !m_previewPart) m_client->requestViewport(1, {}, {}, false);
     if(m_client && m_interactive && !m_previewPart)m_client->setCompositionDevice(m_compositionEpoch,false);
-    if(m_client && m_interactive && !m_previewPart)m_client->setCpuSamplingRequired(false);
+    if(m_client && m_interactive && !m_previewPart){m_client->releasePickingView();m_client->setCpuSamplingRequired(false);}
 }
 void CanvasItem::setClient(PaintCoreClient *client) {
     if (m_client == client) return;
@@ -147,8 +150,8 @@ void CanvasItem::setClient(PaintCoreClient *client) {
     stopNavigation();m_displayDocumentSize={};m_pendingDocumentSize={};m_sizeRevision=0;m_image={};m_overview={};m_residentPreview={};m_movePreparation={};m_moveWarmupPending=false;m_compositionPacket.reset();m_compositionFailed=false;m_compositionFailureReason.clear();
     emit residentPresentationChanged();
     setTabletWindowCursor(false);
-    endPicking();
-    if(m_client && m_interactive && !m_previewPart)m_client->setCpuSamplingRequired(false);
+    endPicking(true);
+    if(m_client && m_interactive && !m_previewPart){m_client->releasePickingView();m_client->setCpuSamplingRequired(false);}
     if (m_client) disconnect(m_client, nullptr, this, nullptr);
     m_poseRetry.stop();resetCursorSample();m_client = client; m_fitPending = true;
     if (client) {
@@ -228,14 +231,19 @@ void CanvasItem::endPicking(bool cancel) {
     updateSamplingDemand();
 }
 void CanvasItem::updateSamplingDemand(){
-    if(m_client && m_interactive && !m_previewPart)m_client->setCpuSamplingRequired(isVisible() && (m_pendingSample || m_picking || (m_altHeld && !m_client->transformActive()) || m_client->eyedropperTool()));
+    if(!m_client || !m_interactive || m_previewPart || !isVisible() || !m_pendingSample)m_pickRetry.stop();
+    else if(!m_pickRetry.isActive())m_pickRetry.start();
+    if(!m_client || !m_interactive || m_previewPart)return;
+    if(!isVisible() || (!m_pendingSample && !m_picking))m_client->releasePickingView();
+    m_client->setCpuSamplingRequired(isVisible() && (m_pendingSample || m_picking) &&
+        (m_client->transformActive() || m_client->liquifyActive()));
 }
 void CanvasItem::refreshPendingSample(){
-    if(!m_pendingSample || !m_client)return;
+    if(!m_pendingSample || !m_client){m_pickRetry.stop();return;}
     if(m_sampleGeneration!=m_client->generation() || m_sampleRevision!=m_client->revision() || m_pendingSampleColor!=m_client->brushColor()){
         m_pendingSample=false;updateSamplingDemand();return;
     }
-    const auto color=m_client->sampleDocumentPixel(m_pendingSamplePoint.x(),m_pendingSamplePoint.y());
+    const auto color=m_client->samplePickingPixel(m_pendingSamplePoint.x(),m_pendingSamplePoint.y());
     if(!color.isValid())return;
     m_pendingSample=false;
     if(m_picking)m_sampledColor=color;
@@ -854,7 +862,7 @@ QColor CanvasItem::pickColorAt(QPointF local) const {
     // Read-only: no history entry, no revision change.
     const auto document = documentPoint(local);
     if(document.x() < 0 || document.y() < 0 || document.x() >= m_client->documentWidth() || document.y() >= m_client->documentHeight()) return {};
-    return m_client->sampleDocumentPixel(document.x(), document.y());
+    return m_client->samplePickingPixel(document.x(), document.y());
 }void CanvasItem::finishSelection(QPointF local,Qt::KeyboardModifiers modifiers) {
     if(!m_selecting) return;
     // Keep the shift constraint rather than resetting the modifiers: the release position decides

@@ -520,6 +520,19 @@ private slots:
             const auto image=window.grabWindow();QVERIFY(!image.isNull());
             const auto center=image.pixelColor(image.width()/2,image.height()/2);
             qInfo()<<"combined center"<<center;
+            QVERIFY(client.cpuDisplaySuppressed());
+            QElapsedTimer pick;pick.start();
+            QColor picked;
+            while(!picked.isValid() && pick.elapsed()<2000){
+                picked=client.samplePickingPixel(width/2.,height/2.);
+                if(!picked.isValid())QTest::qWait(1);
+            }
+            QVERIFY(picked.isValid());
+            qInfo()<<"pick ms"<<pick.elapsed();
+            QVERIFY(qAbs(picked.green()-center.green())<4);
+            QCOMPARE(client.samplePickingPixel(width/2.+1,height/2.),picked);
+            QVERIFY(client.cpuDisplaySuppressed());
+            client.releasePickingView();
             if(eraseStress)QVERIFY(center.green()>240);
             else QVERIFY(center.green()<128);
             if(smudgeStress){

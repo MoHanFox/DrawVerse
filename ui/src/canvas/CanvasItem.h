@@ -206,6 +206,7 @@ private:
     QPointF m_cursorPosition;
     bool m_cursorInside=false,m_capsLock=false;
     bool m_picking=false;
+    QTimer m_pickRetry;
     bool m_pendingSample=false;
     QPointF m_pendingSamplePoint;
     quint64 m_sampleGeneration=0,m_sampleRevision=0;

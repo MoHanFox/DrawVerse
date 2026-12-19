@@ -455,7 +455,7 @@ ApplicationWindow {
         visible:root.hasDocuments
         height: visible?36:0; color: Theme.raised
         RowLayout {
-            visible: !root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && !PaintClient.selectionTool && !PaintClient.eyedropperTool && !PaintClient.bucketTool && !PaintClient.smudgeTool
+            visible: !root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && !PaintClient.selectionTool && !PaintClient.eyedropperTool && !PaintClient.bucketTool && !PaintClient.smudgeTool
             anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
             Icon { name: PaintClient.selectionTool ? (PaintClient.selectionTool===2 ? "ellipseSelection":"rectangleSelection") : PaintClient.moveTool ? "move" : PaintClient.eraser ? "eraser" : "brush"; Layout.preferredWidth: 17; Layout.preferredHeight: 17 }
             Label { text: PaintClient.selectionTool ? (PaintClient.selectionTool===2?"椭圆选框":"矩形选框") : PaintClient.moveTool ? "移动图层" : PaintClient.eraser ? "橡皮擦" : "画笔"; color: Theme.text; Layout.preferredWidth: 42 }
@@ -486,30 +486,30 @@ ApplicationWindow {
             Item { Layout.fillWidth: true }
         }
         CanvasResizeOptionsBar {visible:root.canvasAdjusting;anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8;editor:root.canvasResizeTarget?root.canvasResizeTarget.canvasResizeOverlay:null}
-        TransformOptionsBar {visible:PaintClient.transformActive;anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8;controller:PaintClient}
+        TransformOptionsBar {visible:PaintClient.transformUiVisible;anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8;controller:PaintClient}
         LiquifyOptionsBar {visible:PaintClient.liquifyActive;anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8;controller:PaintClient}
         SelectionOptionsBar {
-            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.selectionTool>0 && PaintClient.selectionTool<5
+            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && PaintClient.selectionTool>0 && PaintClient.selectionTool<5
             anchors.fill:parent;anchors.leftMargin:12;anchors.rightMargin:12
             client:PaintClient
         }
         BucketOptionsBar {
-            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.bucketTool
+            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && PaintClient.bucketTool
             anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8
             client:PaintClient
         }
         WandOptionsBar {
-            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.selectionTool===5
+            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && PaintClient.selectionTool===5
             anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8
             client:PaintClient
         }
         SmudgeOptionsBar {
-            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.smudgeTool
+            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && PaintClient.smudgeTool
             anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8
             client:PaintClient
         }
         RowLayout {
-            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.eyedropperTool
+            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && PaintClient.eyedropperTool
             anchors.fill:parent;anchors.leftMargin:12;anchors.rightMargin:12;spacing:8
             Icon {name:"eyedropper";Layout.preferredWidth:17;Layout.preferredHeight:17}
             Label {text:"吸色";color:Theme.text}

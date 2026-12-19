@@ -950,7 +950,7 @@ impl Session {
         let id = slot.request_id;
         drop(slots);
         drop(old);
-        if view.view_id == 0 && view.enabled == 1 {
+        if matches!(view.view_id, 0 | 3) && view.enabled == 1 {
             self.sender.request_service();
         }
         Ok(id)
@@ -2425,7 +2425,8 @@ impl Engine {
             let interactive_move =
                 index < 2 && preview_layer == 0 && self.document.layer_move_active();
             let revision = snapshot.revision;
-            let priority = if index == 0 {
+            let picking = index == 3 && preview_layer == 0;
+            let priority = if index == 0 || picking {
                 Priority::Interactive
             } else {
                 Priority::Background
@@ -2437,7 +2438,7 @@ impl Engine {
                 }
             }
             // Background thumbnails and continuous strokes retain their cadence.
-            let consumer = if index == 0 && !self.document.stroke_active() {
+            let consumer = if picking || (index == 0 && !self.document.stroke_active()) {
                 self.shared.display_sender.get().cloned()
             } else {
                 None

@@ -400,6 +400,8 @@ public:
     void updateLayerMove(QPoint delta);
     void finishLayerMove(QPoint delta, bool commit);
     bool layerMoveActive() const { return m_layerMoveActive; }
+    Q_PROPERTY(bool transformUiVisible READ transformUiVisible NOTIFY stateChanged)
+    bool transformUiVisible() const {return m_transformActive && !m_transformCancelling;}
     bool transformActive() const {return m_transformActive;}
     Q_PROPERTY(bool transformControlsVisible READ transformControlsVisible NOTIFY transformChanged)
     bool transformControlsVisible() const {return m_transformActive && !m_transformClosing &&
@@ -475,6 +477,8 @@ public:
     QVariantList selectedLayers() const;
     void pruneSelectedLayers();
     /// Eyedropper: sample the composited pixel at document coordinates. Read-only, no history.
+    QColor samplePickingPixel(qreal x,qreal y);
+    void releasePickingView();
     Q_INVOKABLE QColor sampleDocumentPixel(qreal x, qreal y);
     Q_INVOKABLE void setLayerProperties(quint64 id, bool visible, qreal opacity);
     Q_INVOKABLE bool setLayerFill(quint64 id, qreal fill);
@@ -574,7 +578,7 @@ private:
     std::unique_ptr<PaintAdjustment> m_adjustmentSettings;
     bool applyAdjustmentSettings(std::unique_ptr<PaintAdjustment> settings);
     CompositionPacketPtr m_adjustmentBase,m_adjustmentFrame;
-    CompositionPacketPtr m_compositionPacket, m_transformHandoff;
+    CompositionPacketPtr m_compositionPacket, m_previewHandoff;
     CompositionPacketPtr m_compositionEditBase,m_compositionEditFrame;
     bool m_compositionViewportOverBudget=false;
     bool m_selectedComposition=false;
@@ -708,7 +712,7 @@ private:
     bool m_layerMoveGpuPresentation=false;
     quint64 m_layerMoveSource=0;
     ResidentPreviewPtr m_layerMoveAnchor;
-    bool m_transformClosing=false;
+    bool m_transformClosing=false,m_transformCancelling=false;
     bool m_transformActive=false,m_transformWarp=false,m_transformPublished=false,m_transformLinked=true;
     QVariantList m_transformInitialPoints;
     bool m_transformInitialWarp=false;
@@ -772,6 +776,9 @@ private:
     bool m_residentGpuPreviewAvailable=false;
     QRectF m_regions[2], m_requestedRegions[2];
     QSize m_requestedPixels[2];
+    QRectF m_pickRegion,m_pickViewport;
+    QSize m_pickSize;
+    quint64 m_pickRequest=0,m_pickGeneration=0;
     quint64 m_requests[2]{}, m_frameRevisions[2]{},m_frameIds[2]{},m_frameRequestIds[2]{};
     bool m_viewEnabled[2]{};
     bool m_cpuViewSuppressed[2]{},m_overviewExplicit=false,m_requestingAutomaticOverview=false,m_compositionDeviceAvailable=false,m_cpuSamplingRequired=false;
