@@ -16,7 +16,14 @@ class DocumentManager : public QObject {
     Q_PROPERTY(QString dragTarget READ dragTarget NOTIFY dragChanged)
     Q_PROPERTY(bool dragging READ dragging NOTIFY dragChanged)
     Q_PROPERTY(bool interactionBlocked MEMBER m_interactionBlocked)
+    Q_PROPERTY(QVariantList recentFiles READ recentFiles NOTIFY recentFilesChanged)
+    Q_PROPERTY(bool recentByDate READ recentByDate WRITE setRecentByDate NOTIFY recentByDateChanged)
 public:
+    bool recentByDate() const { return m_recentByDate; }
+    void setRecentByDate(bool value);
+    QVariantList recentFiles() const;
+    Q_INVOKABLE void removeRecent(const QUrl &url);
+    Q_INVOKABLE bool revealRecent(const QUrl &url);
     explicit DocumentManager(QObject *parent=nullptr);
     Q_INVOKABLE void configure(PaintCoreClient *initial,QObject *root,bool createInitialDocument=false);
     QVariantList documents() const;
@@ -44,6 +51,9 @@ public:
     Q_INVOKABLE void registerTarget(const QString &host,QQuickItem *item);
     Q_INVOKABLE void beginDrag(const QString &id,bool whole=false);
 signals:
+    void recentFilesChanged();
+    void focusHostRequested(const QString &host);
+    void recentByDateChanged();
     void documentsChanged();
     void groupsChanged();
     void activeChanged();
@@ -52,7 +62,10 @@ signals:
     void fileFailed(QString message);
     void stopped();
 private:
-    struct Document {QString id,host;QPointer<PaintCoreClient> client;};
+    QStringList m_recentPaths;
+    bool m_recentByDate = false;
+    void updateRecent(const QUrl &url, bool visited);
+    struct Document {QString id,host;QPointer<PaintCoreClient> client;QUrl openingUrl{};};
     struct Group {QStringList documents;QString active;QRect geometry{100,100,900,650};};
     QList<Document> m_documents;
     QMap<QString,Group> m_groups;

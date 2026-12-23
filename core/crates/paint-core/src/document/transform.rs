@@ -286,15 +286,33 @@ fn layer_bounds(layer: &Layer) -> Result<[f64; 4]> {
         b = Some([0, 0, layer.white.0 as i64, layer.white.1 as i64]);
     }
     for (key, tile) in &layer.tiles {
+        let x = i64::from(key.signed_x()) * 64;
+        let y = i64::from(key.signed_y()) * 64;
+        if tile.is_empty()
+            || b.is_some_and(|r| x >= r[0] && y >= r[1] && x + 64 <= r[2] && y + 64 <= r[3])
+        {
+            continue;
+        }
+        // Scan only boundary rows. Interior tiles need no page-in.
         let pixels = tile.try_pixels()?;
-        for (i, p) in pixels.iter().enumerate() {
-            if p.alpha() > 0. {
-                let x = key.signed_x() as i64 * 64 + (i % 64) as i64;
-                let y = key.signed_y() as i64 * 64 + (i / 64) as i64;
-                b = Some(b.map_or([x, y, x + 1, y + 1], |b| {
-                    [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)]
-                }));
+        for (row, line) in pixels.chunks_exact(64).enumerate() {
+            let top = y + row as i64;
+            if b.is_some_and(|r| x >= r[0] && top >= r[1] && x + 64 <= r[2] && top < r[3]) {
+                continue;
             }
+            let Some(left) = line.iter().position(|p| p.alpha() > 0.) else {
+                continue;
+            };
+            let right = line.iter().rposition(|p| p.alpha() > 0.).unwrap_or(left);
+            let (l, r) = (x + left as i64, x + right as i64 + 1);
+            b = Some(b.map_or([l, top, r, top + 1], |old| {
+                [
+                    old[0].min(l),
+                    old[1].min(top),
+                    old[2].max(r),
+                    old[3].max(top + 1),
+                ]
+            }));
         }
     }
     let b = b.ok_or(Error::InvalidArgument("empty layer cannot transform"))?;

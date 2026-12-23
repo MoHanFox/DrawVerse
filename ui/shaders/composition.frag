@@ -126,6 +126,122 @@ float maskSample(ivec2 point){
     if((maskOrigin.w&2)!=0)return texelFetch(maskMap,point-page.xy,0).a;
     return sampleSource(point,maskInfo,maskOrigin.xy,maskMap).a;
 }
+// Match document-space noise across tiles, zoom changes and final rendering.
+float grainHash(uvec2 p,uint seed){
+    uint h=p.x*0x9e3779b9u ^ p.y*0x85ebca6bu ^ seed*0xc2b2ae35u;
+    h=(h^(h>>16u))*0x7feb352du;
+    h=(h^(h>>15u))*0x846ca68bu;
+    return float((h^(h>>16u))>>8u)/8388608.0-1.0;
+}
+float grainAt(uvec2 p,uint seed){
+    if(adjustmentSettings.y==1.0){
+        float v=0.0;
+        for(uint i=0u;i<6u;i++)v+=grainHash(p,seed+i);
+        return v*.33;
+    }
+    if(adjustmentSettings.y==2.0){
+        vec2 f=smoothstep(vec2(0),vec2(1),vec2(p%8u)/8.0);
+        p/=8u;
+        return mix(mix(grainHash(p,seed),grainHash(p+uvec2(1,0),seed),f.x),
+                   mix(grainHash(p+uvec2(0,1),seed),grainHash(p+uvec2(1),seed),f.x),f.y);
+    }
+    return grainHash(p,seed);
+}
+vec4 effectPixel(ivec2 p){
+    return sampleSource(clamp(p,ivec2(0),dimensions.xy-1),sourceInfo,sourceOrigin.xy,sourceMap);
+}
+vec3 onWhite(vec4 c){return c.rgb+(1.0-c.a);}
+vec4 previewEffect(ivec2 p){
+    int kind=int(adjustmentMode.y);
+    float amount=adjustmentSettings.x*.01;
+    vec4 c=effectPixel(p);
+    if(kind==9){
+        int cell=max(1,int(adjustmentSettings.x));
+        ivec2 start=p/cell*cell;
+        ivec2 extent=min(ivec2(cell),dimensions.xy-start);
+        ivec2 taps=min(extent,ivec2(6));
+        vec4 sum=vec4(0);
+        for(int y=0;y<taps.y;y++)for(int x=0;x<taps.x;x++){
+            ivec2 offset=(ivec2(x,y)*2+1)*extent/(2*taps);
+            sum+=effectPixel(start+offset);
+        }
+        return sum/float(taps.x*taps.y);
+    }
+    if(kind==8){
+        uvec2 xy=uvec2(p);
+        vec3 noise=vec3(grainAt(xy,0u));
+        if(adjustmentSettings.z>0.0)noise.yz=vec2(grainAt(xy,7u),grainAt(xy,14u));
+        return vec4(clamp(c.rgb+c.a*amount*noise,vec3(0),vec3(c.a)),c.a);
+    }
+    vec4 l=effectPixel(p-ivec2(1,0)),r=effectPixel(p+ivec2(1,0));
+    vec4 t=effectPixel(p-ivec2(0,1)),b=effectPixel(p+ivec2(0,1));
+    if(kind==7){
+        vec4 s=l+r+t+b;
+        return vec4(clamp(c.rgb+amount*(c.rgb*s.a-s.rgb*c.a),vec3(0),vec3(c.a)),c.a);
+    }
+    vec3 d1=onWhite(effectPixel(p+ivec2(1)))-onWhite(effectPixel(p-ivec2(1)));
+    vec3 d2=onWhite(effectPixel(p+ivec2(1,-1)))-onWhite(effectPixel(p+ivec2(-1,1)));
+    vec3 gx=d1+d2+2.0*(onWhite(r)-onWhite(l));
+    vec3 gy=d1-d2+2.0*(onWhite(b)-onWhite(t));
+    vec3 ink=max(vec3(0),1.0-amount*sqrt(gx*gx+gy*gy));
+    return vec4(c.a*ink*ink,c.a);
+}
+// Interactive preview only. Distribute samples over the LOD footprint that
+// the display pass already averages, keeping cost bounded as radius grows.
+vec4 previewBlur(ivec2 point){
+    float radius=adjustmentSettings.x;
+    vec2 p=vec2(point)+0.5;
+    vec2 size=vec2(dimensions.xy);
+    bool pathBlur=adjustmentMode.y==5.0;
+    vec2 delta=vec2(0.0);
+    if(pathBlur){
+        float best=1e30;
+        for(int i=0;i<int(adjustmentSettings.y);++i){
+            vec4 row=lutEntry(i);
+            int parent=int(floor(row.z));
+            vec2 b=row.xy*size;
+            if(parent<0)continue;
+            vec2 a=lutEntry(parent).xy*size;
+            vec2 d=b-a;
+            if(dot(d,d)<1e-10)continue;
+            vec2 prev=a;
+            int parts=row.w==0.0 ? 1 : 32;
+            for(int j=1;j<=parts;++j){
+                float t=float(j)/float(parts);
+                vec2 q=a+d*t+vec2(-d.y,d.x)*(4.0*t*(1.0-t)*row.w);
+                vec2 edge=q-prev;
+                vec2 v=p-prev;
+                v-=edge*clamp(dot(v,edge)/max(dot(edge,edge),1e-10),0.0,1.0);
+                float dist=dot(v,v);
+                if(dist<best){best=dist;delta=edge*(2.0*fract(row.z)/max(length(edge),1e-5));}
+                prev=q;
+            }
+        }
+        delta*=radius;
+    }
+    int taps=int(clamp(48.0/(adjustmentMode.z*adjustmentMode.z),2.0,48.0));
+    vec2 phase=fract(vec2(point)*vec2(.754877666,.569840296)+vec2(point.yx)*vec2(.438289,.31831));
+    if(adjustmentMode.y==3.0 && adjustmentSettings.z<0.0){
+        // Pin the preview grain to document pixels, independently of view LOD.
+        taps=12;
+        uvec2 xy=uvec2(point);
+        phase=vec2((xy*uvec2(12664746u,9560334u)+xy.yx*uvec2(7353269u,5340356u))&uvec2(16777215u))/16777216.0;
+    }
+    vec4 total=vec4(0.0);
+    for(int k=0;k<taps;++k){
+        vec2 u=fract(phase+vec2(float(k)*.618033989,float(k)/float(taps)));
+        vec2 offset=(u*2.0-1.0)*radius;
+        if(pathBlur)offset=delta*(u.y*2.0-1.0);
+        else if(adjustmentMode.y==3.0){
+            float a=u.x*6.2831853;
+            float sigma=sqrt(radius*(radius+3.0))/3.0;
+            offset=vec2(cos(a),sin(a))*min(radius,sigma*sqrt(-2.0*log(max(.00001,1.0-u.y))));
+        }
+        ivec2 pos=clamp(ivec2(floor(p+offset)),ivec2(0),dimensions.xy-1);
+        total+=sampleSource(pos,sourceInfo,sourceOrigin.xy,sourceMap);
+    }
+    return total/float(taps);
+}
 vec4 rasterSample(ivec2 point){
     if((maskOrigin.w&1)!=0){
         precise vec4 moved=texelFetch(sourceMap,point-page.xy,0);
@@ -137,6 +253,8 @@ vec4 rasterSample(ivec2 point){
         precise vec4 old=sampleSource(point,sourceInfo,sourceOrigin.xy,originalMap)*(1.0-coverage);
         return moved+old*(1.0-moved.a);
     }
+    if(adjustmentMode.x>0.0 && adjustmentMode.y>=7.0)return previewEffect(point);
+    if(adjustmentMode.x>0.0 && adjustmentMode.y>=3.0)return previewBlur(point);
     return adjustSource(sampleSource(point,sourceInfo,sourceOrigin.xy,sourceMap));
 }
 void main(){

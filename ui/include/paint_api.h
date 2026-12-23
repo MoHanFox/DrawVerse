@@ -399,6 +399,8 @@
 
 #define PAINT_HISTORY_ADD_LAYER 7
 
+#define PAINT_HISTORY_BOX_BLUR 57
+
 #define PAINT_HISTORY_BRUSH 1
 
 #define PAINT_HISTORY_BUCKET 25
@@ -425,12 +427,16 @@
 
 #define PAINT_HISTORY_FILL_SELECTION 52
 
+#define PAINT_HISTORY_FIND_EDGES 61
+
 /**
  * ABI1.76: distinct reflection history labels, including pure free transforms.
  */
 #define PAINT_HISTORY_FLIP_HORIZONTAL 39
 
 #define PAINT_HISTORY_FLIP_VERTICAL 40
+
+#define PAINT_HISTORY_GAUSSIAN_BLUR 54
 
 #define PAINT_HISTORY_GROUP 14
 
@@ -477,9 +483,15 @@
 
 #define PAINT_HISTORY_MOVE_LAYER 13
 
+#define PAINT_HISTORY_NOISE 59
+
 #define PAINT_HISTORY_PASTE_LAYERS 28
 
+#define PAINT_HISTORY_PIXELATE 60
+
 #define PAINT_HISTORY_POLYGON_SELECTION 24
+
+#define PAINT_HISTORY_RADIAL_BLUR 56
 
 /**
  * Automatic release of clipped layers whose base went away.
@@ -505,6 +517,8 @@
 #define PAINT_HISTORY_SELECTION 4
 
 #define PAINT_HISTORY_SELECT_ALL 3
+
+#define PAINT_HISTORY_SHARPEN 58
 
 #define PAINT_HISTORY_SMUDGE 26
 
@@ -2337,7 +2351,7 @@ PaintStatus paint_pressure_curve_samples(const uint8_t *json,
 
 /**
  * ABI 1.87. action: BEGIN=0, UPDATE=1, COMMIT=2, CANCEL=3. kind: curves=0,
- * levels=1, HSL=2. Only UPDATE accepts settings; all input is copied before queuing.
+ * levels=1, HSL=2, Gaussian=3, radial=5, box=6. Blur parameters: pixel radius, point count, normalized center X and Y. LUT rows: normalized X/Y, parent index (-1 for root), bend (root: 1 - relative strength). Only UPDATE accepts settings; all input is copied before queuing.
  * # Safety
  * Valid handles, readable sized settings on UPDATE, writable nonoverlapping sequence.
  */

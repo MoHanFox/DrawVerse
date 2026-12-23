@@ -1086,6 +1086,13 @@ pub const PAINT_HISTORY_COPY_SELECTION_LAYER: u32 = 50;
 pub const PAINT_HISTORY_CUT_SELECTION_LAYER: u32 = 51;
 pub const PAINT_HISTORY_FILL_SELECTION: u32 = 52;
 pub const PAINT_HISTORY_STROKE_SELECTION: u32 = 53;
+pub const PAINT_HISTORY_GAUSSIAN_BLUR: u32 = 54;
+pub const PAINT_HISTORY_RADIAL_BLUR: u32 = 56;
+pub const PAINT_HISTORY_BOX_BLUR: u32 = 57;
+pub const PAINT_HISTORY_SHARPEN: u32 = 58;
+pub const PAINT_HISTORY_NOISE: u32 = 59;
+pub const PAINT_HISTORY_PIXELATE: u32 = 60;
+pub const PAINT_HISTORY_FIND_EDGES: u32 = 61;
 
 /// ABI1.93: integer canvas bounds, metadata DPI, destructive crop flag and linear straight fill.
 #[repr(C)]

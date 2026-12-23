@@ -136,7 +136,22 @@ pub enum Operator {
     RemapBlocks(RemapOp),
 }
 
+pub type BlurSegment = ([f32; 2], [f32; 2], f32);
+pub struct BlurBlock<'a> {
+    pub radius: usize,
+    pub side: usize,
+    pub origin: [i64; 2],
+    pub dims: [u32; 2],
+    pub passes: usize,
+    pub segments: &'a [BlurSegment],
+    pub effect: Option<(u32, [f32; 4])>,
+}
+
 pub trait Executor: Debug + Send + Sync {
+    /// Return the interior only. None asks the caller to replay the original on CPU.
+    fn blur(&self, _src: &[Rgba], _block: &BlurBlock<'_>) -> Option<Vec<Rgba>> {
+        None
+    }
     fn execute(&self, operator: &Operator) -> Result<Vec<Rgba>, String>;
     fn name(&self) -> String;
     fn prepare_sources(&self, _sources: &[SourceTile]) -> Result<(), String> {

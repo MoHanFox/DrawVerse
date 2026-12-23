@@ -5,7 +5,7 @@ use crate::{
     session::Operation,
 };
 /// ABI 1.87. action: BEGIN=0, UPDATE=1, COMMIT=2, CANCEL=3. kind: curves=0,
-/// levels=1, HSL=2. Only UPDATE accepts settings; all input is copied before queuing.
+/// levels=1, HSL=2, Gaussian=3, radial=5, box=6. Blur parameters: pixel radius, point count, normalized center X and Y. LUT rows: normalized X/Y, parent index (-1 for root), bend (root: 1 - relative strength). Only UPDATE accepts settings; all input is copied before queuing.
 /// # Safety
 /// Valid handles, readable sized settings on UPDATE, writable nonoverlapping sequence.
 #[no_mangle]
@@ -20,7 +20,7 @@ pub unsafe extern "C" fn paint_session_adjustment(
     boundary(|| unsafe {
         pointers::write(out_sequence, 0)?;
         runtime::outside_callback()?;
-        if action > 3 || kind > 2 {
+        if action > 3 || kind > 10 || kind == 4 {
             return Err(ApiError::invalid("adjustment action/kind"));
         }
         let value = if action == 1 {

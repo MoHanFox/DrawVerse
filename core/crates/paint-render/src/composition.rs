@@ -498,6 +498,29 @@ pub fn prepare(
         }
     }
     let grouped = layers.iter().any(Layer::is_group);
+    // Keep empty groups as clipping-chain boundaries, but never allocate
+    // intermediate surfaces or mask uploads for their transparent result.
+    if grouped {
+        let mut live = vec![false; nodes.len()];
+        for node in &nodes {
+            if node.kind != NodeKind::Raster || !node.visible || node.empty_raster() {
+                continue;
+            }
+            let mut parent = node.parent;
+            while let Some(i) = parent {
+                if live[i] || !nodes[i].visible {
+                    break;
+                }
+                live[i] = true;
+                parent = nodes[i].parent;
+            }
+        }
+        for (node, has_pixels) in nodes.iter_mut().zip(live) {
+            if node.kind == NodeKind::Group && !has_pixels {
+                node.visible = false;
+            }
+        }
+    }
     let clipped = layers.iter().any(Layer::is_clipped);
     let dissolve = layers
         .iter()

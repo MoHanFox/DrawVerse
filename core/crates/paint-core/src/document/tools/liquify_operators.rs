@@ -143,6 +143,22 @@ fn plan_remap(
         (bottom + extrema[3].ceil() as i64 + 3).div_euclid(64),
     ];
     let mut source = Vec::new();
+    let area = (bounds[2] - bounds[0] + 1).saturating_mul(bounds[3] - bounds[1] + 1);
+    if area >= 0 && area < state.original.tiles.len() as i64 {
+        for y in bounds[1]..=bounds[3] {
+            for x in bounds[0]..=bounds[2] {
+                let key = TileCoord::from_signed(x as i32, y as i32);
+                if state.original.tiles.contains_key(&key) {
+                    if source.len() == limit {
+                        return Ok(None);
+                    }
+                    source.push(key);
+                }
+            }
+        }
+        source.sort_unstable();
+        return Ok(Some((input, source)));
+    }
     for key in state.original.tiles.keys() {
         let (x, y) = (i64::from(key.signed_x()), i64::from(key.signed_y()));
         if x >= bounds[0] && y >= bounds[1] && x <= bounds[2] && y <= bounds[3] {
@@ -278,7 +294,7 @@ impl Document {
         if steps > 4096 || steps.saturating_mul(mesh_area).saturating_add(area) > MAX_VISITS {
             return Err(Error::ResourceLimit("liquify input work budget"));
         }
-        let mut layer = self.layers[at].clone();
+        let layer = &self.layers[at];
         let ox = i64::from(layer.appearance.offset_x);
         let oy = i64::from(layer.appearance.offset_y);
         let mut previous = options.from;
@@ -439,7 +455,9 @@ impl Document {
             })
             .collect::<Vec<_>>();
         if !deferred {
-            self.remap_liquify(&state, &mut layer, &preview_tiles, stride, false)?;
+            let mut output = layer.clone();
+            self.remap_liquify(&state, &mut output, &preview_tiles, stride, false)?;
+            self.layers[at] = output;
         }
         if let Some(checkpoint) = state.checkpoint.as_mut() {
             if checkpoint.action == crate::HistoryAction::Liquify {
@@ -451,7 +469,6 @@ impl Document {
                 };
             }
         }
-        self.layers[at] = layer;
         self.liquify = Some(state);
         self.dirty_all();
         Ok(true)

@@ -67,7 +67,8 @@ int main(int argc,char **argv) {
     if(app.arguments().contains("--migrate-workspace")) { WorkspaceManager workspace(profileDir.isEmpty()?QString():QDir(profileDir).filePath("workspace.ini")); workspace.saveLayout(); return 0; }
     initializeDrawVerseUiResources();
     app.setWindowIcon(QIcon(":/qml/assets/logo.png"));
-    QQuickStyle::setStyle("Basic");
+    QQuickStyle::setStyle("DrawVerseStyle");
+    QQuickStyle::setFallbackStyle("Basic");
     QPalette palette;
     palette.setColor(QPalette::Window,QColor("#242527")); palette.setColor(QPalette::WindowText,QColor("#c5c6c8"));
     palette.setColor(QPalette::Base,QColor("#18191b")); palette.setColor(QPalette::Text,QColor("#c5c6c8"));

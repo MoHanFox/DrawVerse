@@ -4,6 +4,8 @@ import QtQuick.Window
 import QtQuick.Shapes
 import DrawVerse 1.0
 import "../theme"
+import "../controls" as Controls
+import "../preferences"
 import "../menus"
 import "../tools"
 Rectangle {
@@ -16,7 +18,22 @@ Rectangle {
     property bool savingBlocked: false
     property alias canvasResizeOverlay:resizeOverlay
     property alias canvasView:canvas
-    readonly property bool editing:ownClient.liquifyActive || ownClient.transformActive || resizeOverlay.visible
+    function startBlur(kind) {
+        if (!ownClient.beginAdjustment(kind)) return
+        blur.kind=kind
+        frost.checked=false
+        noiseMode.currentIndex=0
+        coloredNoise.checked=false
+        blur.defaultRadius=blur.initialAmount
+        blur.points=[];blur.selected=-1
+        blur.cx=blur.cy=0.5
+        blur.ending=0
+        blur.dirty=false
+        mainWindow.blurring=true
+        blur.forceActiveFocus()
+        if(kind>=7)blur.schedule()
+    }
+    readonly property bool editing:blur.visible || ownClient.liquifyActive || ownClient.transformActive || resizeOverlay.visible
     property bool restoreEditingFocus: false
     onEditingChanged: {
         restoreEditingFocus=!editing
@@ -77,7 +94,7 @@ Rectangle {
         width:canvas.secondaryCursorRect.width;height:canvas.secondaryCursorRect.height*canvas.secondaryCursorRoundness
         rotation:canvas.secondaryCursorAngle
         opacity:root.ownClient.brushLibrary.cursorImageOpacity/100
-        visible:canvas.secondaryCursorVisible && root.ownClient.brushLibrary.cursorImage && !root.ownClient.brushLibrary.cursorSimple && !root.ownClient.liquifyActive && root.ownClient.cursorSecondaryTipImage.length>0
+        visible:!blur.visible && canvas.secondaryCursorVisible && root.ownClient.brushLibrary.cursorImage && !root.ownClient.brushLibrary.cursorSimple && !root.ownClient.liquifyActive && root.ownClient.cursorSecondaryTipImage.length>0
         source:visible?root.ownClient.cursorSecondaryTipImage:""
         cache:false;smooth:true
     }
@@ -87,7 +104,7 @@ Rectangle {
         width:canvas.brushCursorRect.width;height:canvas.brushCursorRect.height*canvas.brushCursorRoundness
         rotation:canvas.brushCursorAngle
         opacity:root.ownClient.brushLibrary.cursorImageOpacity/100
-        visible:canvas.brushCursorVisible && root.ownClient.brushLibrary.cursorImage && !root.ownClient.brushLibrary.cursorSimple && !root.ownClient.liquifyActive && root.ownClient.cursorTipImage.length>0
+        visible:!blur.visible && canvas.brushCursorVisible && root.ownClient.brushLibrary.cursorImage && !root.ownClient.brushLibrary.cursorSimple && !root.ownClient.liquifyActive && root.ownClient.cursorTipImage.length>0
         source:visible?root.ownClient.cursorTipImage:""
         cache:false;smooth:true
     }
@@ -102,7 +119,7 @@ Rectangle {
         x:canvas.secondaryCursorRect.x;y:canvas.secondaryCursorRect.y+(canvas.secondaryCursorRect.height-height)/2
         width:canvas.secondaryCursorRect.width;height:canvas.secondaryCursorRect.height*aspect
         rotation:simplified?0:canvas.secondaryCursorAngle
-        visible:canvas.secondaryCursorVisible && canvas.secondaryCursorRect.width>0 && (root.ownClient.liquifyActive || root.ownClient.brushLibrary.cursorOutline)
+        visible:!blur.visible && canvas.secondaryCursorVisible && canvas.secondaryCursorRect.width>0 && (root.ownClient.liquifyActive || root.ownClient.brushLibrary.cursorOutline)
         ShapePath {
             objectName:"secondaryBrushCursorArcOuter";strokeWidth:secondCursor.imageOutline?-1:root.ownClient.liquifyActive?1:root.fallbackWidth;strokeColor:root.ownClient.liquifyActive?"black":root.cursorLineColor;fillColor:"transparent"
             PathAngleArc {centerX:secondCursor.width/2;centerY:secondCursor.height/2;radiusX:secondCursor.width/2;radiusY:secondCursor.height/2;startAngle:0;sweepAngle:360}
@@ -135,7 +152,7 @@ Rectangle {
         x:canvas.brushCursorRect.x;y:canvas.brushCursorRect.y+(canvas.brushCursorRect.height-height)/2
         width:canvas.brushCursorRect.width;height:canvas.brushCursorRect.height*aspect
         rotation:simplified?0:canvas.brushCursorAngle
-        visible:canvas.brushCursorVisible && canvas.brushCursorRect.width>0 && (root.ownClient.liquifyActive || root.ownClient.brushLibrary.cursorOutline)
+        visible:!blur.visible && canvas.brushCursorVisible && canvas.brushCursorRect.width>0 && (root.ownClient.liquifyActive || root.ownClient.brushLibrary.cursorOutline)
         ShapePath {
             objectName:"brushCursorArcOuter";strokeWidth:tipCursor.imageOutline?-1:root.ownClient.liquifyActive?1:root.fallbackWidth;strokeColor:root.ownClient.liquifyActive?"black":root.cursorLineColor;fillColor:"transparent"
             PathAngleArc {centerX:tipCursor.width/2;centerY:tipCursor.height/2;radiusX:tipCursor.width/2;radiusY:tipCursor.height/2;startAngle:0;sweepAngle:360}
@@ -196,7 +213,7 @@ Rectangle {
     Item {
         objectName:"brushCursorCenterCross";z:11
         x:canvas.cursorPosition.x-5;y:canvas.cursorPosition.y-5;width:10;height:10
-        visible:canvas.brushCursorVisible && !root.ownClient.liquifyActive && root.ownClient.brushLibrary.cursorCenter
+        visible:!blur.visible && canvas.brushCursorVisible && !root.ownClient.liquifyActive && root.ownClient.brushLibrary.cursorCenter
         Rectangle {x:0;y:4;width:10;height:3;color:"black"}
         Rectangle {x:4;y:0;width:3;height:10;color:"black"}
         Rectangle {x:1;y:5;width:8;height:1;color:"white"}
@@ -217,7 +234,7 @@ Rectangle {
     Item {
         objectName:"eyedropperCursor";z:11
         x:canvas.cursorPosition.x-8;y:canvas.cursorPosition.y-8;width:17;height:17
-        visible:canvas.eyedropperCursorVisible
+        visible:!blur.visible && canvas.eyedropperCursorVisible
         Rectangle {x:0;y:7;width:17;height:3;color:"black"}
         Rectangle {x:7;y:0;width:3;height:17;color:"black"}
         Rectangle {x:1;y:8;width:15;height:1;color:"white"}
@@ -250,6 +267,339 @@ Rectangle {
     }
     SelectionEditWindow {id:selectionEditWindow;controller:root.ownClient;transientParent:root.Window.window}
     CanvasResizeOverlay {id:resizeOverlay;anchors.fill:parent;z:25;controller:root.ownClient;canvasView:canvas;visible:root.mainWindow && root.mainWindow.canvasResizeTarget===root;onFinished:root.mainWindow.endCanvasResize()}
+    Item {
+        id:blur
+        anchors.fill:parent; z:40
+        property int kind:0
+        property int defaultRadius:0
+        readonly property int limit:kind===7?500:kind===8?100:kind===9?256:kind===10?300:1000
+        readonly property int initialAmount:kind===7?50:kind===8?15:kind===9?12:kind===10?100:0
+        readonly property bool percent:kind>=7 && kind!==9
+        readonly property string effectName:kind>=7?["锐化","杂色","像素化","查找边缘"][kind-7]:""
+        function pathRoot(i){
+            while(i>=0 && points[i] && points[i].parent>=0)i=points[i].parent
+            return points[i] ? i : -1
+        }
+        readonly property int activePath:pathRoot(selected)
+        readonly property int radius:activePath>=0 ? points[activePath].strength : defaultRadius
+        readonly property int maxRadius:kind===5 ? points.reduce((v,p)=>p.parent<0?Math.max(v,p.strength):v,0) : radius
+        property var points:[]
+        property int selected:-1
+        property bool handleFocused:false
+        readonly property rect frame:canvas.documentRect
+        function screen(p){return Qt.point(frame.x+p.x*frame.width,frame.y+p.y*frame.height)}
+        function mid(i){
+            const b=points[i], a=screen(points[b.parent]), end=screen(b)
+            return Qt.point((a.x+end.x)/2-(end.y-a.y)*b.bend,(a.y+end.y)/2+(end.x-a.x)*b.bend)
+        }
+        function removePoint(){
+            const at=selected
+            if(at<0 || ending)return
+            const list=points.map(p=>Object.assign({},p))
+            list.splice(at,1)
+            for(const p of list){
+                if(p.parent===at){p.parent=-1;p.bend=0;p.strength=radius}
+                else if(p.parent>at)p.parent--
+            }
+            selected=-1
+            points=list
+            schedule()
+        }
+        function setRadius(value){
+            const next=Math.min(limit,Math.max(kind===9?1:0,Math.round(value)))
+            if(activePath<0)defaultRadius=next
+            else {
+                const list=points.slice()
+                list[activePath]=Object.assign({},list[activePath],{strength:next})
+                points=list
+            }
+            radiusField.text=String(radius)
+            schedule()
+        }
+        onRadiusChanged:radiusField.text=String(radius)
+        property real cx:0.5
+        property real cy:0.5
+        property int ending:0
+        property bool dirty:false
+        readonly property var client:root.ownClient
+        visible:kind>=3
+        function schedule(){
+            localPreview=client.adjustmentGpuPreview
+            dirty=true
+            if (!refresh.running) refresh.start()
+        }
+        function finish(commit){
+            if (ending) return
+            if(commit && radiusField.activeFocus)radiusField.applyValue()
+            ending=commit?1:2
+            process()
+        }
+        function process(){
+            if (!kind || client.adjustmentBusy) return
+            if (!client.adjustmentActive) {
+                kind=0
+                root.mainWindow.blurring=false
+                canvas.forceActiveFocus()
+                return
+            }
+            if (ending===2) {
+                if (!client.finishAdjustment(false)) ending=0
+                return
+            }
+            if (dirty) {
+                dirty=false
+                if (!client.updateAdjustmentControls(kind,{radius:maxRadius,frosted:kind===3 && frost.checked,mode:noiseMode.currentIndex,colored:coloredNoise.checked,points:points,cx:cx,cy:cy})) {
+                    dirty=true
+                    ending=0
+                }
+                return
+            }
+            if (ending===1 && (client.adjustmentFailed || !client.finishAdjustment(true))) ending=0
+        }
+        property bool localPreview:false
+        Timer { id:refresh; interval:blur.client.adjustmentGpuPreview ? 8 : 32; onTriggered:blur.process() }
+        Connections {
+            target:blur.client
+            enabled:blur.kind!==0
+            function onStateChanged(){
+                if (blur.localPreview && !blur.client.adjustmentGpuPreview && blur.client.adjustmentActive && !blur.ending)
+                    blur.schedule()
+                blur.localPreview=blur.client.adjustmentGpuPreview
+                if (!blur.client.adjustmentBusy && (!blur.client.adjustmentActive || blur.ending || blur.dirty))
+                    Qt.callLater(blur.process)
+            }
+        }
+        Shortcut { sequence:"Escape"; enabled:blur.visible; onActivated:blur.finish(false) }
+        Shortcut { sequence:"Return"; enabled:blur.visible && !radiusField.activeFocus; onActivated:blur.finish(true) }
+        Shortcut { sequence:"Enter"; enabled:blur.visible && !radiusField.activeFocus; onActivated:blur.finish(true) }
+        Shortcut { sequence:"Delete"; enabled:blur.visible && blur.selected>=0 && !radiusField.activeFocus; onActivated:blur.removePoint() }
+        Repeater {
+            model:blur.points.length
+            delegate:Item {
+                id:node
+                required property int index
+                readonly property var dataPoint:blur.points[index] || {x:0,y:0,parent:-1,bend:0}
+                readonly property point endPoint:blur.screen(dataPoint)
+                readonly property point fromPoint:dataPoint.parent<0 ? endPoint : blur.screen(blur.points[dataPoint.parent])
+                readonly property point handle:dataPoint.parent<0 ? endPoint : blur.mid(index)
+                anchors.fill:parent
+                Shape {
+                    visible:node.dataPoint.parent>=0
+                    anchors.fill:parent
+                    ShapePath {
+                        strokeWidth:2.4; strokeColor:"#508aff"; fillColor:"transparent"
+                        startX:node.fromPoint.x;startY:node.fromPoint.y
+                        PathQuad {
+                            x:node.endPoint.x;y:node.endPoint.y
+                            controlX:2*node.handle.x-(node.fromPoint.x+x)/2
+                            controlY:2*node.handle.y-(node.fromPoint.y+y)/2
+                        }
+                    }
+                }
+                Rectangle {
+                    visible:node.dataPoint.parent>=0
+                    width:12;height:12;radius:6
+                    x:node.handle.x-6;y:node.handle.y-6
+                    color:"white";border.color:"#508aff"
+                    Rectangle {
+                        visible:blur.handleFocused && blur.selected===node.index
+                        anchors.centerIn:parent;width:5;height:5;radius:3;color:"#508aff"
+                    }
+                }
+                Item {
+                    readonly property point a:node.fromPoint
+                    readonly property point b:node.endPoint
+                    readonly property point h:node.handle
+                    readonly property real span:Math.hypot(b.x-a.x,b.y-a.y)
+                    visible:node.dataPoint.parent>=0 && span>20
+                    x:b.x;y:b.y
+                    rotation:Math.atan2(3*b.y+a.y-4*h.y,3*b.x+a.x-4*h.x)*180/Math.PI
+                    Repeater {
+                        model:[-32,32]
+                        Rectangle {
+                            required property real modelData
+                            width:Math.min(16,parent.span*0.32);height:2.6;radius:1.3
+                            x:-width-6;y:-height/2
+                            transformOrigin:Item.Right
+                            rotation:modelData
+                            antialiasing:true;color:"#508aff"
+                        }
+                    }
+                }
+                Rectangle {
+                    width:14;height:14;radius:7
+                    x:node.endPoint.x-7;y:node.endPoint.y-7
+                    color:"#f7f9ff";border.color:"#508aff"
+                    Rectangle {
+                        visible:!blur.handleFocused && blur.selected===node.index
+                        anchors.centerIn:parent;width:6;height:6;radius:3;color:"#508aff"
+                    }
+                }
+            }
+        }
+        MouseArea {
+            id:dragBlur
+            anchors.fill:parent;preventStealing:true;hoverEnabled:true
+            cursorShape:Qt.ArrowCursor
+            property point start
+            property int initial
+            property int hit:-1
+            property bool curve:false
+            property bool moved:false
+            property int previous:-1
+            function normalized(m){
+                const r=blur.frame
+                return Qt.point(Math.max(0,Math.min(1,(m.x-r.x)/r.width)),Math.max(0,Math.min(1,(m.y-r.y)/r.height)))
+            }
+            onPressed:m=>{
+                blur.forceActiveFocus()
+                start=Qt.point(m.x,m.y);initial=blur.radius
+                hit=-1;curve=false;moved=false
+                if(blur.kind!==5 || blur.ending)return
+                const near=p=>Math.hypot(p.x-m.x,p.y-m.y)<11
+                for(let i=blur.points.length-1;i>=0;--i){
+                    if(near(blur.screen(blur.points[i]))){hit=i;blur.handleFocused=false;blur.selected=i;return}
+                }
+                for(let i=0;i<blur.points.length;++i){
+                    if(blur.points[i].parent>=0 && near(blur.mid(i))){hit=i;curve=true;blur.handleFocused=true;blur.selected=i;return}
+                }
+
+            }
+            onReleased:{
+                if(!moved && hit===-1 && blur.kind===5){
+                    previous=blur.selected
+                    blur.selected=-1
+                }
+            }
+            onDoubleClicked:m=>{
+                if(blur.kind!==5 || blur.ending || hit>=0)return
+                const r=blur.frame
+                if(m.x<r.x || m.x>r.x+r.width || m.y<r.y || m.y>r.y+r.height)return
+                const p=normalized(m)
+                const link=previous<blur.points.length ? previous : -1
+                blur.points=blur.points.concat([{x:p.x,y:p.y,parent:link,bend:0,strength:blur.defaultRadius}])
+                hit=blur.points.length-1;blur.handleFocused=false;blur.selected=hit;moved=true
+                blur.schedule()
+            }
+            onPositionChanged:m=>{
+                if(!pressed || blur.ending || !(m.buttons & Qt.LeftButton))return
+                const dx=m.x-start.x
+                if(!moved && Math.hypot(dx,m.y-start.y)<2)return
+                moved=true
+                if(hit===-1){blur.setRadius(initial+dx*(m.modifiers & Qt.ShiftModifier ? .2 : m.modifiers & Qt.ControlModifier ? 5 : 1));return}
+                const p=normalized(m)
+                {
+                    const list=blur.points.map(p=>Object.assign({},p)), b=list[hit]
+                    if(!b)return
+                    if(curve){
+                        const a=blur.screen(list[b.parent]),end=blur.screen(b)
+                        const u=end.x-a.x,v=end.y-a.y
+                        b.bend=Math.max(-2,Math.min(2,((m.y-a.y)*u-(m.x-a.x)*v)/Math.max(1,u*u+v*v)))
+                    }else{b.x=p.x;b.y=p.y}
+                    blur.points=list
+                }
+                blur.schedule()
+            }
+        }
+        Rectangle {
+            anchors.horizontalCenter:parent.horizontalCenter;y:14
+            width:controls.implicitWidth+24;height:46;radius:7
+            color:Theme.surface;border.color:Theme.controlEdge
+            MouseArea { anchors.fill:parent }
+            Row {
+                id:controls;anchors.centerIn:parent;spacing:10
+                Label {
+                    height:28;verticalAlignment:Text.AlignVCenter;color:Theme.strongText
+                    text:blur.kind>=7?blur.effectName:blur.kind===3?"高斯模糊":blur.kind===5?(blur.activePath>=0?"路径强度":"路径模糊"):"方框模糊"
+                    font.weight:Font.DemiBold
+                }
+                Controls.CompactCheckBox {
+                    id:frost
+                    visible:blur.kind===3; enabled:!blur.ending
+                    height:28;text:"磨砂";tooltip:"保留明暗交界处的细颗粒"
+                    onClicked:blur.schedule()
+                }
+                Controls.CompactComboBox {
+                    id:noiseMode
+                    visible:blur.kind===8; enabled:!blur.ending
+                    width:86;height:28;highPriorityMenu:true
+                    model:["均匀","高斯","云纹"]
+                    onActivated:blur.schedule()
+                }
+                Controls.CompactCheckBox {
+                    id:coloredNoise
+                    visible:blur.kind===8; enabled:!blur.ending
+                    height:28;text:"彩色"
+                    onClicked:blur.schedule()
+                }
+                TextField {
+                    id:radiusField
+                    width:60;height:28;text:"0";enabled:!blur.ending
+                    padding:2;horizontalAlignment:TextInput.AlignHCenter;verticalAlignment:TextInput.AlignVCenter
+                    color:Theme.strongText;selectByMouse:true
+                    validator:IntValidator {bottom:blur.kind===9?1:0;top:blur.limit}
+                    background:Rectangle {radius:4;color:Theme.field;border.color:radiusField.activeFocus?Theme.muted:Theme.controlEdge}
+                    function applyValue(){blur.setRadius(text.length ? Number(text) : blur.radius)}
+                    onActiveFocusChanged:if(activeFocus)selectAll();else if(blur.kind && !blur.ending)applyValue()
+                    onAccepted:blur.forceActiveFocus()
+                }
+                Label {text:blur.percent?"%":"px";height:28;verticalAlignment:Text.AlignVCenter;color:Theme.muted}
+                SettingsButton {text:"重置";flatAction:true;enabled:!blur.ending
+                    onClicked:{blur.points=[];blur.selected=-1;blur.cx=blur.cy=.5;frost.checked=false;noiseMode.currentIndex=0;coloredNoise.checked=false;blur.setRadius(blur.initialAmount)}}
+                SettingsButton {text:"取消";enabled:!blur.ending;onClicked:blur.finish(false)}
+                SettingsButton {text:"确定";primary:true;enabled:!blur.ending;onClicked:blur.finish(true)}
+            }
+            Item {
+                id:track
+                anchors.bottom:parent.bottom;width:parent.width;height:3;clip:true
+                // Reveal the bottom slice of the same rounded geometry for all three colors.
+                Rectangle {
+                    anchors.bottom:parent.bottom;width:track.width;height:14;radius:7;color:Theme.controlEdge
+                }
+                Item {
+                    id:fillBar
+                    height:track.height;width:track.width*blur.radius/blur.limit;clip:true
+                    Rectangle {
+                        anchors.bottom:parent.bottom;width:track.width;height:14;radius:7;color:Theme.primaryButton
+                    }
+                    Item {
+                        id:shine
+                        width:Math.min(54,fillBar.width*.4);height:track.height;clip:true
+                        visible:blur.client.adjustmentBusy
+                        Rectangle {
+                            x:-shine.x;anchors.bottom:parent.bottom;width:track.width;height:14;radius:7;color:"#9dc8ff"
+                        }
+                        NumberAnimation on x {
+                            from:-shine.width;to:fillBar.width;duration:850;loops:Animation.Infinite
+                            running:blur.visible && blur.client.adjustmentBusy && fillBar.width>0
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle {
+            anchors.horizontalCenter:parent.horizontalCenter;anchors.bottom:parent.bottom;anchors.bottomMargin:16
+            width:hints.implicitWidth+24;height:34;radius:6;color:Theme.surface;opacity:.96
+            Row {
+                id:hints;anchors.centerIn:parent;spacing:10
+                Repeater {
+                    model:blur.kind>=7 ? [blur.kind===9?"左右拖动调整色块大小":"左右拖动调整强度"] : blur.kind!==5 ? ["左右拖动调整半径"]
+                        : !blur.points.length ? ["双击创建路径点"]
+                        : dragBlur.pressed && dragBlur.curve ? ["拖动中点调整曲率"]
+                        : blur.selected<0 ? ["单击选中路径点","双击新建路径"]
+                        : dragBlur.pressed && dragBlur.moved ? [dragBlur.hit<0?"左右拖动调整路径强度":"拖动路径点"]
+                        : ["双击连接新点","左右拖动调整强度","Del 删除点"]
+                    delegate:Row {
+                        required property int index
+                        required property string modelData
+                        spacing:10
+                        Rectangle {visible:index>0;width:1;height:12;anchors.verticalCenter:parent.verticalCenter;color:"#99d6dce5"}
+                        Label {text:modelData;color:Theme.strongText;font.pixelSize:12}
+                    }
+                }
+            }
+        }
+    }
     TransformOverlay {id:transformOverlay;anchors.fill:parent;z:15;controller:root.ownClient;canvasView:canvas}
     Shortcut {sequence: ShortcutSettings.bindings.transform;context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && canvas.Window.window!==root.mainWindow && !root.editing;onActivated:root.ownClient.beginTransform()}
     Shortcut {

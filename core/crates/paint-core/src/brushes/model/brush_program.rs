@@ -508,8 +508,6 @@ impl BrushProgram {
             // at seven percent of diameter to keep successive tips overlapping.
             if brush.radius >= 64.
                 && !self.wet.enabled()
-                && self.mask.is_none()
-                && self.texture.is_none()
                 && self.dual.is_none()
                 && matches!(
                     brush.mode,

@@ -372,3 +372,53 @@ pub unsafe extern "C" fn paint_session_release_composition(
         session(core, handle)?.composition().release(lease)
     })
 }
+
+// Private in-process Qt transport. The public copying ABI is unchanged.
+// The renderer charges each retained pin against its source-byte budget.
+/// # Safety
+/// The key and both output slots must be valid and nonoverlapping.
+/// Release the returned owner once, after the last upload using its bytes.
+/// cbindgen:ignore
+#[cfg(target_endian = "little")]
+#[no_mangle]
+pub unsafe extern "C" fn dv_qt_pin_tile(
+    core: *mut PaintCore,
+    handle: *mut PaintSession,
+    expected: *const PaintCompositionKey,
+    index: u32,
+    data: *mut *const u8,
+    owner: *mut *const std::ffi::c_void,
+) -> PaintStatus {
+    boundary(|| unsafe {
+        pointers::write(data, std::ptr::null())?;
+        pointers::write(owner, std::ptr::null())?;
+        runtime::outside_callback()?;
+        let key = key(expected)?;
+        let session = session(core, handle)?;
+        let service = session.composition();
+        let (lease, cancel) = service.get(key)?;
+        let tile = lease.plan.tiles.get(index as usize)
+            .ok_or_else(|| ApiError::invalid("tile index"))?;
+        let pixels = tile.pin_pixels(&cancel).map_err(composition::error)?;
+        if std::mem::size_of_val(&pixels[..]) != paint_core::TILE_BYTES {
+            return Err(ApiError::internal());
+        }
+        service.publish_read(key, || {
+            // Pixel is transparent over [f32;4]. The Arc prevents in-place edits.
+            *data = pixels.as_ptr().cast();
+            *owner = Arc::into_raw(pixels).cast();
+            Ok(())
+        })
+    })
+}
+
+/// # Safety
+/// The pointer must be an outstanding owner returned by dv_qt_pin_tile.
+/// cbindgen:ignore
+#[cfg(target_endian = "little")]
+#[no_mangle]
+pub unsafe extern "C" fn dv_qt_release_tile(owner: *const std::ffi::c_void) {
+    if !owner.is_null() {
+        unsafe { drop(Arc::from_raw(owner.cast::<Box<[paint_core::Pixel]>>())) };
+    }
+}

@@ -466,7 +466,7 @@ public:
         // One entry per HistoryAction discriminant, in order. A missing entry used to fail the whole
         // publish ("无法识别的历史操作"), which silently froze every later UI update, so the list must
         // cover every kind the core can report and the check below treats the rest as unknown text.
-        const QStringList names{QStringLiteral("初始状态"),QStringLiteral("画笔"),QStringLiteral("橡皮擦"),QStringLiteral("全选"),QStringLiteral("矩形选区"),QStringLiteral("取消选区"),QStringLiteral("反选"),QStringLiteral("新建图层"),QStringLiteral("删除图层"),QStringLiteral("图层属性"),QStringLiteral("混合模式"),QStringLiteral("图层填充"),QStringLiteral("图层锁定"),QStringLiteral("移动图层"),QStringLiteral("新建图层组"),QStringLiteral("取消图层组"),QStringLiteral("图层归组"),QStringLiteral("添加蒙版"),QStringLiteral("剪贴蒙版"),QString(),QStringLiteral("椭圆选区"),QStringLiteral("套索"),QStringLiteral("魔棒"),QStringLiteral("释放剪贴蒙版"),QStringLiteral("多边形套索"),QStringLiteral("油漆桶"),QStringLiteral("涂抹"),QStringLiteral("复制图层"),QStringLiteral("粘贴图层"),QStringLiteral("合并图层"),QStringLiteral("液化"),QStringLiteral("液化 · 推拉"),QStringLiteral("液化 · 膨大"),QStringLiteral("液化 · 扭曲"),QStringLiteral("液化 · 重建"),QStringLiteral("液化 · 重置"),QStringLiteral("置入图片"),QStringLiteral("自由变换"),QStringLiteral("栅格化图片"),QStringLiteral("水平翻转"),QStringLiteral("垂直翻转"),QStringLiteral("清除选区内容"),QStringLiteral("曲线"),QStringLiteral("色阶"),QStringLiteral("色相/饱和度/明度"),QStringLiteral("选取不透明像素"),QStringLiteral("调整画布"),QStringLiteral("顺时针 90°"),QStringLiteral("逆时针 90°"),QStringLiteral("羽化选区"),QStringLiteral("通过复制创建图层"),QStringLiteral("通过剪切创建图层"),QStringLiteral("填充选区"),QStringLiteral("描边选区")};
+        const QStringList names{QStringLiteral("初始状态"),QStringLiteral("画笔"),QStringLiteral("橡皮擦"),QStringLiteral("全选"),QStringLiteral("矩形选区"),QStringLiteral("取消选区"),QStringLiteral("反选"),QStringLiteral("新建图层"),QStringLiteral("删除图层"),QStringLiteral("图层属性"),QStringLiteral("混合模式"),QStringLiteral("图层填充"),QStringLiteral("图层锁定"),QStringLiteral("移动图层"),QStringLiteral("新建图层组"),QStringLiteral("取消图层组"),QStringLiteral("图层归组"),QStringLiteral("添加蒙版"),QStringLiteral("剪贴蒙版"),QString(),QStringLiteral("椭圆选区"),QStringLiteral("套索"),QStringLiteral("魔棒"),QStringLiteral("释放剪贴蒙版"),QStringLiteral("多边形套索"),QStringLiteral("油漆桶"),QStringLiteral("涂抹"),QStringLiteral("复制图层"),QStringLiteral("粘贴图层"),QStringLiteral("合并图层"),QStringLiteral("液化"),QStringLiteral("液化 · 推拉"),QStringLiteral("液化 · 膨大"),QStringLiteral("液化 · 扭曲"),QStringLiteral("液化 · 重建"),QStringLiteral("液化 · 重置"),QStringLiteral("置入图片"),QStringLiteral("自由变换"),QStringLiteral("栅格化图片"),QStringLiteral("水平翻转"),QStringLiteral("垂直翻转"),QStringLiteral("清除选区内容"),QStringLiteral("曲线"),QStringLiteral("色阶"),QStringLiteral("色相/饱和度/明度"),QStringLiteral("选取不透明像素"),QStringLiteral("调整画布"),QStringLiteral("顺时针 90°"),QStringLiteral("逆时针 90°"),QStringLiteral("羽化选区"),QStringLiteral("通过复制创建图层"),QStringLiteral("通过剪切创建图层"),QStringLiteral("填充选区"),QStringLiteral("描边选区"),QStringLiteral("高斯模糊"),QStringLiteral("模糊"),QStringLiteral("路径模糊"),QStringLiteral("方框模糊"),QStringLiteral("锐化"),QStringLiteral("杂色"),QStringLiteral("像素化"),QStringLiteral("查找边缘")};
         const QStringList icons{"page","brush","eraser","rectangleSelection","rectangleSelection","rectangleSelection","rectangleSelection","plus","trash","layers","layers","layers","layers","move","folder","folder","folder","mask","layers","page","ellipseSelection","lassoSelection","wand","layers","polygonSelection","bucket","smudge","layers","layers","layers","liquify","liquifyPush","liquifyBloat","liquifyTwirl","liquifyReconstruct","undo","page","move","layers","move","move","eraser","layers","layers","layers","rectangleSelection",QStringLiteral("transform"),"transform","transform","rectangleSelection","layers","layers","bucket","brush"};
         for(uint32_t depth=0;depth<=info.undo_depth+info.redo_depth;++depth) {
             auto entry=dto<PaintHistoryEntry>();auto historyStatus=paint_session_history_entry(m_core,m_session,info.publication,depth,&entry);
@@ -548,11 +548,17 @@ public:
         CompositionViewRequest view;
         {QMutexLocker lock(&m_connection->mutex);view=m_connection->compositionView;}
         const bool active=info.stroke_active && view.enabled && view.generation==info.document_generation && !(info.flags & PAINT_SESSION_FAILED);
-        if(active && !m_compositionTimer->isActive())m_compositionTimer->start();
-        else if(!active)m_compositionTimer->stop();
+        // The last stroke revision can still be queued or partway through
+        // transport when the actor clears stroke_active. Drain at input cadence.
+        if(active)m_strokeDrain.start();
+        const bool draining=m_strokeDrain.isValid() && m_strokeDrain.elapsed()<250 &&
+            view.enabled && view.generation==info.document_generation && !(info.flags & PAINT_SESSION_FAILED);
+        if(draining && !m_compositionTimer->isActive())m_compositionTimer->start();
+        else if(!draining)m_compositionTimer->stop();
         if(!m_connection->compositionPending.load()){
             QString fallback=m_compositionFallback;
             auto packet=m_compositionReader.poll(m_core,m_session,info,view,fallback);
+            if(!active && packet && packet->info.key.revision>=info.revision)m_strokeDrain.invalidate();
             if(packet || fallback!=m_compositionFallback){
                 m_compositionFallback=fallback;m_connection->compositionPending=true;
                 emit compositionReady(std::move(packet),view.serial,fallback);
@@ -1055,6 +1061,7 @@ public:
     QTimer *m_timer;
     PaintCore *m_core = nullptr;
     PaintSession *m_session = nullptr;
+    QElapsedTimer m_strokeDrain;
     QTimer *m_compositionTimer=nullptr;
     CompositionReader m_compositionReader;
     quint64 m_editAckWatch=0;
@@ -1494,7 +1501,12 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
             if (info.kind == PAINT_FILE_OPEN) {
                 m_sourceUrl = m_fileUrl;
                 m_documentUrl = info.format == PAINT_FILE_OPENRASTER ? m_fileUrl : QUrl{};
-            } else if (info.kind==PAINT_FILE_SAVE && info.format == PAINT_FILE_OPENRASTER) { m_documentUrl = m_fileUrl; m_sourceUrl = m_fileUrl; }
+                emit recentFileVisited(m_fileUrl);
+            } else if (info.kind==PAINT_FILE_SAVE && info.format == PAINT_FILE_OPENRASTER) {
+                m_documentUrl = m_fileUrl;
+                m_sourceUrl = m_fileUrl;
+                emit recentFileVisited(m_fileUrl);
+            }
         }
         if (!success) showError(message);
         m_ready = !m_closing && !m_pendingNew && !m_backendFailed;
@@ -3413,7 +3425,7 @@ bool PaintCoreClient::wetBrushAction(bool reload){
 
 bool PaintCoreClient::beginAdjustment(int kind) {
  if(!layerContentVisible(m_active))return false;
- if(kind<0 || kind>2 || !m_ready || m_closing || m_drawing || m_fileBusy || layerEditBusy() || m_transformActive || m_liquifyActive)return false;
+ if(kind<0 || kind>10 || !m_ready || m_closing || m_drawing || m_fileBusy || layerEditBusy() || m_transformActive || m_liquifyActive)return false;
  clearLayerBlendPreview();uint64_t sequence=0;PaintStatus status;
  {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;status=paint_session_adjustment(m_connection->core,m_connection->session,0,kind,nullptr,&sequence);}
  if(status!=PAINT_OK){showError(immediateError(status));return false;}
@@ -3429,8 +3441,32 @@ bool PaintCoreClient::beginAdjustment(int kind) {
  m_adjustmentActive=true;m_adjustmentFailed=false;m_pendingAdjustment=sequence;emit stateChanged();emit frameChanged();return true;
 }
 bool PaintCoreClient::updateAdjustmentControls(int kind,const QVariantMap &values){
- if(!m_adjustmentActive || m_pendingAdjustment || kind<0 || kind>2)return false;
+ if(!m_adjustmentActive || m_pendingAdjustment || kind<0 || kind>10)return false;
  auto settings=std::make_unique<PaintAdjustment>();settings->struct_size=sizeof(PaintAdjustment);settings->kind=kind;
+ if(kind>=3){
+    settings->parameters[0]=values.value("radius").toFloat();
+    if(kind>=7){
+        settings->parameters[1]=values.value("mode").toInt();
+        settings->parameters[2]=values.value("colored").toBool()?1.f:0.f;
+        return applyAdjustmentSettings(std::move(settings));
+    }
+    const auto points=values.value("points").toList();
+    if(points.size()>4096)return false;
+    settings->parameters[1]=float(points.size());
+    for(int i=0;i<points.size();++i){
+        const auto point=points[i].toMap();
+        settings->lut[i][0]=point.value("x").toFloat();
+        settings->lut[i][1]=point.value("y").toFloat();
+        settings->lut[i][2]=point.value("parent").toInt();
+        // Roots have no incoming curve. Store their attenuation in that slot.
+        settings->lut[i][3]=settings->lut[i][2]<0
+            ? 1.f-point.value("strength",settings->parameters[0]).toFloat()/std::max(1.f,settings->parameters[0])
+            : point.value("bend").toFloat();
+    }
+    settings->parameters[2]=kind==3 && values.value("frosted").toBool() ? -1.f : values.value("cx").toFloat();
+    settings->parameters[3]=values.value("cy").toFloat();
+    return applyAdjustmentSettings(std::move(settings));
+ }
  const bool neutral=values.value("neutral").toBool();
  if(kind==2 && !neutral){
     const double hue=values.value("hue").toDouble(),sat=values.value("saturation").toDouble(),light=values.value("lightness").toDouble();
@@ -3470,12 +3506,26 @@ bool PaintCoreClient::applyAdjustmentSettings(std::unique_ptr<PaintAdjustment> s
  const int kind=int(settings->kind);const bool colorize=settings->parameters[3]==1.f;
  // Local preview is immutable and touches the target before masks/blending.
  if(m_adjustmentBase){
-    auto adjustment=std::make_shared<CompositionAdjustment>();adjustment->kind=kind==2?1:0;
+    auto adjustment=std::make_shared<CompositionAdjustment>();adjustment->kind=kind>=3?kind:(kind==2?1:0);
     std::copy_n(settings->parameters,4,adjustment->parameters.begin());
-    adjustment->lut=QByteArray(reinterpret_cast<const char*>(settings->lut),sizeof(settings->lut));
+    if(kind==5){
+        // Keep the exact path for commit. Pack preview strengths alongside parent indices.
+        adjustment->lut=QByteArray(sizeof(settings->lut),char(0));
+        QVector<float> weights;
+        for(int i=0;i<int(settings->parameters[1]);++i){
+            const auto *point=settings->lut[i];
+            const int parent=int(point[2]);
+            if(parent>=i || parent < -1)return false;
+            const float weight=parent<0 ? 1.f-point[3] : weights[parent];
+            weights.append(weight);
+            const float row[]={point[0],point[1],float(parent)+.5f*weight,point[3]};
+            std::memcpy(adjustment->lut.data()+i*sizeof(row),row,sizeof(row));
+        }
+    }else if(kind<3)adjustment->lut=QByteArray(reinterpret_cast<const char*>(settings->lut),sizeof(settings->lut));
     for(int i=0;i<m_adjustmentBase->nodes.size();i++)if(m_adjustmentBase->nodes[i].layer_id==m_active && m_adjustmentBase->nodes[i].kind==PAINT_COMPOSITION_RASTER){adjustment->node=i;break;}
     auto next=std::make_shared<CompositionPacket>(*m_adjustmentBase);bool neutral=!colorize;
-    if(kind==2)neutral=neutral && settings->parameters[0]==0 && settings->parameters[1]==0 && settings->parameters[2]==0;
+    if(kind>=3)neutral=settings->parameters[0]==0;
+    else if(kind==2)neutral=neutral && settings->parameters[0]==0 && settings->parameters[1]==0 && settings->parameters[2]==0;
     else for(int i=0;i<4097 && neutral;i++)for(int c=0;c<3;c++)if(settings->lut[i][c]!=float(i)/4096.f)neutral=false;
     adjustment->neutral=neutral;next->adjustment=std::move(adjustment);
     next->preview=true;next->geometrySequence=++m_compositionGeometry;m_adjustmentFrame=std::move(next);

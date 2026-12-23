@@ -7,6 +7,51 @@
 #include <QClipboard>
 #include <QSettings>
 #include <QImage>
+#include <QQuickImageProvider>
+#include <QImageReader>
+#include <QBuffer>
+#include <QFileInfo>
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
+#include <QProcess>
+#include <QtCore/private/qzipreader_p.h>
+
+namespace {
+class RecentPreview final : public QQuickImageProvider {
+public:
+    RecentPreview() : QQuickImageProvider(Image, ForceAsynchronousImageLoading) {}
+    QImage requestImage(const QString &id, QSize *size, const QSize &requested) override {
+        const auto path = QString::fromUtf8(QByteArray::fromBase64(
+            id.section('/', 0, 0).toLatin1(), QByteArray::Base64UrlEncoding));
+        QBuffer thumbnail;
+        QImageReader reader;
+        if (path.endsWith(".ora", Qt::CaseInsensitive)) {
+            QZipReader archive(path);
+            const QString name = QStringLiteral("Thumbnails/thumbnail.png");
+            for (const auto &entry : archive.fileInfoList()) {
+                if (entry.filePath != name) continue;
+                if (!entry.isFile || entry.size <= 0 || entry.size > 8 * 1024 * 1024) return {};
+                thumbnail.setData(archive.fileData(name));
+                break;
+            }
+            if (!thumbnail.open(QIODevice::ReadOnly)) return {};
+            reader.setDevice(&thumbnail);
+        } else {
+            reader.setFileName(path);
+        }
+        reader.setAutoTransform(true);
+        const QSize original = reader.size();
+        const QSize bounds = requested.isEmpty() ? QSize(440,330) : requested;
+        if (original.width() > bounds.width() || original.height() > bounds.height())
+            reader.setScaledSize(original.scaled(bounds, Qt::KeepAspectRatio).expandedTo(QSize(1,1)));
+        QImage image = reader.read();
+        if (size) *size = image.size();
+        return image;
+    }
+};
+}
+static std::unique_ptr<QSettings> canvasSettings(const PaintCoreClient *client);
 #include <QTimer>
 #include <QUuid>
 #include <QScreen>
@@ -39,6 +84,8 @@ void DocumentManager::track(PaintCoreClient *client) {
     QQmlEngine::setObjectOwnership(client,QQmlEngine::CppOwnership);
     if(m_initial && client!=m_initial)client->restoreLongTaskDelay(m_initial->longTaskDelay());
     m_clients.append(client);
+    connect(client, &PaintCoreClient::recentFileVisited, this,
+            [this](const QUrl &url) { updateRecent(url, true); });
     connect(client,&PaintCoreClient::longTaskDelayChanged,this,[this,client]{if(m_syncProgressDelay || m_quitting)return;m_syncProgressDelay=true;for(const auto &other:m_clients)if(other && other!=client && !m_stopped.contains(other))other->restoreLongTaskDelay(client->longTaskDelay());m_syncProgressDelay=false;});
     if(!m_brushPreferenceWriter)m_brushPreferenceWriter=client;
     client->setBrushPreferencePersistenceEnabled(client==m_brushPreferenceWriter);
@@ -70,6 +117,13 @@ void DocumentManager::configure(PaintCoreClient *initial,QObject *root,bool crea
     if(m_initial || !initial || !root)return;
     m_initial=initial;
     if(auto *context=qmlContext(root))m_context=context->engine()->rootContext();
+    if (auto *engine = qmlEngine(root); engine && !engine->imageProvider("recent"))
+        engine->addImageProvider("recent", new RecentPreview);
+    const auto settings = canvasSettings(initial);
+    m_recentPaths = settings->value("home/recentFiles").toStringList();
+    m_recentByDate = settings->value("Welcome/byDate", false).toBool();
+    emit recentByDateChanged();
+    emit recentFilesChanged();
     track(initial);
     // The initial client owns application services; normal startup has no document.
     // Explicit preview/benchmark hosts may adopt its existing canvas.
@@ -112,10 +166,13 @@ QString DocumentManager::create(int width,int height,bool transparent,const QUrl
         else if(transparent)created->newTransparentDocument(width,height);else created->newDocument(width,height);
     });
     if(!url.isEmpty()) {
+        m_documents[index(id)].openingUrl = url;
         const auto completed=std::make_shared<bool>(false);
         connect(created,&PaintCoreClient::fileFinished,this,[this,id,created,completed](bool success) {
             if(*completed)return;
             *completed=true;
+            const int at = index(id);
+            if (at >= 0) m_documents[at].openingUrl.clear();
             if(!success){emit fileFailed(created->lastError());closeDocument(id,true);}
         });
     }
@@ -129,6 +186,51 @@ static std::unique_ptr<QSettings> canvasSettings(const PaintCoreClient *client) 
         return std::make_unique<QSettings>(client->settingsFile(),QSettings::IniFormat);
     return std::make_unique<QSettings>(QSettings::NativeFormat,QSettings::UserScope,"DrawVerse","DrawVerse");
 }
+void DocumentManager::setRecentByDate(bool value) {
+    if (m_recentByDate == value || !m_initial) return;
+    m_recentByDate = value;
+    canvasSettings(m_initial)->setValue("Welcome/byDate", value);
+    emit recentByDateChanged();
+}
+
+QVariantList DocumentManager::recentFiles() const {
+    QVariantList files;
+    for (const auto &path : m_recentPaths) {
+        const auto key = path.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+        files.append(QVariantMap{{"url", QUrl::fromLocalFile(path)}, {"path", QDir::toNativeSeparators(path)},
+                                 {"modified", QFileInfo(path).lastModified().toMSecsSinceEpoch()},
+                                 {"name", QFileInfo(path).fileName()}, {"preview", "image://recent/" + QString::fromLatin1(key)}});
+    }
+    return files;
+}
+
+void DocumentManager::updateRecent(const QUrl &url, bool visited) {
+    if (!url.isLocalFile() || !m_initial) return;
+    const auto path = QFileInfo(url.toLocalFile()).absoluteFilePath();
+    m_recentPaths.removeIf([&](const QString &old) {
+#ifdef Q_OS_WIN
+        return old.compare(path, Qt::CaseInsensitive) == 0;
+#else
+        return old == path;
+#endif
+    });
+    if (visited) m_recentPaths.prepend(path);
+    canvasSettings(m_initial)->setValue("home/recentFiles", m_recentPaths);
+    emit recentFilesChanged();
+}
+
+void DocumentManager::removeRecent(const QUrl &url) { updateRecent(url, false); }
+
+bool DocumentManager::revealRecent(const QUrl &url) {
+    if (!url.isLocalFile()) return false;
+    const QFileInfo file(url.toLocalFile());
+#ifdef Q_OS_WIN
+    if (file.exists() && QProcess::startDetached("explorer.exe",
+        {"/select,", QDir::toNativeSeparators(file.absoluteFilePath())})) return true;
+#endif
+    return file.absoluteDir().exists() && QDesktopServices::openUrl(QUrl::fromLocalFile(file.absolutePath()));
+}
+
 QString DocumentManager::presetData() const {
     return canvasSettings(m_initial)->value("canvas/presetsV1").toString();
 }
@@ -145,7 +247,25 @@ QString DocumentManager::newCanvas(int width,int height,bool transparent,const Q
     return id;
 }
 QString DocumentManager::newDocument(int width,int height,bool transparent){return create(width,height,transparent,{});}
-QString DocumentManager::openDocument(const QUrl &url){if(url.isEmpty())return {};return create(960,640,false,url);}
+QString DocumentManager::openDocument(const QUrl &url) {
+    if (url.isEmpty() || m_quitting) return {};
+    const QFileInfo requested(url.toLocalFile());
+    for (const auto &doc : std::as_const(m_documents)) {
+        if (!doc.client) continue;
+        const bool opening = !doc.openingUrl.isEmpty();
+        const auto source = opening ? doc.openingUrl : doc.client->sourceUrl();
+        if (!source.isLocalFile()) continue;
+        const QFileInfo existing(source.toLocalFile());
+        if (existing.absoluteFilePath() != requested.absoluteFilePath() && existing != requested) continue;
+        const auto id = doc.id;
+        const auto host = doc.host;
+        if (!activate(id)) return {};
+        if (!opening) updateRecent(source, true);
+        emit focusHostRequested(host);
+        return id;
+    }
+    return create(960,640,false,url);
+}
 bool DocumentManager::moveDocument(const QString &id,const QString &host) {
     const int at=index(id);if(at<0 || !m_groups.contains(host) || (m_documents[at].client->drawing() || m_documents[at].client->liquifyActive() || m_documents[at].client->transformActive()))return false;
     if(auto *active=activeClient();active && (active->drawing() || active->liquifyActive() || active->transformActive()))return false;

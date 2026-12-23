@@ -451,7 +451,7 @@ void CanvasItem::refresh() {
         if(!sizedFrame){m_image={};m_imageRegion={};}
         emit viewChanged();
     }
-    m_compositionCounters->handoffRevision=m_interactive?m_client->compositionHandoffRevision():0;
+
     m_movePreparation=m_client->movePreparation();
     m_moveWarmupPending=m_movePreparation && m_movePreparation->uploads->load()==0;
     const QRectF document(0,0,m_client->documentWidth(),m_client->documentHeight());
@@ -460,6 +460,10 @@ void CanvasItem::refresh() {
     const bool wasForward=forwardPreview();
     m_residentPreview=m_client->residentPreview();
     m_residentEditing=m_client->transformActive() || m_client->liquifyActive() || m_client->layerMoveActive();
+    auto handoff=m_client->compositionHandoffRevision();
+    // GPU-only canvases may never receive a CPU frame to retire the liquify overlay.
+    if(m_residentPreview && !m_residentEditing)handoff=std::max(handoff,m_client->revision());
+    m_compositionCounters->handoffRevision=m_interactive?handoff:0;
     if(wasForward!=forwardPreview())emit residentPresentationChanged();
     if (m_fitPending) fitToView();
     update();
@@ -612,7 +616,8 @@ QSGNode *CanvasItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     if(!node)node=new CanvasNode;
     if(node->generation!=m_generation){node->generation=m_generation;node->displayedRevision=0;}
     const bool finalResidentPacket=m_residentPreview && !m_residentEditing && m_compositionPacket &&
-        !m_compositionPacket->preview && m_compositionPacket->info.key.revision>=m_residentPreview->revision;
+        (!m_compositionPacket->preview || m_compositionPacket->adjustment) &&
+        m_compositionPacket->info.key.revision>=m_residentPreview->revision;
     const bool useComposition=m_interactive && !m_previewPart && (!m_residentPreview || finalResidentPacket) && m_compositionPacket &&
         !m_compositionFailed && m_compositionPacket->info.key.device_epoch==m_compositionEpoch &&
         m_compositionPacket->info.key.document_generation==m_generation &&

@@ -56,7 +56,9 @@ PanelWindow {
     readonly property bool workspaceHidden:sourceWindow && ("hasDocuments" in sourceWindow ? !sourceWindow.hasDocuments : ("workspaceHidden" in sourceWindow && sourceWindow.workspaceHidden))
     onWorkspaceHiddenChanged:if(workspaceHidden)close()
     property bool retainedLiquifyVisibility:false
-    readonly property bool liquifying:PaintClient.liquifyActive || Workspace.canvasAdjusting
+    readonly property bool liquifying:PaintClient.liquifyActive || Workspace.canvasAdjusting ||
+        (sourceWindow && ("blurring" in sourceWindow ? sourceWindow.blurring :
+                          ("liquifyHidden" in sourceWindow && sourceWindow.liquifyHidden)))
     onLiquifyingChanged:{
         if(liquifying){retainedLiquifyVisibility=visible;if(visible){Workspace.watchPanelFlyout(root,ownerTile,false);hide()}}
         else if(retainedLiquifyVisibility){retainedLiquifyVisibility=false;visible=true;Workspace.watchPanelFlyout(root,ownerTile,true)}

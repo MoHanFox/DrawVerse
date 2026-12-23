@@ -1,11 +1,18 @@
 use super::*;
-fn legacy(
+fn expected_work(
     brush: Brush,
     program: &BrushProgram,
     count: usize,
     secondary_count: usize,
     wet_work: usize,
 ) -> Result<()> {
+    // The first paired emission is indivisible. Larger segments retain the
+    // original page budget and must be fed through the paged dispatcher.
+    let visit_limit = if count <= 1 && secondary_count <= 1 {
+        crate::MAX_INPUT_SCHEDULE_VISITS
+    } else {
+        MAX_PIXEL_VISITS_PER_SEGMENT
+    };
     let count = count.saturating_mul(program.scatter.maximum_count());
     let diameter = (f64::from(brush.radius)
         * 2.
@@ -62,7 +69,7 @@ fn legacy(
             } else {
                 0
             })
-            > MAX_PIXEL_VISITS_PER_SEGMENT
+            > visit_limit
     {
         return Err(Error::ResourceLimit(
             "input segment too large; resample into shorter segments",
@@ -72,7 +79,7 @@ fn legacy(
 }
 
 #[test]
-fn input_page_work_preserves_legacy_budget_classification_for_every_supported_cost_branch() {
+fn input_page_work_checks_atomic_and_segment_budgets_for_every_supported_cost_branch() {
     use crate::{
         BlendMode, BrushMask, BrushTexture, DualBrush, DualColor, DualMode, ScatterDynamics,
         SecondaryTip, TextureResource,
@@ -143,7 +150,7 @@ fn input_page_work_preserves_legacy_budget_classification_for_every_supported_co
                                     Document::validate_stroke_work(
                                         d.brush, &program, count, secondary, wet
                                     ),
-                                    legacy(d.brush, &program, count, secondary, wet)
+                                    expected_work(d.brush, &program, count, secondary, wet)
                                 );
                                 cases += 1;
                             }
@@ -154,4 +161,54 @@ fn input_page_work_preserves_legacy_budget_classification_for_every_supported_co
         }
     }
     assert_eq!(cases, 14400);
+}
+
+#[test]
+fn chalk_texture_large_document_accepts_each_tool() {
+    use crate::{BrushMask, BrushTexture, TextureResource};
+    let mask = Arc::new(BrushMask::new(2, 2, vec![255, 64, 192, 128]).unwrap());
+    for mode in [
+        BrushMode::Paint,
+        BrushMode::Erase,
+        BrushMode::Smudge {
+            all_layers: false,
+            pressure_strength: false,
+            finger_painting: false,
+        },
+    ] {
+        let mut doc = Document::new(8888, 6666).unwrap();
+        doc.begin_stroke(
+            Brush {
+                radius: 64.,
+                color: Pixel::WHITE,
+                ..Default::default()
+            },
+            InputPoint::new(80., 80., 1.),
+        )
+        .unwrap();
+        doc.end_stroke().unwrap();
+        let mut d = BrushDefinition::from(Brush {
+            mode,
+            radius: 1000.,
+            opacity: 1.,
+            spacing: 0.14,
+            ..Default::default()
+        });
+        d.mask = Some(mask.clone());
+        d.texture = BrushTexture::new(
+            true,
+            Default::default(),
+            Some(Arc::new(TextureResource::new(mask.clone()))),
+        )
+        .unwrap();
+        doc.begin_brush_stroke(d, InputPoint::new(80., 80., 1.))
+            .unwrap();
+        doc.begin_stroke_input(InputPoint::new(230., 80., 1.))
+            .unwrap();
+        while doc.stroke_input_pending() {
+            doc.continue_stroke_page(crate::InputScheduleBudget::default())
+                .unwrap();
+        }
+        assert!(doc.end_stroke().unwrap(), "{mode:?}");
+    }
 }

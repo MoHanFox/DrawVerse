@@ -221,6 +221,11 @@ private:
         return t.target->create();
     }
     QRect pageSourceRect(const CompositionPacketPtr &p,int node,const QRect &rect)const{
+        if(p->adjustment && p->adjustment->kind>=3 && p->adjustment->node==node){
+            const auto kind=p->adjustment->kind;
+            const int reach=(kind==7 || kind==10)?2:kind==8?0:int(p->adjustment->parameters[0])+1;
+            return rect.adjusted(-reach,-reach,reach,reach);
+        }
         if(!p->part(node))return rect;
         const auto &t=*p->part(node);
         if(t.geometry.warp){
@@ -419,7 +424,9 @@ private:
                     const auto &tile=next->tiles[int(i)];
                     bounds=bounds.united(QRectF(tile.tile_x*64.+n.offset_x,tile.tile_y*64.+n.offset_y,64,64));
                 }
-                changed=bounds.intersected(QRectF(full)).toAlignedRect();
+                const auto reach=[](const auto &a){return a->kind>=3 ? int(a->parameters[0])+1 : 0;};
+                const int margin=std::max(reach(next->adjustment),reach(packet->adjustment));
+                changed=bounds.adjusted(-margin,-margin,margin,margin).intersected(QRectF(full)).toAlignedRect();
                 if(!changed.isEmpty())return;
             }
             if(next->transform && packet->transform && !next->adjustment && !packet->adjustment &&
@@ -651,7 +658,7 @@ private:
     void adjustmentParameters(Pass &pass){
         auto &p=pass.parameters;p.adjustmentSettings={};p.adjustmentMode={};
         if(packet->adjustment && !packet->adjustment->neutral && pass.sourceNode==packet->adjustment->node){
-            p.adjustmentSettings=packet->adjustment->parameters;p.adjustmentMode={1,float(packet->adjustment->kind),0,0};
+            p.adjustmentSettings=packet->adjustment->parameters;p.adjustmentMode={1,float(packet->adjustment->kind),float(1<<packet->lod),0};
         }
     }
     bool reusableAdjustmentPasses()const{
@@ -699,7 +706,7 @@ private:
             uploadedSelection=packet->selectionAlpha;
             batch->uploadTexture(selectionTexture.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,QRhiTextureSubresourceUploadDescription(uploadedSelection))}));
         }
-        if(packet->adjustment && !packet->adjustment->neutral && packet->adjustment->kind==0 && (!renderedPacket || !renderedPacket->adjustment || renderedPacket->adjustment->neutral || renderedPacket->adjustment->kind!=0 || packet->adjustment->lut!=renderedPacket->adjustment->lut)){
+        if(packet->adjustment && !packet->adjustment->neutral && (packet->adjustment->kind==0 || packet->adjustment->kind==5) && (!renderedPacket || !renderedPacket->adjustment || renderedPacket->adjustment->neutral || renderedPacket->adjustment->kind!=packet->adjustment->kind || packet->adjustment->lut!=renderedPacket->adjustment->lut)){
             QByteArray bytes=packet->adjustment->lut;
             if(bytes.size()!=4097*16)return fail("CPU: invalid adjustment LUT extent");
             bytes.resize(1024*5*16);

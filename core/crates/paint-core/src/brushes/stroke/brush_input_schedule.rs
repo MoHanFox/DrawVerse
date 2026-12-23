@@ -69,6 +69,13 @@ impl InputScheduleBudget {
             events,
         })
     }
+    // A single indivisible stamp can occupy a page alone.
+    pub(crate) fn fits_stamp(self, cost: InputScheduleWork) -> bool {
+        self.fits(cost)
+            || (self.work.visits == MAX_INPUT_PAGE_VISITS
+                && cost.dabs <= self.work.dabs
+                && cost.visits <= MAX_INPUT_SCHEDULE_VISITS)
+    }
     pub(crate) fn fits(self, work: InputScheduleWork) -> bool {
         work.dabs <= self.work.dabs && work.visits <= self.work.visits
     }
@@ -237,14 +244,11 @@ impl BrushInputSchedule {
             if matches!(event, InputScheduleEvent::Dab { .. }) {
                 emitted += 1;
                 let cost = schedule.cost(event);
-                if !InputScheduleBudget::default().fits(cost) {
+                if !InputScheduleBudget::default().fits_stamp(cost) {
                     return Err(Error::ResourceLimit("single input dab exceeds page budget"));
                 }
                 work = work.combined(cost);
-                if emitted > MAX_INPUT_SCHEDULE_DABS
-                    || work.visits > MAX_INPUT_SCHEDULE_VISITS
-                    || work.dabs > MAX_INPUT_SCHEDULE_DABS
-                {
+                if emitted > MAX_INPUT_SCHEDULE_DABS || work.dabs > MAX_INPUT_SCHEDULE_DABS {
                     return Err(Error::ResourceLimit("input schedule total work"));
                 }
             }
@@ -264,7 +268,7 @@ impl BrushInputSchedule {
                 break;
             };
             let next = work.combined(self.cost(event));
-            if !budget.fits(next) {
+            if !budget.fits(next) && !(events.is_empty() && budget.fits_stamp(next)) {
                 if events.is_empty() {
                     return Err(Error::ResourceLimit("single input dab exceeds page budget"));
                 }

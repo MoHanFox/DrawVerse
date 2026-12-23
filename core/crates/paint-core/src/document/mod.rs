@@ -849,7 +849,7 @@ impl Document {
         if self.revision != 0 || self.layers.len() != 1 || self.tile_count() != 0 {
             return Err(Error::InvalidArgument("background requires new document"));
         }
-        self.layers[0].name = "鑳屾櫙".into();
+        self.layers[0].name = "背景".into();
         self.layers[0].white = (self.width, self.height);
         Ok(())
     }
@@ -1852,7 +1852,12 @@ impl Document {
         let work = primary
             .repeated(count)
             .combined(secondary.repeated(secondary_count));
-        if work.dabs > MAX_DABS_PER_SEGMENT || work.visits > MAX_PIXEL_VISITS_PER_SEGMENT {
+        let isolated = count <= 1
+            && secondary_count <= 1
+            && crate::InputScheduleBudget::default().fits_stamp(work);
+        if !isolated
+            && (work.dabs > MAX_DABS_PER_SEGMENT || work.visits > MAX_PIXEL_VISITS_PER_SEGMENT)
+        {
             return Err(Error::ResourceLimit(
                 "input segment too large; resample into shorter segments",
             ));

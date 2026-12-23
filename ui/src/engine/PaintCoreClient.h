@@ -66,6 +66,7 @@ class PaintCoreClient final : public QObject {
     Q_PROPERTY(QVariantMap brushSourceInfo READ brushSourceInfo NOTIFY brushSourceChanged)
     Q_PROPERTY(QString brushSourceMessage READ brushSourceMessage NOTIFY brushSourceChanged)
     Q_PROPERTY(bool brushSourceBusy READ brushSourceBusy NOTIFY brushSourceChanged)
+    Q_PROPERTY(QString importingBrushName READ importingBrushName NOTIFY brushFileChanged)
     Q_PROPERTY(QString brushImportMessage READ brushImportMessage NOTIFY brushFileChanged)
     Q_PROPERTY(QStringList brushResources READ brushResources NOTIFY brushResourcesChanged)
     Q_PROPERTY(bool brushResourcesBusy READ brushResourcesBusy NOTIFY brushResourcesChanged)
@@ -171,6 +172,7 @@ public:
     void setBrushPreferencePersistenceEnabled(bool enabled) {m_brushPreferencePersistenceEnabled=enabled;}
     void persistBrushPreferences(const QByteArray &state);
     bool brushFileBusy() const {return m_brushFileBusy;}
+    QString importingBrushName() const {return m_brushFileBusy ? m_brushImportGroupName : QString{};}
     QString brushImportMessage() const {return m_brushImportMessage;}
     QString cursorTipImage() const {return m_cursorImages.value(m_drawing && !m_liquifyActive?m_strokeOutlineResource:m_outlineResource);}
     QString cursorSecondaryTipImage() const {if(m_drawing && !m_strokeSecondImageEligible)return {};return m_cursorImages.value(m_drawing && !m_liquifyActive?m_strokeSecondOutlineResource:m_secondOutlineResource);}
@@ -253,6 +255,7 @@ public:
     QString documentName() const;
     void initializeCanvasMetadata(const QString &name,int dpi) { m_untitledName=name; m_initialDpi=dpi; emit stateChanged(); }
     QUrl documentUrl() const { return m_documentUrl; }
+    QUrl sourceUrl() const { return m_sourceUrl; }
     int documentWidth() const { return m_width; }
     int documentHeight() const { return m_height; }
     int undoDepth() const { return m_undo; }
@@ -567,6 +570,7 @@ signals:
     void movePreparationChanged();
     void stopped();
     void commandCompleted(bool onWorkerThread);
+    void recentFileVisited(const QUrl &url);
     void fileFinished(bool success);
 private:
     void refreshCpuDisplayDemand();

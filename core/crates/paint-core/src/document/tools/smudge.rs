@@ -368,6 +368,37 @@ impl Document {
                                 for y in top..bottom {
                                     let py = y as f64 + 0.5 - point.y;
                                     let row = ((y - oy) * 64 + left - ox) as usize;
+                                    // A fully covered, integral translation is a contiguous
+                                    // row mix. Keep the four-tap path for edges and subpixels.
+                                    if full
+                                        && extra_x == 0
+                                        && extra_y == 0
+                                        && sx >= 0
+                                        && right - dx <= canvas_w
+                                        && (0..canvas_h).contains(&(y - dy))
+                                    {
+                                        if let (Some(a), Some(b)) = (&src, taps[0].0) {
+                                            let n = (right - left) as usize;
+                                            let read = taps[0].1 + (y - top) as usize * 64;
+                                            let dst = &a[row..row + n];
+                                            let input = &b[read..read + n];
+                                            if (flow == 0.5 || flow == 1.) && dst == input {
+                                                continue;
+                                            }
+                                            let mut mixed = [Pixel::TRANSPARENT; 64];
+                                            for ((out, &base), &sample) in
+                                                mixed[..n].iter_mut().zip(dst).zip(input)
+                                            {
+                                                *out = base.mix(sample, flow);
+                                            }
+                                            if mixed[..n] != *dst {
+                                                pixels.get_or_insert_with(|| a.to_vec())
+                                                    [row..row + n]
+                                                    .copy_from_slice(&mixed[..n]);
+                                            }
+                                            continue;
+                                        }
+                                    }
                                     let fy = ((y as f64 - shift_y) - (y - dy) as f64) as f32;
                                     for k in 0..(right - left) as usize {
                                         let x = left + k as i64;

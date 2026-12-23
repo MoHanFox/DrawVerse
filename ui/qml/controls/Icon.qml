@@ -19,6 +19,7 @@ Item {
     implicitWidth: 20; implicitHeight: 20
     // Code-native vectors use a fixed view box; no font glyphs or icon-font dependency.
     readonly property var paths: ({
+        pathBlur: "M3 5A2 2 0 1 0 7 5A2 2 0 1 0 3 5ZM5 7Q6 19 21 16M16 12L21 16L17 21",
         layerEye: "M1 12Q12 -1 23 12Q12 25 1 12ZM7 12A5 5 0 1 0 17 12A5 5 0 1 0 7 12ZM10 12A2 2 0 1 0 14 12A2 2 0 1 0 10 12Z",
         layerFolder: "M2 5H10L12 7H22V20H2ZM4 7V10H20V9H11L9 7Z",
         layerLock: "M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10M12 14V17",

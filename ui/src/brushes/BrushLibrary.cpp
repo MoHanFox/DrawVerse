@@ -1433,7 +1433,7 @@ bool BrushLibrary::importPackage(const QByteArray &json,const QString &groupName
     if(!package.value("brushes").isArray())return false;
     const auto brushes=package.value("brushes").toArray();
     if(brushes.isEmpty() || brushes.size()+m_presets.size()>1024)return false;
-    auto state=QJsonDocument::fromJson(snapshot()).object();auto rows=state.value("presets").toArray();QSet<QString> ids;
+    auto state=snapshotObject();auto rows=state.value("presets").toArray();QSet<QString> ids;
     for(const auto &p:m_presets)ids.insert(p.id);
     const qsizetype existingCount=m_presets.size();
     QHash<QString,QString> importedIds;
@@ -1522,7 +1522,10 @@ bool BrushLibrary::importPackage(const QByteArray &json,const QString &groupName
         state["organization"]=normalized;state["version"]=std::max(state.value("version").toInt(),20);
     } else if(!m_organization.isEmpty()){auto organization=m_organization;for(qsizetype i=m_presets.size();i<rows.size();++i)organization=BrushOrganization::addPreset(organization,rows[i].toObject().value("id").toString());state["organization"]=organization;}
     state["presets"]=rows;state["selected"]=selected;
-    if(!restore(QJsonDocument(state).toJson(QJsonDocument::Compact)))return false;
+    // Preserve the persistence size check without parsing the merged library again.
+    if(QJsonDocument(state).toJson(QJsonDocument::Compact).size()>32*1024*1024)return false;
+    RestoreRows decoded;
+    if(!restoreObject(state,false,decoded))return false;
     queuePersistence();return true;
 }
 bool BrushLibrary::importAbr(const QByteArray &json,const QString &groupName) {
@@ -1531,7 +1534,7 @@ bool BrushLibrary::importAbr(const QByteArray &json,const QString &groupName) {
     if((handoff.value("version").toInt()!=1 && handoff.value("version").toInt()!=2 && handoff.value("version").toInt()!=3 && handoff.value("version").toInt()!=4 && handoff.value("version").toInt()!=5 && handoff.value("version").toInt()!=6 && handoff.value("version").toInt()!=7 && handoff.value("version").toInt()!=8 && handoff.value("version").toInt()!=9 && handoff.value("version").toInt()!=10 && handoff.value("version").toInt()!=11 && handoff.value("version").toInt()!=12 && handoff.value("version").toInt()!=13) || handoff.value("format").toString()!="abr" || !handoff.value("presets").isArray())return false;
     const auto imported=handoff.value("presets").toArray();
     if(imported.isEmpty() || imported.size()+m_presets.size()>1024)return false;
-    auto state=QJsonDocument::fromJson(snapshot()).object();auto rows=state.value("presets").toArray();QString selected;
+    auto state=snapshotObject();auto rows=state.value("presets").toArray();QString selected;
     for(const auto &value:imported) {
         if(!value.isObject())return false;const auto preset=value.toObject();const auto parameters=preset.value("parameters").toObject();
         if(!preset.value("partial").isBool() || !preset.value("sourceResource").isString())return false;
@@ -1619,7 +1622,10 @@ bool BrushLibrary::importAbr(const QByteArray &json,const QString &groupName) {
         state["organization"]=normalized;state["version"]=std::max(state.value("version").toInt(),20);
     } else if(!m_organization.isEmpty()){auto organization=m_organization;for(qsizetype i=m_presets.size();i<rows.size();++i)organization=BrushOrganization::addPreset(organization,rows[i].toObject().value("id").toString());state["organization"]=organization;}
     state["presets"]=rows;state["selected"]=selected;state["version"]=std::max(state.value("version").toInt(),4);
-    if(!restore(QJsonDocument(state).toJson(QJsonDocument::Compact)))return false;
+    // Preserve the persistence size check without parsing the merged library again.
+    if(QJsonDocument(state).toJson(QJsonDocument::Compact).size()>32*1024*1024)return false;
+    RestoreRows decoded;
+    if(!restoreObject(state,false,decoded))return false;
     queuePersistence();return true;
 }
 bool BrushLibrary::restoreSharedSettings(const BrushLibrary &source) {

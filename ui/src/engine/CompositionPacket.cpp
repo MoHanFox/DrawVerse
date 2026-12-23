@@ -1,5 +1,9 @@
 #include "CompositionPacket.h"
 #include <QElapsedTimer>
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+extern "C" PaintStatus dv_qt_pin_tile(PaintCore*,PaintSession*,const PaintCompositionKey*,uint32_t,const uint8_t**,const void**);
+extern "C" void dv_qt_release_tile(const void*);
+#endif
 #include <QScopeGuard>
 #include <algorithm>
 #include <cmath>
@@ -19,7 +23,12 @@ std::shared_ptr<CompositionTransform> CompositionTransform::allocate(){
     try {auto value=std::make_shared<CompositionTransform>();undo.dismiss();return value;}
     catch(const std::bad_alloc &){return {};}
 }
-CompositionTileData::~CompositionTileData(){sourceBytes.fetch_sub(65536);}
+CompositionTileData::~CompositionTileData(){
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+    if(pixelOwner)dv_qt_release_tile(pixelOwner);
+#endif
+    sourceBytes.fetch_sub(65536);
+}
 std::shared_ptr<CompositionTileData> CompositionTileData::allocate(){
     auto bytes=sourceBytes.load();
     do {if(bytes+65536>CompositionBudget::transportLimit())return {};}
@@ -27,7 +36,10 @@ std::shared_ptr<CompositionTileData> CompositionTileData::allocate(){
     auto undo=qScopeGuard([]{sourceBytes.fetch_sub(65536);});
     try {
         auto result=std::make_shared<CompositionTileData>();undo.dismiss();
-        result->bytes=QByteArray(65536,Qt::Uninitialized);return result;
+#if Q_BYTE_ORDER != Q_LITTLE_ENDIAN
+        result->bytes=QByteArray(65536,Qt::Uninitialized);
+#endif
+        return result;
     }catch(const std::bad_alloc &){return {};}
 }
 CompositionReader::~CompositionReader(){reset(m_core,m_session);}
@@ -153,11 +165,19 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
             auto mutableData=CompositionTileData::allocate();
             if(!mutableData){m_recent.clear();mutableData=CompositionTileData::allocate();}
             if(!mutableData)return abandon(PAINT_LIMIT_EXCEEDED);
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+            const uint8_t *pixels=nullptr;
+            const auto status=dv_qt_pin_tile(core,session,&m_packet->info.key,quint32(index),&pixels,&mutableData->pixelOwner);
+            if(status!=PAINT_OK)return abandon(status);
+            // CompositionNode retains the owning tile in its per-frame staging list.
+            mutableData->bytes=QByteArray::fromRawData(reinterpret_cast<const char*>(pixels),65536);
+#else
             uint64_t required=0;
             const auto status=paint_session_read_composition_tile(core,session,&m_packet->info.key,quint32(index),
                 reinterpret_cast<uint8_t*>(mutableData->bytes.data()),65536,&required);
             if(status!=PAINT_OK)return abandon(status);
             if(required!=65536)return abandon(PAINT_INTERNAL_ERROR);
+#endif
             ++m_packet->transportReadTiles;
             data=std::move(mutableData);
             // Keep weak identities for both bounded plans while reading a replacement.

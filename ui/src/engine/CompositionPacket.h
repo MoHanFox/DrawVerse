@@ -41,6 +41,10 @@ inline bool compositionDisplayRequested(){
 // Immutable CPU transport only. No QObject, document mutation, or GPU handle.
 struct CompositionTileData {
     QByteArray bytes;
+    const void *pixelOwner=nullptr;
+    CompositionTileData()=default;
+    CompositionTileData(const CompositionTileData &)=delete;
+    CompositionTileData &operator=(const CompositionTileData &)=delete;
     ~CompositionTileData();
     static std::shared_ptr<CompositionTileData> allocate();
 };

@@ -424,6 +424,7 @@ impl Document {
         let cell = state.cell as f32;
         let ox = state.original.appearance.offset_x as f32;
         let oy = state.original.appearance.offset_y as f32;
+        let mut cached = None;
         for row in 0..rows {
             let y = (row * step).min(self.height) as f32;
             for col in 0..columns {
@@ -435,10 +436,14 @@ impl Document {
                 let mut delta = [0.; 2];
                 for (dx, wx) in [(0, 1. - gx.rem_euclid(1.)), (1, gx.rem_euclid(1.))] {
                     for (dy, wy) in [(0, 1. - gy.rem_euclid(1.)), (1, gy.rem_euclid(1.))] {
-                        let v = state
-                            .field
-                            .get(&coord(ix + dx, iy + dy))
-                            .map_or([0.; 2], |f| f[index(ix + dx, iy + dy)]);
+                        let key = coord(ix + dx, iy + dy);
+                        let (last, block) =
+                            cached.get_or_insert_with(|| (key, state.field.get(&key)));
+                        if *last != key {
+                            *last = key;
+                            *block = state.field.get(&key);
+                        }
+                        let v = block.map_or([0.; 2], |f| f[index(ix + dx, iy + dy)]);
                         for k in 0..2 {
                             delta[k] += v[k] * wx * wy;
                         }

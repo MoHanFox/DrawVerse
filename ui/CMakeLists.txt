@@ -87,7 +87,7 @@ qt_add_qml_module(drawverse_ui URI qml VERSION 1.0
     RESOURCE_PREFIX "/" NO_PLUGIN NO_GENERATE_QMLTYPES ${_drawverse_qml_directory_options}
     QML_FILES ${_drawverse_ui_qml})
 qt_add_resources(drawverse_ui ui_resources PREFIX "/" BASE "${CMAKE_CURRENT_SOURCE_DIR}"
-    FILES ${_drawverse_ui_assets})
+    FILES ${_drawverse_ui_assets} qt/qml/DrawVerseStyle/qmldir qt/qml/DrawVerseStyle/ToolTip.qml)
 # Only this shared material uses build-time HLSL compilation. Keep its URLs and
 # all non-D3D targets unchanged; overlay shaders retain the original options.
 option(DRAWVERSE_PRECOMPILE_MOVE_SHADERS "Precompile Windows move/liquify HLSL using SDK fxc on PATH" ${WIN32})

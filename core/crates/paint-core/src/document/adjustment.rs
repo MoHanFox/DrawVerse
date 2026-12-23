@@ -1,4 +1,5 @@
 use super::*;
+mod blur;
 
 /// Validated settings, independent of UI/graphics ownership. LUTs operate in display sRGB.
 #[derive(Clone, Debug)]
@@ -18,8 +19,50 @@ pub(super) struct AdjustmentState {
 }
 impl Adjustment {
     pub fn validate(&self) -> Result<()> {
-        if self.kind > 2 {
-            return Err(Error::InvalidArgument("adjustment kind"));
+        if self.kind >= 7 {
+            let [amount, mode, color, _] = self.parameters;
+            let limit = match self.kind {
+                7 => 500.,
+                8 => 100.,
+                9 => 256.,
+                10 => 300.,
+                _ => -1.,
+            };
+            return if (0.0..=limit).contains(&amount)
+                && amount.fract() == 0.
+                && (0.0..=2.).contains(&mode)
+                && mode.fract() == 0.
+                && (color == 0. || color == 1.)
+            {
+                Ok(())
+            } else {
+                Err(Error::InvalidArgument("filter parameters"))
+            };
+        }
+        if self.kind >= 3 {
+            let [radius, count, x, y] = self.parameters;
+            return if matches!(self.kind, 3 | 5 | 6)
+                && (0.0..=1000.).contains(&radius)
+                && count.fract() == 0.
+                && (0.0..=4096.).contains(&count)
+                && count as usize <= self.lut.len()
+                && self.lut.iter().take(count as usize).enumerate().all(
+                    |(i, &[u, v, parent, bend])| {
+                        (0.0..=1.).contains(&u)
+                            && (0.0..=1.).contains(&v)
+                            && parent.fract() == 0.
+                            && parent >= -1.
+                            && parent < i as f32
+                            && bend.abs() <= 2.
+                    },
+                )
+                && ((0.0..=1.).contains(&x) || (self.kind == 3 && x == -1. && count == 0.))
+                && (0.0..=1.).contains(&y)
+            {
+                Ok(())
+            } else {
+                Err(Error::InvalidArgument("blur parameters"))
+            };
         }
         self.operator(vec![[0.; 4]])
             .validate()
@@ -52,7 +95,7 @@ impl Document {
     }
     pub fn begin_adjustment(&mut self, kind: u32) -> Result<()> {
         self.idle()?;
-        if kind > 2 {
+        if kind > 10 || kind == 4 {
             return Err(Error::InvalidArgument("adjustment kind"));
         }
         self.check_ancestors(self.active_layer, crate::LOCK_ALL)?;
@@ -61,6 +104,16 @@ impl Document {
             .ok_or(Error::InvalidArgument("adjustment target"))?;
         if layer.group || layer.mask || layer.placed.is_some() {
             return Err(Error::InvalidArgument("adjustment requires a raster layer"));
+        }
+        if kind >= 3 {
+            self.adjustment = Some(AdjustmentState {
+                original: layer.clone(),
+                candidate: layer.clone(),
+                kind,
+                changed: false,
+                histogram: Arc::new(vec![0.; 1024]),
+            });
+            return Ok(());
         }
         // One bounded, deterministic source sample; cold tiles are read on the Actor.
         // Sparse transparent pixels carry no weight. Selection coverage is in canvas space.
@@ -139,7 +192,11 @@ impl Document {
         let original = state.original.clone();
         let mut candidate = original.clone();
         let mut changed = false;
-        if !settings.neutral() {
+        if settings.kind >= 3 {
+            if settings.parameters[0] >= 1. {
+                changed = self.blur_layer(&original, &mut candidate, settings)?;
+            }
+        } else if !settings.neutral() {
             let mut keys: BTreeSet<_> = original.tiles.keys().copied().collect();
             let columns = original.white.0.div_ceil(64);
             let rows = original.white.1.div_ceil(64);
@@ -266,6 +323,13 @@ impl Document {
             let action = match state.kind {
                 0 => crate::HistoryAction::Curves,
                 1 => crate::HistoryAction::Levels,
+                3 => crate::HistoryAction::GaussianBlur,
+                5 => crate::HistoryAction::RadialBlur,
+                6 => crate::HistoryAction::BoxBlur,
+                7 => crate::HistoryAction::Sharpen,
+                8 => crate::HistoryAction::Noise,
+                9 => crate::HistoryAction::Pixelate,
+                10 => crate::HistoryAction::FindEdges,
                 _ => crate::HistoryAction::HueSaturation,
             };
             if let Err(e) = self.commit_with_action(
@@ -301,6 +365,97 @@ mod tests {
                     [x, x, x, 1.]
                 })
                 .collect(),
+        }
+    }
+    #[test]
+    fn path_blur_bend_changes_output_and_radius_is_bounded() {
+        let mut s = settings(5);
+        s.parameters = [1000., 2., 0.5, 0.5];
+        s.lut[0] = [0., 0.5, -1., 0.];
+        s.lut[1] = [1., 0.5, 0., 0.];
+        s.validate().unwrap();
+        s.parameters[0] = 1001.;
+        assert!(s.validate().is_err());
+        s.parameters[0] = 18.;
+        let mut d = Document::new(64, 64).unwrap();
+        d.initialize_white_background().unwrap();
+        d.layers[0].appearance.offset_y = 32;
+        d.begin_adjustment(5).unwrap();
+        d.update_adjustment(&s).unwrap();
+        let flat = d.pixel(32, 31);
+        assert_eq!(flat, Pixel::TRANSPARENT);
+        s.lut[1][3] = 0.4;
+        d.update_adjustment(&s).unwrap();
+        assert_ne!(d.pixel(32, 31), flat);
+        s.lut[0][3] = 1.;
+        d.update_adjustment(&s).unwrap();
+        assert_eq!(d.pixel(32, 31), Pixel::TRANSPARENT);
+        s.lut[1][2] = 1.;
+        assert!(s.validate().is_err());
+    }
+    #[test]
+    fn effects_preview_cancel_and_history() {
+        for kind in 7..=10 {
+            let mut d = Document::new(320, 64).unwrap();
+            d.initialize_white_background().unwrap();
+            let mut s = settings(8);
+            s.parameters = [35., 0., 1., 0.];
+            let before = d.pixel(255, 32);
+            d.begin_adjustment(8).unwrap();
+            d.update_adjustment(&s).unwrap();
+            assert!(d.finish_adjustment(true).unwrap());
+            let noisy = d.pixel(255, 32);
+            let snapshot = |d: &Document| (240..280).map(|x| d.pixel(x, 32)).collect::<Vec<_>>();
+            let source = snapshot(&d);
+            s.kind = kind;
+            s.parameters = [17., 1., 0., 0.];
+            d.begin_adjustment(kind).unwrap();
+            d.update_adjustment(&s).unwrap();
+            let preview = snapshot(&d);
+            assert_ne!(preview, source);
+            if kind == 9 {
+                assert_eq!(preview[15], preview[16]);
+            }
+            d.finish_adjustment(false).unwrap();
+            assert_eq!(snapshot(&d), source);
+            d.begin_adjustment(kind).unwrap();
+            d.update_adjustment(&s).unwrap();
+            assert!(d.finish_adjustment(true).unwrap());
+            assert!(d.undo().unwrap());
+            assert_eq!(d.pixel(255, 32), noisy);
+            assert!(d.undo().unwrap());
+            assert_eq!(d.pixel(255, 32), before);
+        }
+    }
+    #[test]
+    fn blur_crosses_tiles_and_restores_original() {
+        for kind in [3, 5, 6] {
+            let mut d = Document::new(320, 64).unwrap();
+            d.initialize_white_background().unwrap();
+            d.layers[0].appearance.offset_x = 256;
+            let before = d.pixel(255, 32);
+            let mut s = settings(kind);
+            s.parameters = [9., 0., 0., 0.5];
+            if kind == 5 {
+                s.parameters[1] = 2.;
+                s.lut[0] = [0., 0.5, -1., 0.];
+                s.lut[1] = [1., 0.5, 0., 0.];
+            }
+            d.begin_adjustment(kind).unwrap();
+            d.update_adjustment(&s).unwrap();
+            let blurred = d.pixel(255, 32);
+            assert_ne!(blurred, before);
+            d.update_adjustment(&s).unwrap();
+            assert_eq!(d.pixel(255, 32), blurred);
+            d.finish_adjustment(false).unwrap();
+            assert_eq!(d.pixel(255, 32), before);
+            d.begin_adjustment(kind).unwrap();
+            d.update_adjustment(&s).unwrap();
+            assert!(d.finish_adjustment(true).unwrap());
+            assert!(d.undo().unwrap());
+            assert_eq!(d.pixel(255, 32), before);
+            assert!(d.redo().unwrap());
+            assert_eq!(d.pixel(255, 32), blurred);
         }
     }
     #[test]

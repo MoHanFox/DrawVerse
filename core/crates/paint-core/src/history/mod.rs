@@ -61,6 +61,13 @@ pub enum HistoryAction {
     CutSelectionLayer = 51,
     FillSelection = 52,
     StrokeSelection = 53,
+    GaussianBlur = 54,
+    RadialBlur = 56,
+    BoxBlur = 57,
+    Sharpen = 58,
+    Noise = 59,
+    Pixelate = 60,
+    FindEdges = 61,
     /// Automatic release of clipped layers whose base went away.
     ReleaseClipping = 23,
 }

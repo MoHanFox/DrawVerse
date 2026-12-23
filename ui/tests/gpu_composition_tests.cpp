@@ -1477,6 +1477,52 @@ private slots:
         QCOMPARE(ResidentPreviewTextures::mipLevel(.1,true),0);
         QCOMPARE(ResidentPreviewTextures::mipLevel(0),0);
     }
+    void blurAfterLiquify_data(){
+        QTest::addColumn<QSize>("size");
+        QTest::newRow("small")<<QSize(512,384);
+        QTest::newRow("large")<<QSize(8888,6666);
+    }
+    void blurAfterLiquify(){
+        QFETCH(QSize,size);
+        qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","0");
+        const auto restore=qScopeGuard([]{qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");});
+        QTemporaryDir temp;
+        PaintCoreClient client(nullptr,temp.filePath("blur-after-liquify.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        client.newDocument(size.width(),size.height());
+        QTRY_VERIFY(client.documentWidth()==size.width() && !client.layerEditBusy());
+        QQuickWindow window;window.resize(640,480);
+        auto *canvas=new CanvasItem(window.contentItem());
+        canvas->setSize({640,480});canvas->setClient(&client);
+        auto observed=std::make_shared<CanvasPresentationObservation>();
+        canvas->observePresentation(observed);
+        window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));canvas->fitToView();
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)QSKIP("Requires GPU preview");
+        if(size.width()>512)client.setBrushRadius(90);
+        QVERIFY(client.beginStroke({{220,190},1}));client.strokeTo({{280,190},1});client.endStroke();
+        QTRY_VERIFY(client.undoDepth()>0 && !client.drawing());
+        QTRY_VERIFY(client.compositionPacket() && observed->snapshot().identity.composition);
+        QVERIFY(client.beginLiquify());
+        QTRY_VERIFY(!client.liquifyBusy() && observed->snapshot().identity.resident);
+        client.setLiquifySize(180);client.setLiquifyStrength(60);
+        QVERIFY(client.beginStroke({{250,190},1}));client.strokeTo({{270,220},1});client.endStroke();
+        QTRY_VERIFY(!client.liquifyBusy());
+        QVERIFY(client.finishLiquify(true));
+        QTRY_VERIFY(!client.liquifyActive() && !client.liquifyBusy());
+        QTRY_VERIFY(client.compositionPacket() && client.compositionPacket()->info.key.revision==client.revision());
+        const auto before=window.grabWindow();
+        QVERIFY(!before.isNull());
+        QVERIFY(client.beginAdjustment(3));
+        QTRY_VERIFY(!client.adjustmentBusy());
+        QVERIFY(client.adjustmentGpuPreview());
+        QVERIFY(client.updateAdjustmentControls(3,{{"radius",size.width()>512?128:32}}));
+        const auto expected=client.compositionPacket()->geometrySequence;
+        QTRY_VERIFY(observed->snapshot().identity.composition && observed->snapshot().identity.geometryKey==expected);
+        QTRY_VERIFY(window.grabWindow()!=before);
+        QVERIFY(client.finishAdjustment(false));
+        QTRY_VERIFY(!client.adjustmentActive());
+        canvas->setClient(nullptr);QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);
+    }
     void boundedToolPreview_data(){
         QTest::addColumn<bool>("liquify");QTest::addColumn<bool>("selected");
         for(bool liquify:{false,true})for(bool selected:{false,true})

@@ -1,4 +1,5 @@
 //! Device ownership is outside paint-core. CPU data remains authoritative.
+mod blur;
 use paint_ops::{Cpu, Executor, Operator, Rgba};
 use std::collections::BTreeMap;
 use std::sync::{
@@ -61,6 +62,7 @@ pub struct Gpu {
     label: String,
     failed: Arc<AtomicBool>,
     serial: Mutex<Option<Buffers>>,
+    blur_cache: Mutex<Option<blur::Cache>>,
     sources: Mutex<SourceCache>,
     submissions: AtomicU64,
 }
@@ -190,6 +192,7 @@ impl Gpu {
             label: format!("{} ({})", adapter.hardware.name, adapter.hardware.backend),
             failed,
             serial: Mutex::new(None),
+            blur_cache: Mutex::new(None),
             sources: Mutex::new(SourceCache::default()),
             submissions: AtomicU64::new(0),
         })
@@ -316,6 +319,16 @@ impl Executor for Gpu {
         encoder.copy_buffer_to_buffer(output, 0, readback, 0, output_size);
         self.queue.submit([encoder.finish()]);
         self.submissions.fetch_add(1, Ordering::Relaxed);
+        self.read_result(readback,output_size)
+    }
+
+    fn blur(&self,src:&[Rgba],block:&paint_ops::BlurBlock<'_>)->Option<Vec<Rgba>> {
+        self.run_blur(src,block).ok()
+    }
+}
+
+impl Gpu {
+    fn read_result(&self, readback:&wgpu::Buffer,output_size:u64)->Result<Vec<Rgba>,String>{
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         readback
             .slice(..output_size)
@@ -392,6 +405,10 @@ impl Accelerated {
     }
 }
 impl Executor for Accelerated {
+    fn blur(&self,src:&[Rgba],block:&paint_ops::BlurBlock<'_>)->Option<Vec<Rgba>> {
+        if self.disabled.load(Ordering::Acquire){return None;}
+        self.gpu.as_ref()?.blur(src,block)
+    }
     fn prepare_sources(&self, tiles: &[paint_ops::SourceTile]) -> Result<(), String> {
         if !self.disabled.load(Ordering::Acquire) {
             if let Some(gpu) = &self.gpu {
