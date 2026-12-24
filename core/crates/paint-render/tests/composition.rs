@@ -760,3 +760,57 @@ fn dense_reference_budget_can_exceed_legacy_4096_without_removing_caller_limits(
         Err(PlanError::Budget)
     );
 }
+
+#[test]
+fn editable_text_keeps_display_tiles_in_composition() {
+    let mut d=Document::new(130,90).unwrap();
+    let mut bytes=Vec::new();
+    for n in [48u32,48,3,10,10,0,2] {bytes.extend(n.to_le_bytes());}
+    bytes.extend(b"{}");
+    bytes.extend([255,0,0,255].repeat(48*48));
+    d.set_text_layer(&bytes,d.active_layer()).unwrap();
+    let text=d.active_layer();
+    assert!(d.layer(text).unwrap().text_source().is_some());
+    d.add_layer("paint").unwrap();
+    let mut ids=ContentIdentities::default();
+    let p=plan(&d,&mut ids);
+    let token=CancellationToken::default();
+    let expected=d.snapshot().pixel(16,16);
+    assert!(expected.alpha()>0.99);
+    assert_eq!(p.try_pixel(16,16,&token).unwrap(),expected);
+    let id=p.tiles[0].content_id;
+    dab(&mut d,(95.,60.),[0.,1.,0.,1.]);
+    let second=plan(&d,&mut ids);
+    assert_eq!(second.tiles[0].content_id,id);
+    assert_eq!(second.try_pixel(16,16,&token).unwrap(),expected);
+}
+
+#[test]
+fn blend_channels_and_split_thresholds_preserve_backdrop() {
+    let mut d=Document::new(130,90).unwrap();
+    dab(&mut d,(48.,40.),[0.,0.,1.,1.]);
+    let id=d.add_layer("red").unwrap();
+    dab(&mut d,(48.,40.),[1.,0.,0.,1.]);
+    let mut ranges=[0;9];
+    ranges[0]=4;
+    d.set_blending(id,BlendMode::Normal,1.,1.,ranges).unwrap();
+    let gpu = plan(&d, &mut ContentIdentities::default());
+    assert_ne!(gpu.required_features & ADVANCED, 0);
+    assert_eq!(gpu.try_pixel(48,40,&CancellationToken::default()).unwrap(), d.snapshot().pixel(48,40));
+    assert_eq!(d.snapshot().pixel(48,40).components(),[1.,0.,1.,1.]);
+    ranges[0]=0;
+    ranges[1]=150<<8;
+    d.set_blending(id,BlendMode::Normal,1.,1.,ranges).unwrap();
+    let gpu = plan(&d, &mut ContentIdentities::default());
+    assert_ne!(gpu.required_features & ADVANCED, 0);
+    assert_eq!(gpu.try_pixel(48,40,&CancellationToken::default()).unwrap(), d.snapshot().pixel(48,40));
+    let c=d.snapshot().pixel(48,40).components();
+    assert!((c[0]-0.5083).abs()<0.001);
+    assert!((c[2]-0.4917).abs()<0.001);
+    ranges[8]=1<<16 | 1<<24;
+    d.set_blending(id,BlendMode::Normal,1.,1.,ranges).unwrap();
+    let gpu = plan(&d, &mut ContentIdentities::default());
+    assert_ne!(gpu.required_features & ADVANCED, 0);
+    assert_eq!(gpu.try_pixel(48,40,&CancellationToken::default()).unwrap(), d.snapshot().pixel(48,40));
+    assert_eq!(d.snapshot().pixel(48,40).components(),[0.,0.,1.,1.]);
+}

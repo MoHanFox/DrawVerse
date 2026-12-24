@@ -200,6 +200,29 @@ pub unsafe extern "C" fn paint_session_composition_node(
     })
 }
 
+/// Write nine packed advanced blending words for one leased node.
+#[no_mangle]
+pub unsafe extern "C" fn paint_session_composition_ranges(
+    core: *mut PaintCore,
+    handle: *mut PaintSession,
+    expected: *const PaintCompositionKey,
+    index: u32,
+    out: *mut u32,
+) -> PaintStatus {
+    boundary(|| unsafe {
+        let key = key(expected)?;
+        let session = session(core, handle)?;
+        let service = session.composition();
+        let (lease, _) = service.get(key)?;
+        let n = lease
+            .plan
+            .nodes
+            .get(index as usize)
+            .ok_or_else(|| ApiError::new(PAINT_NOT_FOUND, "composition node index"))?;
+        service.publish_read(key, || pointers::write_slice(out, &n.advanced))
+    })
+}
+
 /// ABI1.85: read one immutable ordered group operation with the exact lease key.
 /// GROUPS/DISSOLVE/CLIPPING plans contain operations. No IO or native handles.
 /// # Safety

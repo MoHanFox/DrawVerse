@@ -43,7 +43,7 @@ set(_drawverse_ui_resources
     qml/canvas/CanvasPane.qml qml/canvas/TextCanvas.qml qml/tools/TextOptionsBar.qml qml/canvas/CanvasResizeOverlay.qml qml/canvas/TaskProgressOverlay.qml qml/canvas/SelectionPresentation.qml qml/canvas/AdaptiveCursor.qml qml/canvas/TransformOverlay.qml qml/canvas/TransparencyGrid.qml qml/canvas/EyedropperRing.qml
     qml/brushes/BrushLibraryPanel.qml qml/brushes/BrushSettingsPanel.qml qml/brushes/PressureCurveEditor.qml qml/brushes/SpeedCurveEditor.qml
     qml/brushes/BrushResourceThumbnail.qml qml/brushes/BrushResourcePicker.qml qml/brushes/BrushTipShapeControl.qml
-    qml/layers/LayersPanel.qml qml/layers/LayerLock.qml qml/layers/LayerThumbnail.qml
+    qml/layers/LayersPanel.qml qml/layers/BlendingWindow.qml qml/layers/LayerLock.qml qml/layers/LayerThumbnail.qml
     qml/color/HsvSlider.qml
     qml/tools/SelectionEditWindow.qml
     qml/tools/AdjustmentWindow.qml
@@ -56,7 +56,7 @@ set(_drawverse_ui_resources
     qml/preferences/SettingsDialog.qml qml/preferences/SettingsButton.qml
     qml/preferences/PreferencesPanel.qml qml/preferences/StoragePreferences.qml qml/preferences/KeyboardShortcutsDialog.qml
     qml/controls/PanelRowModel.qml qml/controls/PanelSearchField.qml
-    qml/controls/CompactCheckBox.qml qml/controls/CompactComboBox.qml qml/controls/CompactSlider.qml qml/controls/MappedSlider.qml qml/controls/ParameterSlider.qml qml/controls/PanelDialog.qml qml/controls/CompactSpinBox.qml qml/controls/CompactTextField.qml qml/controls/Icon.qml qml/controls/IconButton.qml qml/controls/ComboPopupWindow.qml qml/controls/LayerPercent.qml
+    qml/controls/CompactCheckBox.qml qml/controls/CompactComboBox.qml qml/controls/DropScroll.qml qml/controls/CompactSlider.qml qml/controls/MappedSlider.qml qml/controls/ParameterSlider.qml qml/controls/PanelDialog.qml qml/controls/CompactSpinBox.qml qml/controls/CompactTextField.qml qml/controls/Icon.qml qml/controls/IconButton.qml qml/controls/ComboPopupWindow.qml qml/controls/LayerPercent.qml
     qml/menus/MenuRule.qml qml/menus/GlassMenu.qml qml/menus/GlassMenuItem.qml qml/menus/MenuPopupHost.qml
     qml/windows/PanelWindow.qml qml/windows/ModalWindow.qml qml/windows/ResizeFrame.qml qml/windows/WindowOutline.qml
     qml/theme/Theme.qml

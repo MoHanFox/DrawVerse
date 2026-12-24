@@ -12,7 +12,7 @@ Rectangle {
     property var canvasView
     readonly property var lettering:canvasView && canvasView.typeEditor?canvasView.typeEditor:null
     function focusCanvas() {
-        if(lettering)lettering.active=false
+        if(lettering){if(lettering.drafting)lettering.finish(true);lettering.active=false}
         if(canvasView) {canvasView.forceActiveFocus();canvasView.Window.window.requestActivate()}
     }
     color: Theme.strip
@@ -85,8 +85,8 @@ Rectangle {
         IconButton {objectName:"textTool";width:26;height:26;glyph:"typeTool";checkable:true
             enabled:root.lettering && !PaintClient.drawing && !PaintClient.transformActive && !PaintClient.liquifyActive
             checked:!!root.lettering && root.lettering.active
-            onClicked:root.lettering.activate()
-            tooltip:"文字工具 T"}
+            onClicked:{root.canvasView.Window.window.requestActivate();root.lettering.activate()}
+            tooltip:"文字工具 "+ShortcutSettings.bindings.textTool}
         IconButton {objectName:"eyedropperTool";width:26;height:26;glyph:"eyedropper";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && PaintClient.eyedropperTool;onClicked:{PaintClient.activateEyedropper();root.focusCanvas()} tooltip:"吸色 I · Alt 临时吸色"}
         Rectangle {width:24;height:1;color:Theme.toolDivider;anchors.horizontalCenter:parent.horizontalCenter}
         IconButton {objectName:"undoTool";width:26;height:26;glyph:"undo";enabled:root.resizeEditor?root.resizeEditor.canUndo:!PaintClient.liquifyActive && PaintClient.undoDepth>0 && !PaintClient.drawing;onClicked:if(root.resizeEditor)root.resizeEditor.undo();else PaintClient.undo();tooltip:"撤销 " + ShortcutSettings.bindings.undo}

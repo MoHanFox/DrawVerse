@@ -146,3 +146,29 @@ fn v2_masks_remain_readable_and_invalid_clipping_metadata_is_rejected() {
         }
     }
 }
+
+#[test]
+fn blend_ranges_undo_group_and_reopen() {
+    let mut d=Document::new(64,64).unwrap();
+    paint(&mut d,[0.,0.,1.,1.],30.);
+    let top=d.add_layer("red").unwrap();
+    paint(&mut d,[1.,0.,0.,1.],30.);
+    let group=d.group_layer(top,"group").unwrap();
+    let before=d.snapshot().pixel(32,32);
+    let mut ranges=[0;9];
+    ranges[1]=200 | (220<<8);
+    d.set_blending(group,BlendMode::Normal,0.75,0.8,ranges).unwrap();
+    let after=d.snapshot().pixel(32,32);
+    assert_ne!(before,after);
+    assert!(d.undo().unwrap());
+    assert_eq!(d.snapshot().pixel(32,32),before);
+    assert!(d.redo().unwrap());
+    assert_eq!(d.snapshot().pixel(32,32),after);
+    let temp=tempfile::tempdir().unwrap();
+    let path=temp.path().join("ranges.ora");
+    let token=CancellationToken::default();
+    save(&path,&d.snapshot(),group,options(Format::OpenRaster),&token).unwrap();
+    let reopened=load(&path,&token).unwrap();
+    assert_eq!(reopened.layer(reopened.active_layer()).unwrap().appearance().advanced,ranges);
+    assert_eq!(reopened.snapshot().pixel(32,32),after);
+}

@@ -1,6 +1,7 @@
 #include "color/ColorWheelItem.h"
 #include "platform/InteractionTrace.h"
 #include <QPainter>
+#include <QGuiApplication>
 #include <QMouseEvent>
 #include <QConicalGradient>
 #include <array>
@@ -8,6 +9,16 @@
 #include <cmath>
 
 namespace {
+// OKLab L, from encoded sRGB. Equal HSV value does not imply equal lightness.
+double lightness(const QColor &color) {
+    const auto linear=[](double v) {
+        return v<=.04045?v/12.92:std::pow((v+.055)/1.055,2.4);
+    };
+    const double r=linear(color.redF()),g=linear(color.greenF()),b=linear(color.blueF());
+    return .2104542553*std::cbrt(.4122214708*r+.5363325363*g+.0514459929*b)
+         + .7936177850*std::cbrt(.2119034982*r+.6806995451*g+.1073969566*b)
+         - .0040720468*std::cbrt(.0883024619*r+.2817188376*g+.6299787005*b);
+}
 constexpr int resolution=256;
 const QPointF a{.80,0}, b{-.40,-.692820323}, c{-.40,.692820323};
 std::array<qreal,3> barycentric(QPointF p) {
@@ -86,14 +97,44 @@ void ColorWheelItem::paint(QPainter *painter) {
         painter->setPen(QPen(Qt::white,1.6)); painter->drawEllipse(at,4.5,4.5);
     }
 }
-void ColorWheelItem::pick(QPointF point) {
+QColor ColorWheelItem::shiftHue(QColor source,qreal hue,bool lock) {
+    if(!source.isValid() || !std::isfinite(hue))return source;
+    hue=std::clamp(hue,0.,1.);
+    if(!lock) {
+        endHueDrag();
+        return QColor::fromHsvF(hue,source.hsvSaturationF(),source.valueF(),source.alphaF());
+    }
+    if(!m_anchor.isValid()) {
+        m_anchor=source;
+        m_lightness=lightness(source);
+    }
+    // Use the original saturation throughout a drag, even after gamut clipping.
+    const double s=m_anchor.hsvSaturationF();
+    const auto at=[&](double sat,double v){return QColor::fromHsvF(hue,sat,v,m_anchor.alphaF());};
+    if(s==0 || m_lightness==0)return at(s,m_anchor.valueF());
+    const bool relax=lightness(at(s,1))<m_lightness;
+    const auto candidate=[&](double t){return relax?at(s*(1-t),1):at(s,t);};
+    double lo=0,hi=1;
+    for(int i=0;i<16;++i) {
+        const double mid=(lo+hi)*.5;
+        if(lightness(candidate(mid))<m_lightness)lo=mid;
+        else hi=mid;
+    }
+    return candidate((lo+hi)*.5);
+}
+void ColorWheelItem::pickHue(qreal hue) {
+    const auto next=shiftHue(m_color,hue,QGuiApplication::keyboardModifiers().testFlag(Qt::ControlModifier));
+    pickHsv(hue,next.hsvSaturationF(),next.valueF());
+}
+void ColorWheelItem::pick(QPointF point,bool lock) {
     const qreal radius=(std::min(width(),height())-6)/2;
     if(radius<=0) return;
     const QPointF p=(point-QPointF(width()/2,height()/2))/radius;
     QColor color;
     if(m_ring) {
         m_hue=std::fmod(-std::atan2(p.y(),p.x())/(2*3.141592653589793)+1,1);
-        color=QColor::fromHsvF(m_hue,m_color.hsvSaturationF(),m_color.valueF());
+        color=shiftHue(m_color,m_hue,lock);
+        emit hueGesture(lock?2:1);
     } else {
         const auto uv=barycentric(nearestTriangle(p));
         const qreal value=std::clamp(uv[0]+uv[1],qreal(0),qreal(1));
@@ -104,6 +145,13 @@ void ColorWheelItem::pick(QPointF point) {
 void ColorWheelItem::mousePressEvent(QMouseEvent *event) {
     const QPointF p=event->position()-QPointF(width()/2,height()/2);
     m_ring=std::hypot(p.x(),p.y())>(std::min(width(),height())-6)*.425;
-    pick(event->position()); event->accept();
+    endHueDrag();
+    pick(event->position(),event->modifiers().testFlag(Qt::ControlModifier)); event->accept();
 }
-void ColorWheelItem::mouseMoveEvent(QMouseEvent *event) { pick(event->position()); event->accept(); }
+void ColorWheelItem::mouseUngrabEvent() {
+    if(m_ring)emit hueGesture(0);
+    m_ring=false;
+    endHueDrag();
+}
+void ColorWheelItem::mouseReleaseEvent(QMouseEvent *event) { mouseUngrabEvent(); event->accept(); }
+void ColorWheelItem::mouseMoveEvent(QMouseEvent *event) { pick(event->position(),event->modifiers().testFlag(Qt::ControlModifier)); event->accept(); }

@@ -21,6 +21,12 @@ Item {
     readonly property var paths: ({
         copyLayers: "M8 8H21V21H8ZM4 16H3V3H16V5",
         cutLayers: "M8 7A3 3 0 1 1 2 7A3 3 0 1 1 8 7ZM8 17A3 3 0 1 1 2 17A3 3 0 1 1 8 17ZM7 9L21 20M7 15L21 4",
+        typeLeft:"M3 4H21M3 9H15M3 14H21M3 19H12",
+        typeCenter:"M3 4H21M6 9H18M3 14H21M7 19H17",
+        typeRight:"M3 4H21M9 9H21M3 14H21M12 19H21",
+        typeTop:"M3 3H21M8 7V21M16 7V16",
+        typeMiddle:"M2 12H22M8 3V21M16 6V18",
+        typeBottom:"M3 21H21M8 3V17M16 8V17",
         typeTool: "M4 7V4H20V7M12 4V20M8 20H16",
         layoutGrid: "M2 4H22V20H2ZM9 4V20M9 11H22",
         pathBlur: "M3 5A2 2 0 1 0 7 5A2 2 0 1 0 3 5ZM5 7Q6 19 21 16M16 12L21 16L17 21",

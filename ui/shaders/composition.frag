@@ -11,6 +11,9 @@ layout(std140,binding=0) uniform Parameters {
     layout(offset=224) vec4 adjustmentSettings;
     vec4 adjustmentMode; // enabled, LUT/HSL, reserved
     ivec4 page; // document origin and reusable work extent
+    uvec4 blendFlags;
+    uvec4 sourceRanges;
+    uvec4 backdropRanges;
 };
 layout(binding=1) uniform sampler2D backdrop;
 layout(binding=2) uniform sampler2D atlas;
@@ -257,6 +260,40 @@ vec4 rasterSample(ivec2 point){
     if(adjustmentMode.x>0.0 && adjustmentMode.y>=3.0)return previewBlur(point);
     return adjustSource(sampleSource(point,sourceInfo,sourceOrigin.xy,sourceMap));
 }
+float splitEdge(float x,float lo,float hi){
+    return lo==hi?step(lo,x+0.0001):clamp((x-lo)/(hi-lo),0.0,1.0);
+}
+float blendRange(vec4 pixel,uvec4 words){
+    if(pixel.a==0.0 || all(equal(words,uvec4(0))))return 1.0;
+    vec3 v=clamp(pixel.rgb/pixel.a,0.0,1.0);
+    vec3 rgb=255.0*vec3(adjustEncode(v.r),adjustEncode(v.g),adjustEncode(v.b));
+    vec4 values=vec4(dot(rgb,vec3(.299,.587,.114)),rgb);
+    float weight=1.0;
+    for(int i=0;i<4;++i){
+        uint w=words[i];
+        if(w==0u)continue;
+        weight*=splitEdge(values[i],float(w&255u),float((w>>8)&255u))
+               *splitEdge(255.0-values[i],float(w>>24),float((w>>16)&255u));
+    }
+    return weight;
+}
+vec4 finishBlend(vec4 s,vec4 d,vec4 result){
+    uint disabled=blendFlags.x&7u;
+    if(disabled==7u)return d;
+    if(blendFlags.y!=0u)
+        result=pixelMix(d,result,blendRange(s,sourceRanges)*blendRange(d,backdropRanges));
+    if(disabled!=0u && result.a>0.0){
+        vec3 prior=d.a>0.0?d.rgb/d.a:vec3(0);
+        result.rgb=clamp(mix(result.rgb,prior*result.a,notEqual(uvec3(disabled)&uvec3(1,2,4),uvec3(0))),0.0,result.a);
+    }
+    return result;
+}
+vec4 compositeLayer(vec4 s,vec4 d,ivec2 point){
+    vec4 under=d;
+    if((blendFlags.x&24u)!=0u)under=pixelMix(d,vec4(0),s.a*factors.z);
+    precise vec4 weighted=s*factors.x;
+    return finishBlend(s,d,blend(weighted,under,sourceOrigin.z,point,uint(sourceOrigin.w)));
+}
 void main(){
     if(factors.w>4.5){
         ivec2 p=ivec2(uv*vec2(page.zw))+page.xy;vec4 d=texelFetch(backdrop,p-page.xy,0);
@@ -265,17 +302,17 @@ void main(){
         precise vec4 s=raster?rasterSample(p):texelFetch(sourceMap,p-page.xy,0);
         precise float mask=1.0-(factors.y>0.0?maskSample(p)*factors.y:0.0);
         if(op==8 || op==9){color=s*mask;return;}
-        if(op==6 || op==13){if(op==6)s*=mask;s*=factors.x;color=blend(s,d,sourceOrigin.z,p,uint(sourceOrigin.w));return;}
-        if(op==7){color=all(equal(d,s))?d:pixelMix(d,s,factors.x*mask);return;}
+        if(op==6 || op==13){if(op==6)s*=mask;color=compositeLayer(s,d,p);return;}
+        if(op==7){color=all(equal(d,s))?d:finishBlend(s,d,pixelMix(d,s,factors.x*mask));return;}
         float coverage=maskOrigin.z!=0?texelFetch(coverageMap,p-page.xy,0).a:1.0;
         if(op==12){
             if(all(equal(d,s))){color=d;return;}
             vec4 c=s.a==0.0?vec4(0):vec4((s.rgb/s.a)*d.a,d.a);
             precise float amount=factors.x*mask*coverage;
-            color=pixelMix(d,c,amount);return;
+            color=finishBlend(s,d,pixelMix(d,c,amount));return;
         }
         if(d.a==0.0){color=d;return;}
-        s*=mask;vec4 next;
+        s*=mask;vec4 original=s;vec4 next;
         if(sourceOrigin.z==0){
             float remaining=1.0-s.a*factors.x;
             next=vec4(min(d.rgb*remaining+s.rgb*factors.x*d.a,vec3(d.a)),d.a);
@@ -283,7 +320,7 @@ void main(){
             vec4 opaque=vec4(clamp(d.rgb/d.a,0.0,1.0),1);
             s*=factors.x;next=blend(s,opaque,sourceOrigin.z,p,uint(sourceOrigin.w))*d.a;
         }
-        color=pixelMix(d,next,coverage);return;
+        color=finishBlend(original,d,pixelMix(d,next,coverage));return;
     }
     if(factors.w>3.5){ivec2 p=ivec2(uv*vec2(page.zw))+page.xy;vec4 s=texelFetch(atlas,p-page.xy,0);color=s+texelFetch(backdrop,p-page.xy,0)*(1.0-s.a);return;}
     if(factors.w>1.5){color=vec4(0);return;}
@@ -292,8 +329,7 @@ void main(){
         precise vec4 s=rasterSample(point);
         precise float hidden=factors.y>0.0?maskSample(point)*factors.y:0.0;
         s*=1.0-hidden;
-        s*=factors.x;
-        color=blend(s,texelFetch(backdrop,point-page.xy,0),sourceOrigin.z,point,uint(sourceOrigin.w));
+        color=compositeLayer(s,texelFetch(backdrop,point-page.xy,0),point);
     }else{
         ivec2 outputPoint=ivec2(uv*vec2(dimensions.zw));
         // Axis tables are prepared using the CPU reference's f64 pixel-center

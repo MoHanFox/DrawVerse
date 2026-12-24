@@ -319,7 +319,7 @@ impl Document {
             layer.parent = parent;
         }
         if layers.iter().any(|l| {
-            l.is_image()
+            (l.is_image() && l.text_source().is_none()) || l.appearance.advanced != [0;9]
                 || l.mask && !l.mask_linked && !Self::resident_mask_is_identity(l)
                 || l.appearance.blend == crate::BlendMode::Dissolve
         }) || !Self::resident_foreground_is_normal(context, end)
@@ -362,6 +362,8 @@ impl Document {
         mut layers: Vec<Layer>,
         [l, t, r, b]: [i64; 4],
     ) -> Option<Arc<LiquifyPreviewSource>> {
+        // Blend If and channel isolation depend on the live backdrop.
+        if context.iter().any(|l|l.appearance.advanced != [0;9]) {return None;}
         // Retain off-canvas pixels and one transparent guard pixel on every edge.
         let width = r - l + 2;
         let height = b - t + 2;

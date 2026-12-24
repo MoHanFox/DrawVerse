@@ -142,7 +142,7 @@ Rectangle {
                             HoverHandler { id: tabHover }
                             // Only the top corners round; the active tab joins its content.
                             Rectangle {anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom;height:parent.radius;color:parent.color}
-                            Text { id:label; anchors.centerIn: parent; text: Workspace.panelDefinition(modelData).title; color: root.selected===modelData ? "#eeeeee" : Theme.muted; font.pixelSize: 9 }
+                            Text { id:label; anchors.centerIn: parent; text: Workspace.panelDefinition(modelData).title; color: root.selected===modelData ? "#eeeeee" : Theme.muted; font.pixelSize:Theme.controlSize }
                             Rectangle {anchors.bottom:parent.bottom;width:parent.width;height:2;color:Theme.accent;visible:root.tabDragPanel.length>0 && root.tabDropTarget===modelData && root.tabDragPanel!==modelData}
                             MouseArea {
                                 objectName:"panelTabGrip:"+modelData

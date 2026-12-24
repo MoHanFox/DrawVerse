@@ -215,9 +215,9 @@ ColumnLayout {
     PanelRowModel {id:visibleBrushRows}
     RowLayout {
         Layout.fillWidth:true
-        Label {id:valueCaption; text:"大小";color:Theme.text;font.pixelSize:9;Layout.fillWidth:true}
+        Label {id:valueCaption; text:"大小";color:Theme.text;font.pixelSize:Theme.controlSize;Layout.fillWidth:true}
         CompactSpinBox {scrubLabel: valueCaption; objectName:"libraryBrushSize";from:1;to:2000;editable:true;implicitWidth:76;implicitHeight:20;value:Math.round(root.library.radius*2);onValueModified:root.library.radius=value/2}
-        Label {text:"px";color:Theme.muted;font.pixelSize:8}
+        Label {text:"px";color:Theme.muted;font.pixelSize:Theme.captionSize}
     }
     MappedSlider {objectName:"brushLibrarySizeSlider";Layout.fillWidth:true;from:1;to:2000;exponential:true;value:root.library.radius*2;onMoved:root.library.radius=editedValue/2}
     component SectionRule: Rectangle {
@@ -314,7 +314,7 @@ ColumnLayout {
             Icon {visible:modelData.kind==="group";name:"folder";x:16;y:6;width:13;height:13;color:Theme.text}
             Icon {visible:modelData.kind==="group";x:2;y:7;width:11;height:11;name:"down";rotation:root.isGroupCollapsed(modelData.id)?-90:0;color:Theme.muted}
             MouseArea {objectName:"brushGroupToggle:"+modelData.id;z:2;visible:modelData.kind==="group";x:0;width:33;height:25;onClicked:root.toggleGroup(modelData.id)}
-            Text {visible:modelData.kind!=="group" && !inlineName.visible;x:6;y:32;width:parent.width-x-6;textFormat:Text.PlainText;text:root.presetById(modelData.id).name||"";color:Theme.text;font.pixelSize:9;elide:Text.ElideRight}
+            Text {visible:modelData.kind!=="group" && !inlineName.visible;x:6;y:32;width:parent.width-x-6;textFormat:Text.PlainText;text:root.presetById(modelData.id).name||"";color:Theme.text;font.pixelSize:Theme.controlSize;elide:Text.ElideRight}
             MouseArea {
                 anchors.fill:parent;acceptedButtons:Qt.LeftButton|Qt.RightButton
                 preventStealing:true

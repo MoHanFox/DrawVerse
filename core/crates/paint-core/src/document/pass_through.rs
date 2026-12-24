@@ -1,5 +1,43 @@
 use super::*;
 
+// Thresholds are display-space 8-bit values, pixels are premultiplied linear.
+fn ramp(word:u32,p:Pixel,channel:usize)->f32 {
+    if word==0 || p.alpha()==0. {return 1.;}
+    let rgba=p.components();
+    let encode=|i:usize| {
+        let v=(rgba[i]/p.alpha()).clamp(0.,1.);
+        255.*if v<=0.0031308 {12.92*v} else {1.055*v.powf(1./2.4)-0.055}
+    };
+    let x=if channel==0 {0.299*encode(0)+0.587*encode(1)+0.114*encode(2)}else{encode(channel-1)};
+    let [a,b,c,d]=word.to_le_bytes().map(f32::from);
+    let edge=|v:f32,lo:f32,hi:f32| if lo==hi {if v+0.0001>=lo {1.}else{0.}}else{((v-lo)/(hi-lo)).clamp(0.,1.)};
+    edge(x,a,b)*edge(255.-x,d,c)
+}
+fn finish(l:&Layer,src:Pixel,dst:Pixel,next:Pixel)->Result<Pixel> {
+    dst.finish_blending(l.appearance.advanced,src,next)
+}
+impl Pixel {
+pub fn finish_blending(self,opts:[u32;9],src:Pixel,next:Pixel)->Result<Pixel> {
+    let dst=self;
+    if opts==[0;9] {return Ok(next);}
+    let mut weight=1.;
+    for ch in 0..4 {
+        weight*=ramp(opts[1+ch*2],src,ch)*ramp(opts[2+ch*2],dst,ch);
+    }
+    let mut out=dst.mix(next,weight);
+    if opts[0]&7==7 {return Ok(dst);}
+    if opts[0]&7!=0 && out.alpha()>0. {
+        let mut rgb=out.components();
+        for i in 0..3 {
+            rgb[i]=if opts[0]&(1<<i)==0 {rgb[i]/out.alpha()}else if dst.alpha()>0. {dst.components()[i]/dst.alpha()}else{0.};
+            rgb[i]=rgb[i].clamp(0.,1.);
+        }
+        out=Pixel::from_straight(rgb)?;
+    }
+    Ok(out)
+}
+}
+
 pub(super) fn composite_samples(
     layers: &[Layer],
     samples: RowSamples<'_>,
@@ -12,6 +50,7 @@ pub(super) fn composite_samples(
             .map(|(l, v)| (l.id, v))
             .collect(),
         intrinsic: std::cell::RefCell::new(BTreeMap::new()),
+        deep:layers.iter().any(|l|l.appearance.advanced[0]&16!=0),
         children: BTreeMap::new(),
         masks: BTreeMap::new(),
         samples,
@@ -31,6 +70,7 @@ pub(super) fn composite_samples(
     renderer.stack(0, vec![Pixel::TRANSPARENT; samples.len()])
 }
 struct Rows<'a> {
+    deep:bool,
     shown: BTreeMap<u64, bool>,
     intrinsic: std::cell::RefCell<BTreeMap<u64, Vec<Pixel>>>,
     children: BTreeMap<u64, Vec<&'a Layer>>,
@@ -99,7 +139,7 @@ impl Rows<'_> {
                     let c = src.components();
                     Pixel::from_straight([c[0] / a, c[1] / a, c[2] / a, dst.alpha()])?
                 };
-                *dst = dst.mix(color, weight * mask * coverage);
+                *dst = finish(l,src,*dst,dst.mix(color, weight * mask * coverage))?;
             }
         } else {
             let source = self.source(l)?;
@@ -130,15 +170,31 @@ impl Rows<'_> {
                     )
                     .scaled(a)
                 };
-                *dst = dst.mix(next, *coverage);
+                *dst = finish(l,src,*dst,dst.mix(next, *coverage))?;
             }
         }
         Ok(())
+    }
+    // Deep knockout crosses isolated groups. Carry its alpha through each
+    // ancestor mask without treating the transparent hole as painted color.
+    fn holes(&self,parent:u64)->Result<Vec<f32>> {
+        let mut row=vec![0.;self.samples.len()];
+        for &child in self.children.get(&parent).into_iter().flatten() {
+            if !self.shown(child) || child.clipped {continue;}
+            let mut alpha=if child.appearance.advanced[0]&16!=0 {
+                self.raw(child)?.iter().map(|p|p.alpha()).collect::<Vec<_>>()
+            }else if child.group {self.holes(child.id)?}else{continue;};
+            for ((out,a),mask) in row.iter_mut().zip(alpha.drain(..)).zip(self.mask(child)?) {
+                *out+=(1.-*out)*a*child.properties.opacity*mask;
+            }
+        }
+        Ok(row)
     }
     fn stack(&self, parent: u64, mut output: Vec<Pixel>) -> Result<Vec<Pixel>> {
         let Some(children) = self.children.get(&parent) else {
             return Ok(output);
         };
+        let entry=children.iter().any(|l| l.appearance.advanced[0]&8!=0).then(||output.clone());
         let mut at = 0;
         while at < children.len() {
             let base = children[at];
@@ -161,24 +217,46 @@ impl Rows<'_> {
                 }
                 for ((dst, src), mask) in output.iter_mut().zip(after).zip(self.mask(base)?) {
                     if *dst != src {
-                        *dst = dst.mix(src, weight * mask);
+                        *dst = finish(base,src,*dst,dst.mix(src, weight * mask))?;
                     }
                 }
             } else {
+                if self.deep && base.group {
+                    for ((dst,hole),mask) in output.iter_mut().zip(self.holes(base.id)?).zip(self.mask(base)?) {
+                        *dst=dst.scaled(1.-hole*mask*weight);
+                    }
+                }
                 let mut source = self.source(base)?;
-                let coverage = vec![1.; self.samples.len()];
-                for clipped in &children[at + 1..end] {
-                    self.clipped(clipped, &mut source, &coverage)?;
+                let separate=base.appearance.advanced[0]&32!=0 && end>at+1;
+                let coverage=if separate {
+                    source.iter().map(|p|p.alpha()*weight).collect()
+                }else{vec![1.;self.samples.len()]};
+                if !separate {
+                    for clipped in &children[at+1..end] {
+                        self.clipped(clipped,&mut source,&coverage)?;
+                    }
                 }
                 for (i, (dst, src)) in output.iter_mut().zip(source).enumerate() {
-                    *dst = crate::blend_pixel(
+                    let under=match base.appearance.advanced[0]&24 {
+                        8=>entry.as_ref().unwrap()[i],
+                        16=>Pixel::TRANSPARENT,
+                        _=>*dst,
+                    };
+                    let backdrop=if base.appearance.advanced[0]&24==0 {*dst}else{dst.mix(under,src.alpha()*base.properties.opacity)};
+                    let next=crate::blend_pixel(
                         src.scaled(weight),
-                        *dst,
+                        backdrop,
                         base.appearance.blend,
                         self.samples.x(i),
                         self.y,
                         u64::from(base.appearance.dissolve_seed),
                     );
+                    *dst=finish(base,src,*dst,next)?;
+                }
+                if separate {
+                    for clipped in &children[at+1..end] {
+                        self.clipped(clipped,&mut output,&coverage)?;
+                    }
                 }
             }
             at = end;

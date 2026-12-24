@@ -20,8 +20,9 @@ pub const BLEND_MODES: u64 = 16;
 pub const GROUPS: u64 = 32;
 pub const DISSOLVE: u64 = 64;
 pub const CLIPPING: u64 = 128;
+pub const ADVANCED: u64 = 512;
 pub const FEATURES: u64 =
-    NORMAL | SELF_MASK | LINEAR_RGBA32F | FIXED_MASK | BLEND_MODES | GROUPS | DISSOLVE | CLIPPING;
+    NORMAL | SELF_MASK | LINEAR_RGBA32F | FIXED_MASK | BLEND_MODES | GROUPS | DISSOLVE | CLIPPING | ADVANCED;
 #[path = "composition_closures.rs"]
 mod closures;
 pub const MAX_NODES: usize = 4096;
@@ -169,6 +170,7 @@ pub struct Node {
     pub visible: bool,
     pub opacity: f32,
     pub fill: f32,
+    pub advanced: [u32; 9],
     pub offset: (i32, i32),
     pub white_extent: (u32, u32),
     pub first_tile: usize,
@@ -255,6 +257,17 @@ pub struct Operation {
 }
 
 impl Node {
+    fn finish(&self, dst: Pixel, src: Pixel, next: Pixel) -> Result<Pixel, PlanError> {
+        dst.finish_blending(self.advanced, src, next).map_err(|_| PlanError::Unsupported("advanced blending pixel"))
+    }
+    fn composite(&self, dst: Pixel, src: Pixel, x: u32, y: u32) -> Result<Pixel, PlanError> {
+        let under = if self.advanced[0] & 24 != 0 {
+            dst.mix(Pixel::TRANSPARENT, src.alpha() * self.opacity)
+        } else { dst };
+        let next = blend_pixel(src.scaled(self.opacity * self.fill), under, self.blend, x, y, u64::from(self.dissolve_seed));
+        self.finish(dst, src, next)
+    }
+
     // During compilation tile_count is the source count, before transport
     // filters out unused tiles. Keep the public node tree and IDs unchanged.
     fn empty_raster(&self) -> bool {
@@ -265,6 +278,7 @@ impl Node {
         self.kind == NodeKind::Group
             && self.blend == BlendMode::PassThrough
             && self.opacity == 1.
+            && self.advanced == [0; 9]
             && self.fill == 1.
             && self.mask.is_none_or(|i| {
                 !nodes[i].visible || (nodes[i].tile_count == 0 && nodes[i].white_extent == (0, 0))
@@ -381,7 +395,15 @@ pub fn estimate(layers: &[Layer], limits: Limits) -> Result<(usize, usize), Plan
     for layer in layers {
         if (layer.is_group() && limits.features & GROUPS == 0)
             || (layer.is_clipped() && limits.features & CLIPPING == 0)
-            || layer.is_image()
+            // Editable text already owns transformed display tiles. The placed
+            // source is only needed to re-edit it, never uploaded to the atlas.
+            || (layer.is_image() && layer.text_source().is_none())
+            || (layer.appearance().advanced != [0; 9]
+                && (limits.features & ADVANCED == 0
+                    || layer.is_mask()
+                    // Nested knockouts require an additional ancestor surface.
+                    || (layer.appearance().advanced[0] & 24 != 0 && layer.parent_id() != 0)
+                    || (layer.appearance().advanced[0] & 32 != 0 && layers.iter().any(Layer::is_clipped))))
             || (layer.appearance().blend != BlendMode::Normal
                 && (layer.is_mask()
                     || limits.features & BLEND_MODES == 0
@@ -466,7 +488,7 @@ pub fn prepare(
             previous = parent;
         }
         let visible =
-            layer.properties().visible && layer.properties().opacity * layer.appearance().fill > 0.;
+            layer.properties().visible && layer.properties().opacity > 0. && (layer.appearance().fill > 0. || layer.appearance().advanced[0] & 24 != 0);
         nodes.push(Node {
             clipped: layer.is_clipped(),
             dissolve_seed: layer.appearance().dissolve_seed,
@@ -485,10 +507,11 @@ pub fn prepare(
             visible: visible && owner_visible,
             opacity: layer.properties().opacity,
             fill: layer.appearance().fill,
+            advanced: layer.appearance().advanced,
             offset: (layer.appearance().offset_x, layer.appearance().offset_y),
             white_extent: layer.white_extent(),
             first_tile: 0,
-            tile_count: layer.retained_tile_count(),
+            tile_count: layer.tile_count(),
         });
     }
     for (i, layer) in layers.iter().enumerate().filter(|(_, l)| l.is_mask()) {
@@ -577,6 +600,7 @@ pub fn prepare(
         node.tile_count = tiles.len() - node.first_tile;
     }
     let required_features = if grouped { GROUPS } else { 0 }
+        | if layers.iter().any(|l| l.appearance().advanced != [0; 9]) { ADVANCED } else { 0 }
         | if clipped { CLIPPING } else { 0 }
         | if dissolve { DISSOLVE } else { 0 }
         | if layers
@@ -692,28 +716,17 @@ impl Plan {
                                 | OperationKind::ClipInfluence
                         ) {
                             let coverage = op.coverage.map_or(1., |i| surfaces[i as usize].alpha());
-                            clip_pixel(source, before, node, mask, coverage, x, y)
+                            let next = clip_pixel(source, before, node, mask, coverage, x, y);
+                            node.finish(before, if kind == OperationKind::ClipInfluence { source } else { source.scaled(mask) }, next)?
                         } else if kind == OperationKind::Influence {
                             if before == source {
                                 before
                             } else {
-                                before.mix(source, node.opacity * node.fill * mask)
+                                node.finish(before, source, before.mix(source, node.opacity * node.fill * mask))?
                             }
                         } else {
-                            blend_pixel(
-                                source
-                                    .scaled(if kind == OperationKind::ApplyPrepared {
-                                        1.
-                                    } else {
-                                        mask
-                                    })
-                                    .scaled(node.opacity * node.fill),
-                                before,
-                                node.blend,
-                                x,
-                                y,
-                                u64::from(node.dissolve_seed),
-                            )
+                            let src = if kind == OperationKind::ApplyPrepared { source } else { source.scaled(mask) };
+                            node.composite(before, src, x, y)?
                         }
                     }
                 };
@@ -729,14 +742,7 @@ impl Plan {
             if let Some(mask) = node.mask.map(|i| &self.nodes[i]).filter(|m| m.visible) {
                 source = source.scaled(1. - self.sample(mask, x, y)?.alpha() * mask.opacity);
             }
-            result = blend_pixel(
-                source.scaled(node.opacity * node.fill),
-                result,
-                node.blend,
-                x,
-                y,
-                u64::from(node.dissolve_seed),
-            );
+            result = node.composite(result, source, x, y)?;
         }
         Ok(result)
     }

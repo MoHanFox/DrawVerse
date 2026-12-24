@@ -169,7 +169,7 @@ ApplicationWindow {
             color: Theme.background
         }
     }
-    font.pixelSize: 10
+    font.pixelSize:Theme.bodySize
     palette.window: Theme.surface
     palette.windowText: Theme.text
     palette.base: Theme.background
@@ -530,7 +530,7 @@ ApplicationWindow {
                     Action { objectName:"adjustHsvAction";shortcut: ShortcutSettings.bindings.hsv;text:"色相/饱和度/明度…";enabled:root.canAdjustImage;onTriggered:adjustmentWindow.openFor(2) }
                 }
                 MenuRule {}
-            Action {objectName:"liquifyAction";text:"液化…"; icon.name: "liquify";enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy);onTriggered:PaintClient.beginLiquify()}
+            Action {objectName:"liquifyAction";shortcut:ShortcutSettings.bindings.liquify;text:"液化…"; icon.name: "liquify";enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy);onTriggered:{if(root.canvas && root.canvas.typeEditor)root.canvas.typeEditor.leave();PaintClient.beginLiquify()}}
             MenuRule {}
             GlassMenu {
                 objectName: "filterBlurSubmenu"

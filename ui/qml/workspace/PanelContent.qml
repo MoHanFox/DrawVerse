@@ -73,7 +73,11 @@ Item {
                                 Layout.fillWidth: true; Layout.minimumWidth: 24
                                 axis:index;hue:wheel.hue;saturation:wheel.saturation;brightness:wheel.value
                                 value:index===0?wheel.hue:index===1?wheel.saturation:wheel.value
-                                onMoved:wheel.pickHsv(index===0?value:wheel.hue,index===1?value:wheel.saturation,index===2?value:wheel.value)
+                                ToolTip.delay:500
+                                ToolTip.visible:index===0 && hovered && !pressed
+                                ToolTip.text:"按住 Ctrl 保持视觉明度"
+                                onPressedChanged:if(index===0 && !pressed){wheel.endHueDrag();Workspace.hueDrag=0}
+                                onMoved:if(index===0){wheel.pickHue(value);if(pressed)Workspace.hueDrag=wheel.locked?2:1}else wheel.pickHsv(wheel.hue,index===1?value:wheel.saturation,index===2?value:wheel.value)
                             }
                             CompactSpinBox {scrubLabel: valueCaption;
                                 objectName:"hsvValue:"+modelData
@@ -81,7 +85,7 @@ Item {
                                 from:0;to:index===0?360:100;editable:true
                                 value:Math.round((index===0?wheel.hue:index===1?wheel.saturation:wheel.value)*to)
 
-                                onValueModified:wheel.pickHsv(index===0?value/360:wheel.hue,index===1?value/100:wheel.saturation,index===2?value/100:wheel.value)
+                                onValueModified:if(index===0){wheel.endHueDrag();wheel.pickHue(value/360);wheel.endHueDrag()}else wheel.pickHsv(wheel.hue,index===1?value/100:wheel.saturation,index===2?value/100:wheel.value)
                             }
                         }
                     }
@@ -90,6 +94,19 @@ Item {
             ColorWheel {
                 id:wheel;objectName:"colorWheel"
                 Layout.fillWidth:true;Layout.fillHeight:true;Layout.preferredHeight:145;Layout.minimumHeight:100;Layout.maximumHeight:190
+                onHueGesture:state=>Workspace.hueDrag=state
+                onVisibleChanged:if(!visible)Workspace.hueDrag=0
+                HoverHandler {id:ringHover}
+                ToolTip.delay:500
+                ToolTip.visible:ringHover.hovered && !Workspace.hueDrag && inRing
+                ToolTip.text:"按住 Ctrl 保持视觉明度"
+                readonly property bool inRing:{
+                    const p=ringHover.point.position
+                    const d=Math.hypot(p.x-width/2,p.y-height/2)
+                    const r=(Math.min(width,height)-6)/2
+                    return d>=r*.85 && d<=r
+                }
+                Icon {name:"layerLock";anchors.right:parent.right;width:16;height:16;color:Theme.primaryButton;visible:Workspace.hueDrag===2}
                 color:PaintClient.brushColor;onPicked:color=>PaintClient.brushColor=color
             }
             GridLayout {

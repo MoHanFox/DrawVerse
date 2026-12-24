@@ -16,9 +16,10 @@ TextField {
     text: Number(value).toFixed(decimals)
     rightPadding: unit.length ? 24 : 6; leftPadding: 6
     validator: DoubleValidator {bottom: root.from; top: root.to; decimals: root.decimals; locale: "C"}
-    background: Rectangle {color: "#222325"; radius: 3; border.color: root.activeFocus ? Theme.accent : "#484a4c"}
+    background: Rectangle {color: Theme.field; radius: 4; border.color: root.activeFocus ? Theme.primaryButton : Theme.controlEdge}
     Label {anchors.right: parent.right; anchors.rightMargin: 7; anchors.verticalCenter: parent.verticalCenter; text: root.unit; color: Theme.muted}
     onTextEdited: if(acceptableInput) edited(Math.max(from,Math.min(to,Number(text))))
+    onActiveFocusChanged: if(!activeFocus) text=Number(value).toFixed(decimals)
     onEditingFinished: {if(acceptableInput) edited(Number(text)); text=Number(value).toFixed(decimals)}
     onValueChanged: if(!activeFocus) text=Number(value).toFixed(decimals)
 }

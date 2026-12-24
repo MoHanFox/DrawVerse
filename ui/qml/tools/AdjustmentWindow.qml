@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
 import "../windows"
+import "../preferences"
 import "../controls"
 import "../brushes"
 import "../theme"
@@ -13,9 +14,10 @@ PanelWindow {
     flags: Qt.Dialog | Qt.FramelessWindowHint
     modality: Qt.NonModal
     color: "transparent"
-    readonly property int preferredHeight: kind===0?380:kind===1?340:280
-    width: 330; height: preferredHeight
-    minimumWidth: 330; maximumWidth: 330
+    readonly property int preferredHeight: kind===0?380:kind===1?430:280
+    readonly property int panelWidth:kind===1?370:330
+    width: panelWidth; height: preferredHeight
+    minimumWidth: panelWidth; maximumWidth: panelWidth
     minimumHeight: preferredHeight; maximumHeight: preferredHeight
     property int kind: 0
     property int channel: 0
@@ -87,7 +89,7 @@ PanelWindow {
     Rectangle {x:0;y:28;width:parent.width;height:parent.height-28;color:Theme.surface}
     Rectangle {
         id:titleBar;x:0;y:0;width:parent.width;height:28;color:Theme.floatingPanelBar
-        Label {anchors.left:parent.left;anchors.leftMargin:12;anchors.verticalCenter:parent.verticalCenter;text:root.title;color:Theme.text;font.pixelSize:9}
+        Label {anchors.left:parent.left;anchors.leftMargin:12;anchors.verticalCenter:parent.verticalCenter;text:root.title;color:Theme.text;font.pixelSize:Theme.controlSize}
         MouseArea {
             objectName:"adjustmentTitleDrag";anchors.fill:parent;anchors.rightMargin:32;preventStealing:true
             property point origin
@@ -131,9 +133,9 @@ PanelWindow {
             Layout.fillWidth:true;spacing:6
             CompactCheckBox {text:"预览";checked:root.preview;enabled:root.ending===0;onToggled:root.preview=checked}
             Item {Layout.fillWidth:true}
-            Button {text:"重置";implicitWidth:62;implicitHeight:28;font.pixelSize:10;enabled:root.ending===0;onClicked:root.reset()}
-            Button {objectName:"adjustmentCancel";text:"取消";implicitWidth:62;implicitHeight:28;font.pixelSize:10;onClicked:{root.ending=3;root.process()}}
-            Button {objectName:"adjustmentApply";text:PaintClient.adjustmentBusy && root.ending===2?"应用中…":"确定";implicitWidth:62;implicitHeight:28;font.pixelSize:10;enabled:root.ending===0;onClicked:{root.ending=2;root.dirty=true;root.process()}}
+            SettingsButton {text:"重置";flatAction:true;Layout.preferredWidth:66;Layout.preferredHeight:28;enabled:root.ending===0;onClicked:root.reset()}
+            SettingsButton {objectName:"adjustmentCancel";text:"取消";enabled:root.ending===0;Layout.preferredWidth:66;Layout.preferredHeight:28;onClicked:{root.ending=3;root.process()}}
+            SettingsButton {objectName:"adjustmentApply";text:PaintClient.adjustmentBusy && root.ending===2?"应用中…":"确定";primary:true;Layout.preferredWidth:66;Layout.preferredHeight:28;enabled:root.ending===0;onClicked:{root.ending=2;root.dirty=true;root.process()}}
         }
     }
 }

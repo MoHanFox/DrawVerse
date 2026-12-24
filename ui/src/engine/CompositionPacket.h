@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <QMap>
 #include "paint_api.h"
 #include <QByteArray>
@@ -76,6 +77,7 @@ struct CompositionPacket {
     PaintCompositionInfo info{};
     quint64 transportReadTiles=0;
     QVector<PaintCompositionNode> nodes;
+    QVector<std::array<quint32,9>> ranges;
     QVector<PaintCompositionOperation> operations;
     int surfaceCount=2,outputSurface=0;
     QVector<PaintCompositionTile> tiles;

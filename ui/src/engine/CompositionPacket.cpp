@@ -77,7 +77,7 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
            quint64(view.pixels.width())*view.pixels.height()>CompositionBudget::viewPixels()){
             fallback=QStringLiteral("CPU: composition extent/LOD budget");return {};
         }
-        auto request=dto<PaintCompositionRequest>();request.version=1;request.features=PAINT_COMPOSITION_NORMAL|PAINT_COMPOSITION_SELF_MASK|PAINT_COMPOSITION_LINEAR_RGBA32F|PAINT_COMPOSITION_FIXED_MASK|PAINT_COMPOSITION_BLEND_MODES|PAINT_COMPOSITION_GROUPS|PAINT_COMPOSITION_DISSOLVE|PAINT_COMPOSITION_CLIPPING;
+        auto request=dto<PaintCompositionRequest>();request.version=1;request.features=PAINT_COMPOSITION_NORMAL|PAINT_COMPOSITION_SELF_MASK|PAINT_COMPOSITION_LINEAR_RGBA32F|PAINT_COMPOSITION_FIXED_MASK|PAINT_COMPOSITION_BLEND_MODES|PAINT_COMPOSITION_GROUPS|PAINT_COMPOSITION_DISSOLVE|PAINT_COMPOSITION_CLIPPING|PAINT_COMPOSITION_ADVANCED;
         request.viewport=dto<PaintViewport>();request.viewport.enabled=1;request.viewport.document_generation=view.generation;
         request.viewport.x=view.region.x();request.viewport.y=view.region.y();request.viewport.width=view.region.width();request.viewport.height=view.region.height();
         request.viewport.pixel_width=quint32(view.pixels.width());request.viewport.pixel_height=quint32(view.pixels.height());
@@ -117,6 +117,12 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         for(quint32 i=0;i<info.node_count;++i){
             auto node=dto<PaintCompositionNode>();const auto result=paint_session_composition_node(core,session,&info.key,i,&node);
             if(result!=PAINT_OK)return abandon(result);m_packet->nodes.append(node);
+            if(info.required_features & PAINT_COMPOSITION_ADVANCED){
+                std::array<quint32,9> words{};
+                const auto read=paint_session_composition_ranges(core,session,&info.key,i,words.data());
+                if(read!=PAINT_OK)return abandon(read);
+                m_packet->ranges.append(words);
+            }
         }
         if(info.required_features & (PAINT_COMPOSITION_GROUPS|PAINT_COMPOSITION_DISSOLVE|PAINT_COMPOSITION_CLIPPING)){
             const auto count=info.reserved[0],surfaces=info.reserved[1]>>32;const auto output=quint32(info.reserved[1]);

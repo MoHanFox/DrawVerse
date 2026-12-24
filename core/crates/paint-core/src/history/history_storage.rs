@@ -564,16 +564,22 @@ fn decode_layer_depth<R: Read>(r: &mut CheckedReader<R>, depth: usize) -> Result
 fn appearance(w: &mut impl Write, a: crate::LayerAppearance) -> io::Result<()> {
     put_u32(w, a.fill.to_bits())?;
     put_u32(w, a.dissolve_seed)?;
-    put_u32(w, a.blend as u32)?;
+    let extended=a.advanced != [0;9];
+    put_u32(w, a.blend as u32 | (u32::from(extended)<<31))?;
+    if extended {for v in a.advanced {put_u32(w,v)?;}}
     put_u32(w, a.locks)?;
     put_u32(w, a.offset_x as u32)?;
     put_u32(w, a.offset_y as u32)
 }
 fn read_appearance(r: &mut impl Read) -> Result<crate::LayerAppearance> {
+    let fill=f32::from_bits(u32_value(r)?);
+    let dissolve_seed=u32_value(r)?;
+    let mode=u32_value(r)?;
+    let mut advanced=[0;9];
+    if mode>>31!=0 {for v in &mut advanced {*v=u32_value(r)?;}}
     let a = crate::LayerAppearance {
-        fill: f32::from_bits(u32_value(r)?),
-        dissolve_seed: u32_value(r)?,
-        blend: crate::BlendMode::from_id(u32_value(r)?).map_err(|_| invalid())?,
+        fill,dissolve_seed,advanced,
+        blend: crate::BlendMode::from_id(mode & 0x7fffffff).map_err(|_| invalid())?,
         locks: u32_value(r)?,
         offset_x: u32_value(r)? as i32,
         offset_y: u32_value(r)? as i32,

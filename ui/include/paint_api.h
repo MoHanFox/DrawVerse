@@ -16,7 +16,7 @@
 
 #define PAINT_ABI_MAJOR 1
 
-#define PAINT_ABI_MINOR 98
+#define PAINT_ABI_MINOR 101
 
 #define PAINT_ABI_PATCH 0
 
@@ -80,6 +80,8 @@
 #define PAINT_COMMAND_STROKE_TO 3
 
 #define PAINT_COMMAND_UNDO 6
+
+#define PAINT_COMPOSITION_ADVANCED 512
 
 #define PAINT_COMPOSITION_APPLY_PREPARED 10
 
@@ -523,6 +525,8 @@
 #define PAINT_HISTORY_SMUDGE 26
 
 #define PAINT_HISTORY_STROKE_SELECTION 53
+
+#define PAINT_HISTORY_TEXT_LAYER 62
 
 #define PAINT_HISTORY_TRUNCATED 19
 
@@ -1063,6 +1067,20 @@ typedef struct PaintSmudgeStrokeDesc {
   struct PaintStrokeDesc brush;
 } PaintSmudgeStrokeDesc;
 
+typedef struct PaintViewport {
+  uint32_t struct_size;
+  uint32_t view_id;
+  uint32_t enabled;
+  uint32_t reserved;
+  double x;
+  double y;
+  double width;
+  double height;
+  uint32_t pixel_width;
+  uint32_t pixel_height;
+  uint64_t document_generation;
+} PaintViewport;
+
 /**
  * ABI 1.16: single atomic fill; booleans are exactly 0 or 1, reserved fields zero.
  */
@@ -1380,20 +1398,6 @@ typedef struct PaintMovePreparationInfo {
   uint64_t layer_id;
   uint64_t source_id;
 } PaintMovePreparationInfo;
-
-typedef struct PaintViewport {
-  uint32_t struct_size;
-  uint32_t view_id;
-  uint32_t enabled;
-  uint32_t reserved;
-  double x;
-  double y;
-  double width;
-  double height;
-  uint32_t pixel_width;
-  uint32_t pixel_height;
-  uint64_t document_generation;
-} PaintViewport;
 
 typedef struct PaintCompositionRequest {
   uint32_t struct_size;
@@ -2509,6 +2513,33 @@ PaintStatus paint_session_bind_wet_tool(struct PaintCore *core,
                                         uint64_t *out_sequence);
 
 /**
+ * Read the flags and eight packed blend ranges for an exact publication.
+ * # Safety
+ * out must point to nine writable u32 words. Session lifetime rules apply.
+ */
+PaintStatus paint_session_blend_ranges(struct PaintCore *core,
+                                       struct PaintSession *session,
+                                       uint64_t publication,
+                                       uint64_t layer_id,
+                                       uint32_t *out);
+
+/**
+ * Null viewport commits one atomic edit. A viewport requests a transient preview.
+ * # Safety
+ * ranges must point to nine readable u32 words, out to a writable sequence.
+ * Non-null viewport must be initialized. Session lifetime rules apply.
+ */
+PaintStatus paint_session_blending(struct PaintCore *core,
+                                   struct PaintSession *session,
+                                   uint64_t layer_id,
+                                   uint32_t mode,
+                                   float opacity,
+                                   float fill,
+                                   const uint32_t *ranges,
+                                   const struct PaintViewport *viewport,
+                                   uint64_t *out);
+
+/**
  * Copy, validate and enqueue an atomic fill; no pixel work on the submitting thread.
  * # Safety
  * Caller must provide aligned, valid, nonoverlapping sized request and writable sequence.
@@ -2590,6 +2621,15 @@ PaintStatus paint_session_composition_operation(struct PaintCore *core,
                                                 const struct PaintCompositionKey *expected,
                                                 uint32_t index,
                                                 struct PaintCompositionOperation *out_operation);
+
+/**
+ * Write nine packed advanced blending words for one leased node.
+ */
+PaintStatus paint_session_composition_ranges(struct PaintCore *core,
+                                             struct PaintSession *handle,
+                                             const struct PaintCompositionKey *expected,
+                                             uint32_t index,
+                                             uint32_t *out);
 
 /**
  * Read a stable tile identity and local signed 64px coordinates, without IO.
@@ -2893,7 +2933,7 @@ PaintStatus paint_session_layer_name(struct PaintCore *core,
                                      uint64_t *required);
 
 /**
- * Read editable text for a placed layer in a specific publication.
+ * Read editable text. Three little-endian f64 values (x, y, vertical scale) precede UTF-8.
  * # Safety
  * Output buffers must be writable and nonoverlapping.
  */

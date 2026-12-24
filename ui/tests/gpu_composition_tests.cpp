@@ -7,6 +7,10 @@
 #include <QtTest>
 #include <QtEndian>
 #include <QQuickWindow>
+#include <QQmlComponent>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQuickTextDocument>
 #include <QSGRendererInterface>
 #include <QTemporaryDir>
 #include <QFile>
@@ -208,6 +212,104 @@ private slots:
         QCOMPARE(client.revision(),revision);
         QTRY_VERIFY(client.compositionPacket()->pixels==requestedPixels(*canvas,window));
         QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);
+    }
+    void advancedBlendingGpu(){
+        QTemporaryDir temp;
+        PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        client.newDocument(256,256);
+        QTRY_VERIFY(client.documentWidth()==256 && !client.layerEditBusy());
+        QQuickWindow window;
+        window.resize(384,384);
+        auto *canvas=new CanvasItem(window.contentItem());
+        canvas->setSize({384,384});canvas->setClient(&client);window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Direct3D11)QSKIP("D3D11 required");
+        QTRY_VERIFY(client.compositionPacket() && canvas->compositionStatistics()["adoptions"].toULongLong()>0);
+        auto center=[&](){const auto img=window.grabWindow();return img.pixelColor(img.width()/2,img.height()/2);};
+        QTRY_COMPARE(center(),QColor(Qt::white));
+        const auto id=client.activeLayer();
+        QVariantList words{1,0,0,0,0,0,0,0,0};
+        QVERIFY(client.configureBlending(id,0,1,1,words,true));
+        QVERIFY(client.compositionPacket() && client.compositionPacket()->preview);
+        QTRY_COMPARE(center(),QColor(Qt::cyan));
+        client.clearLayerBlendPreview();
+        QTRY_COMPARE(center(),QColor(Qt::white));
+        words[0]=2;
+        QVERIFY(client.configureBlending(id,0,1,1,words,false));
+        QTRY_VERIFY(!client.layerEditBusy() && client.compositionPacket() && !client.compositionPacket()->ranges.isEmpty());
+        QTRY_COMPARE(center(),QColor(Qt::magenta));
+        client.undo();
+        QTRY_COMPARE(center(),QColor(Qt::white));
+    }
+    void blendingWindowTransaction(){
+        QTemporaryDir temp;
+        PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        client.newDocument(256,256);
+        QTRY_VERIFY(client.documentWidth()==256 && !client.layerEditBusy());
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("PaintClient",&client);
+        QQmlComponent component(&engine,QUrl("qrc:/qml/layers/BlendingWindow.qml"));
+        QScopedPointer<QObject> popup(component.create());
+        QVERIFY2(popup,qPrintable(component.errorString()));
+        const auto depth=client.undoDepth();
+        QVariant layer=client.layers().first(),modes=QStringList{"Normal","Dissolve"};
+        QVERIFY(QMetaObject::invokeMethod(popup.data(),"openFor",Q_ARG(QVariant,layer),Q_ARG(QVariant,modes)));
+        QTest::qWait(80);
+        QVERIFY(popup->setProperty("fillValue",.75));
+        QVERIFY(popup->setProperty("opacityValue",.5));
+        QVERIFY(QMetaObject::invokeMethod(popup.data(),"changed"));
+        QTest::qWait(80);
+        QCOMPARE(client.undoDepth(),depth);
+        QVERIFY(QMetaObject::invokeMethod(popup.data(),"apply"));
+        QTRY_COMPARE(client.undoDepth(),depth+1);
+        QTRY_COMPARE(client.layers().first().toMap()["fill"].toDouble(),.75);
+        QCOMPARE(client.layers().first().toMap()["opacity"].toDouble(),.5);
+        client.undo();
+        QTRY_COMPARE(client.undoDepth(),depth);
+        QTRY_COMPARE(client.layers().first().toMap()["fill"].toDouble(),1.);
+    }
+    void editableTextAndCurves(){
+        QTemporaryDir temp;
+        PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        client.newDocument(4096,2160);
+        QTRY_VERIFY(client.documentWidth()==4096 && !client.layerEditBusy());
+        const auto raster=client.activeLayer();
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData(R"(import QtQuick
+            TextEdit {text:"DrawVerse";font.pixelSize:48})",QUrl());
+        QScopedPointer<QObject> input(component.create());
+        QVERIFY2(input,qPrintable(component.errorString()));
+        auto *doc=input->property("textDocument").value<QQuickTextDocument*>();
+        QVERIFY(doc);
+        QVERIFY(client.commitText(doc,1900,1000,false,0,0,0,0,0,0));
+        QTRY_VERIFY(!client.layerEditBusy() && client.activeLayer()!=raster);
+        client.selectLayer(raster);
+        QTRY_VERIFY(client.activeLayer()==raster && !client.layerEditBusy());
+        QQuickWindow window;
+        window.resize(640,480);
+        auto *canvas=new CanvasItem(window.contentItem());
+        canvas->setSize({640,480});canvas->setClient(&client);window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Direct3D11)QSKIP("D3D11 required");
+        QTRY_VERIFY2_WITH_TIMEOUT(client.compositionPacket() && canvas->compositionStatistics()["adoptions"].toULongLong()>0,qPrintable(client.compositionFallback()),15000);
+        QVERIFY(client.beginAdjustment(0));
+        QTRY_VERIFY(!client.adjustmentBusy());
+        QVERIFY(client.adjustmentGpuPreview());
+        const auto uploads=canvas->compositionStatistics()["uploads"].toULongLong();
+        for(int step=0;step<6;++step){
+            QVariantList curve{QVariantList{0.,0.},QVariantList{1.,.95-step*.08}},curves,modes;
+            for(int i=0;i<4;++i){curves.append(QVariant(curve));modes.append(QVariant(QVariantList{}));}
+            QVERIFY(client.updateAdjustmentControls(0,{{"neutral",false},{"curves",curves},{"modes",modes}}));
+            QTRY_VERIFY(!client.adjustmentBusy());
+            QTest::qWait(30);
+            QVERIFY(client.adjustmentGpuPreview());
+        }
+        QCOMPARE(canvas->compositionStatistics()["uploads"].toULongLong(),uploads);
+        QVERIFY(client.finishAdjustment(false));QTRY_VERIFY(!client.adjustmentActive());
     }
     void viewport4096NavigationAndCurves(){
         QTemporaryDir temp;PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));

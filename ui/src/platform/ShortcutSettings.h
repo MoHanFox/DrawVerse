@@ -43,6 +43,8 @@ public:
             {"selectAll", "选择", "全选", "Ctrl+A"},
             {"deselect", "选择", "取消选择", "Ctrl+D"},
             {"invert", "选择", "反向选择", "Ctrl+Shift+I"},
+            {"textTool", "工具", "文字工具", "T"},
+            {"liquify", "滤镜", "液化", "Ctrl+Shift+X"},
             {"move", "工具", "移动工具", "V"},
             {"brush", "工具", "画笔", "B"},
             {"bucket", "工具", "油漆桶", "G"},

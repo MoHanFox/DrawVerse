@@ -290,7 +290,8 @@ public:
     /// not parse.
     Q_INVOKABLE void activateBrush();
     Q_INVOKABLE void formatText(QObject *editor,int first,int last,const QString &key,const QVariant &value);
-    Q_INVOKABLE bool commitText(QObject *editor,int x,int y,bool editing,int alignment);
+    Q_INVOKABLE bool commitText(QObject *editor,int x,int y,bool editing,int alignment,int vertical,int tracking,int leading,int boxWidth,int boxHeight);
+    Q_INVOKABLE void textSpacing(QObject *editor,int tracking,int leading);
     Q_INVOKABLE void loadText(QObject *editor,const QVariantMap &data);
     Q_INVOKABLE QVariantMap textStyle(QObject *editor,int position) const;
     Q_INVOKABLE void activateEraser();
@@ -371,7 +372,7 @@ public:
     void setTransformPreviewDevice(const std::shared_ptr<CompositionCounters> &device){m_transformPreviewDevice=device;}
     void setCompositionPrecisionAvailable(bool available){m_compositionPrecisionAvailable=available;}
     qint64 compositionTargetConfirmedNs()const{return m_compositionTargetNs;}
-    QString compositionFallback()const{return m_compositionViewportOverBudget?QStringLiteral("CPU: composition viewport budget"):m_blendPreviewLayer?QStringLiteral("CPU: blend mode hover preview"):m_compositionTransformCpu?QStringLiteral("CPU: composition transform closure"):(m_compositionEditFallbackReason.isEmpty()?m_compositionFallback:m_compositionEditFallbackReason);}
+    QString compositionFallback()const{return m_compositionViewportOverBudget?QStringLiteral("CPU: composition viewport budget"):(m_blendPreviewLayer && !m_gpuBlendPreview)?QStringLiteral("CPU: blend mode hover preview"):m_compositionTransformCpu?QStringLiteral("CPU: composition transform closure"):(m_compositionEditFallbackReason.isEmpty()?m_compositionFallback:m_compositionEditFallbackReason);}
     void setCompositionDevice(quint64 epoch,bool enabled);
     bool cpuDisplaySuppressed(int view=0)const{return m_cpuViewSuppressed[view==1?1:0];}
     void setCpuSamplingRequired(bool required){if(required && !flushTransformGeometry())return;if(required!=m_cpuSamplingRequired){m_cpuSamplingRequired=required;refreshCpuDisplayDemand();}}
@@ -500,6 +501,7 @@ public:
     Q_INVOKABLE void setLayerProperties(quint64 id, bool visible, qreal opacity);
     Q_INVOKABLE bool setLayerFill(quint64 id, qreal fill);
     Q_INVOKABLE bool setLayerBlend(quint64 id, int blend);
+    Q_INVOKABLE bool configureBlending(quint64 id,int mode,double opacity,double fill,const QVariantList &ranges,bool preview);
     Q_INVOKABLE void previewLayerBlend(quint64 id, int blend);
     Q_INVOKABLE void clearLayerBlendPreview();
     Q_INVOKABLE bool setLayerLocks(quint64 id, int locks);
@@ -807,6 +809,10 @@ private:
     quint64 m_requests[2]{}, m_frameRevisions[2]{},m_frameIds[2]{},m_frameRequestIds[2]{};
     bool m_viewEnabled[2]{};
     bool m_cpuViewSuppressed[2]{},m_overviewExplicit=false,m_requestingAutomaticOverview=false,m_compositionDeviceAvailable=false,m_cpuSamplingRequired=false;
+    CompositionPacketPtr m_gpuBlendPreview;
     quint64 m_blendPreviewLayer = 0;
     int m_blendPreviewMode = 0;
+    bool m_fullBlendPreview=false;
+    float m_previewOpacity=1,m_previewFill=1;
+    uint32_t m_previewRanges[9]={};
 };

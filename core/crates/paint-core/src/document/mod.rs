@@ -326,7 +326,10 @@ pub struct DocumentSnapshot {
 
 impl DocumentSnapshot {
     /// Temporary appearance override; shares all pixels and never changes the document/history.
-    pub fn with_layer_blend(mut self, id: LayerId, blend: crate::BlendMode) -> Result<Self> {
+    pub fn with_layer_blend(self, id: LayerId, blend: crate::BlendMode) -> Result<Self> {
+        self.with_blending(id,blend,None)
+    }
+    pub fn with_blending(mut self,id:LayerId,blend:crate::BlendMode,settings:Option<(f32,f32,[u32;9])>)->Result<Self> {
         let layer = self
             .layers
             .iter_mut()
@@ -338,6 +341,13 @@ impl DocumentSnapshot {
             return Err(Error::InvalidArgument("pass through requires a group"));
         }
         layer.appearance.blend = blend;
+        if let Some((opacity,fill,advanced))=settings {
+            if !(0.0..=1.0).contains(&opacity){return Err(Error::InvalidArgument("opacity"));}
+            layer.properties.opacity=opacity;
+            layer.appearance.fill=fill;
+            layer.appearance.advanced=advanced;
+            layer.appearance.validate()?;
+        }
         Ok(self)
     }
     pub fn selection(&self) -> &crate::Selection {
@@ -600,7 +610,7 @@ pub type ResidentPreview = LiquifyPreview;
 pub type ResidentPreviewSource = LiquifyPreviewSource;
 
 fn composite(layers: &[Layer], x: u32, y: u32) -> Result<Pixel> {
-    if layers.iter().any(|l| l.group || l.mask || l.clipped) {
+    if layers.iter().any(|l| l.group || l.mask || l.clipped || l.appearance.advanced != [0;9]) {
         return Ok(composite_row(layers, x, y, 1)?[0]);
     }
     layers
@@ -626,7 +636,7 @@ fn composite_row(layers: &[Layer], x: u32, y: u32, count: u32) -> Result<Vec<Pix
 }
 
 fn composite_samples(layers: &[Layer], samples: RowSamples<'_>, y: u32) -> Result<Vec<Pixel>> {
-    if layers.iter().any(|l| l.group || l.mask || l.clipped) {
+    if layers.iter().any(|l| l.group || l.mask || l.clipped || l.appearance.advanced != [0;9]) {
         return groups::composite_samples(layers, samples, y);
     }
     let mut output = vec![Pixel::TRANSPARENT; samples.len()];
@@ -1222,6 +1232,26 @@ impl Document {
         Ok(())
     }
 
+    pub fn set_blending(&mut self,id:LayerId,mode:crate::BlendMode,opacity:f32,fill:f32,advanced:[u32;9])->Result<()> {
+        self.idle()?;
+        self.check_ancestors(id,crate::LOCK_ALL)?;
+        let index=self.layer_index(id)?;
+        let before=self.layers[index].clone();
+        if before.mask || (!before.group && mode==crate::BlendMode::PassThrough) || !(0.0..=1.0).contains(&opacity) {
+            return Err(Error::InvalidArgument("invalid blending target"));
+        }
+        let mut after=before.clone();
+        after.properties.opacity=opacity;
+        after.appearance.blend=mode;
+        after.appearance.fill=fill;
+        after.appearance.advanced=advanced;
+        after.appearance.validate()?;
+        if before.properties==after.properties && before.appearance==after.appearance {return Ok(());}
+        self.commit_with_action(Command::LayerEdit{selection:None,before:vec![before],after:vec![after.clone()]},crate::HistoryAction::LayerProperties)?;
+        self.layers[index]=after;
+        self.dirty_all();
+        Ok(())
+    }
     pub fn set_layer_appearance(
         &mut self,
         id: LayerId,
@@ -1246,7 +1276,7 @@ impl Document {
         }
         // Unlock/visibility stay usable. All other edits to a fully locked layer fail.
         if before.locks & crate::LOCK_ALL != 0
-            && (after.fill != before.fill
+            && (after.advanced != before.advanced || after.fill != before.fill
                 || after.blend != before.blend
                 || after.dissolve_seed != before.dissolve_seed)
         {

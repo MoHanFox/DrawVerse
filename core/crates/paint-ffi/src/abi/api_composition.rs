@@ -9,6 +9,7 @@ pub const PAINT_COMPOSITION_BLEND_MODES: u64 = 16;
 /// ABI1.85: ordered group operations and plan-local intermediate surfaces.
 pub const PAINT_COMPOSITION_GROUPS: u64 = 32;
 pub const PAINT_COMPOSITION_DISSOLVE: u64 = 64;
+pub const PAINT_COMPOSITION_ADVANCED: u64 = 512;
 pub const PAINT_COMPOSITION_CLIPPING: u64 = 128;
 /// ABI1.89: request.revision is a lower bound; READY key identifies the captured snapshot.
 pub const PAINT_COMPOSITION_LATEST_SNAPSHOT: u64 = 256;

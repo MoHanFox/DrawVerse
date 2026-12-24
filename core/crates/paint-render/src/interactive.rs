@@ -30,7 +30,8 @@ pub fn render_native_preview(
         layer.is_group()
             || layer.is_mask()
             || layer.is_clipped()
-            || layer.is_image()
+            || (layer.is_image() && layer.text_source().is_none())
+            || a.advanced != [0;9]
             || layer.parent_id() != 0
             || a.blend != BlendMode::Normal
             || !layer.properties().visible

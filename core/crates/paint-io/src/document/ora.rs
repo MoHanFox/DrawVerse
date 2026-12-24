@@ -55,6 +55,11 @@ fn attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<BTreeMap<Stri
     }
     Ok(result)
 }
+fn append_ranges(xml:&mut String, ranges:[u32;9]) {
+    for (i,value) in ranges.iter().enumerate() {
+        if *value!=0 {xml.push_str(&format!(" dv:range{i}=\"{value}\""));}
+    }
+}
 fn number<T: std::str::FromStr>(
     attrs: &mut BTreeMap<String, String>,
     name: &str,
@@ -152,7 +157,12 @@ fn parse_node(
         let ly = number(&mut a, "dv:local-y", Some(y))?;
         let dissolve_seed = number(&mut a, "dv:seed", Some(0u32))?;
         opacity = number(&mut a, "dv:opacity", Some(opacity))?;
+        let mut advanced=[0;9];
+        for (i,v) in advanced.iter_mut().enumerate() {
+            *v=number(&mut a,&format!("dv:range{i}"),Some(0u32))?;
+        }
         let options = paint_core::LayerAppearance {
+            advanced,
             fill,
             blend,
             locks,
@@ -707,12 +717,13 @@ pub(crate) fn encode(
         if layer.is_group() {
             let p = layer.properties();
             let a = layer.appearance();
-            let extension = format!(
+            let mut extension = format!(
                 " dv:id=\"{}\" dv:parent=\"{}\" dv:clipped=\"{}\"",
                 layer.id(),
                 layer.parent_id(),
                 u32::from(layer.is_clipped())
             );
+            append_ranges(&mut extension,a.advanced);
             xml.push_str(&format!("<stack{extension} name=\"{}\" opacity=\"{}\" visibility=\"{}\" composite-op=\"{}\" isolation=\"{}\" selected=\"{}\" dv:fill=\"{}\" dv:blend=\"{}\" dv:locks=\"{}\" dv:opacity=\"{}\" dv:seed=\"{}\">",escaped(layer.name())?,p.opacity*a.fill,if p.visible {"visible"} else {"hidden"},standard_blend(a.blend),if a.blend==paint_core::BlendMode::PassThrough {"auto"} else {"isolate"},layer.id()==active,a.fill,a.blend as u32,a.locks,p.opacity,a.dissolve_seed));
             open_groups.push(layer.id());
             continue;
@@ -765,6 +776,7 @@ pub(crate) fn encode(
         if layer.is_mask() && !layer.mask_linked() {
             extension.push_str(" dv:mask-linked=\"0\"");
         }
+        append_ranges(&mut extension,a.advanced);
         xml.push_str(&format!("<layer{extension} name=\"{}\" src=\"{path}\" x=\"{}\" y=\"{}\" opacity=\"{}\" visibility=\"{}\" composite-op=\"{}\" selected=\"{}\" dv:fill=\"{}\" dv:blend=\"{}\" dv:locks=\"{}\" dv:offset-x=\"{}\" dv:offset-y=\"{}\" dv:local-x=\"{x}\" dv:local-y=\"{y}\" dv:opacity=\"{}\" dv:seed=\"{}\"/>",escaped(layer.name())?,x+i64::from(a.offset_x),y+i64::from(a.offset_y),props.opacity*a.fill,if props.visible {"visible"}else{"hidden"},standard_blend(a.blend),layer.id()==active,a.fill,a.blend as u32,a.locks,a.offset_x,a.offset_y,props.opacity,a.dissolve_seed));
     }
     for _ in open_groups {

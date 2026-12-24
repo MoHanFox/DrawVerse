@@ -215,6 +215,13 @@ bool CanvasItem::brushCursorVisible() const {
     const auto shortcut=shortcutCursorModifiers();
     return m_cursorInside && !(m_client && m_client->transformActive()) && !m_capsLock && !shortcut.testFlag(Qt::AltModifier) && !shortcut.testFlag(Qt::ControlModifier) && !m_moving && m_interactive && m_client && (m_client->liquifyActive() || (!m_client->eyedropperTool() && !m_client->bucketTool() && !m_client->moveTool() && !m_client->selectionTool())) && !m_space && !spaceHeld && !m_panning && isVisible();
 }
+bool CanvasItem::spaceDown() const {
+#ifdef Q_OS_WIN
+    return (GetAsyncKeyState(VK_SPACE)&0x8000)!=0;
+#else
+    return spacePanning();
+#endif
+}
 bool CanvasItem::spacePanning() const { return m_space || spaceHeld; }
 bool CanvasItem::eyedropperCursorVisible() const {
     const auto shortcut=shortcutCursorModifiers();
@@ -230,8 +237,14 @@ void CanvasItem::beginPicking(QPointF local) {
 void CanvasItem::updatePicking(QPointF local) {
     m_pendingSamplePoint=documentPoint(local);m_sampleGeneration=m_client->generation();m_sampleRevision=m_client->revision();
     m_pendingSampleColor=m_client->brushColor();m_pendingSample=true;updateSamplingDemand();
-    m_cursorPosition=local;m_cursorInside=contains(local);m_sampledColor=pickColorAt(local);
-    if(m_sampledColor.isValid()){m_pendingSample=false;m_client->setBrushColor(m_sampledColor);}
+    m_cursorPosition=local;m_cursorInside=contains(local);
+    // A pending pixel read must not hide the ring between two valid samples.
+    const auto color=pickColorAt(local);
+    if(color.isValid()){
+        m_sampledColor=color;
+        m_pendingSample=false;
+        m_client->setBrushColor(color);
+    }
     if(!QRectF(0,0,m_client->documentWidth(),m_client->documentHeight()).contains(m_pendingSamplePoint))m_pendingSample=false;
     refreshBrushCursor();
 }
@@ -258,7 +271,7 @@ void CanvasItem::refreshPendingSample(){
     const auto color=m_client->samplePickingPixel(m_pendingSamplePoint.x(),m_pendingSamplePoint.y());
     if(!color.isValid())return;
     m_pendingSample=false;
-    if(m_picking)m_sampledColor=color;
+    if(m_picking){m_sampledColor=color;emit brushCursorChanged();}
     m_client->setBrushColor(color);updateSamplingDemand();
 }
 void CanvasItem::resetCursorSample(){m_havePoseSample=false;m_poseDirectionKnown=false;m_poseDevice.clear();}

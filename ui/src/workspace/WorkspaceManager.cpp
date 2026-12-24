@@ -1,5 +1,6 @@
 #include "workspace/WorkspaceManager.h"
 #include "platform/DeveloperConsole.h"
+#include "platform/UiScale.h"
 #include "platform/TabletInput.h"
 #include <QGuiApplication>
 #include <QScreen>
@@ -59,6 +60,26 @@ void WorkspaceManager::playWarningSound() {
 #endif
 }
 
+int WorkspaceManager::interfaceScale() const { return uiPercent(m_settingsFile); }
+void WorkspaceManager::setInterfaceScale(int percent) {
+    if(percent<100 || percent>175 || percent==interfaceScale())return;
+    if(m_settingsFile.isEmpty())
+        QSettings(QSettings::NativeFormat,QSettings::UserScope,"DrawVerse","DrawVerse").setValue("interface/scalePercent",percent);
+    else
+        QSettings(m_settingsFile,QSettings::IniFormat).setValue("interface/scalePercent",percent);
+    emit interfaceScaleChanged();
+}
+QStringList WorkspaceManager::favoriteFonts() const {
+    if(m_settingsFile.isEmpty())
+        return QSettings(QSettings::NativeFormat,QSettings::UserScope,"DrawVerse","DrawVerse").value("text/favorites").toStringList();
+    return QSettings(m_settingsFile,QSettings::IniFormat).value("text/favorites").toStringList();
+}
+void WorkspaceManager::setFavoriteFonts(const QStringList &fonts) {
+    if(m_settingsFile.isEmpty())
+        QSettings(QSettings::NativeFormat,QSettings::UserScope,"DrawVerse","DrawVerse").setValue("text/favorites",fonts);
+    else
+        QSettings(m_settingsFile,QSettings::IniFormat).setValue("text/favorites",fonts);
+}
 void WorkspaceManager::watchMenuWindow(QWindow *window,bool visible) {
     if(window && window!=m_glassWindow && window->objectName()!="mainWindow")window->setProperty("drawverseMenuOpen",visible);
     m_menuWindows.removeAll(nullptr);

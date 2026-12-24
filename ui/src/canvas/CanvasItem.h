@@ -84,6 +84,8 @@ public:
     Q_INVOKABLE void fitToView();
     Q_INVOKABLE void actualSize();
     Q_INVOKABLE void zoomBy(qreal factor);
+    Q_INVOKABLE bool spaceDown() const;
+    Q_INVOKABLE void zoomAt(qreal factor,QPointF point){zoomAround(factor,point);}
     Q_INVOKABLE void panBy(qreal dx, qreal dy);
     Q_INVOKABLE void captureLayoutPosition();
     Q_INVOKABLE void restoreLayoutPosition();

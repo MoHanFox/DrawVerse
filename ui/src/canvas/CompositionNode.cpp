@@ -82,8 +82,20 @@ struct Parameters {
     std::array<double,4> inverse0{},inverse1{},inverse2{};
     std::array<float,4> adjustmentSettings{},adjustmentMode{};
     std::array<qint32,4> page{};
+    std::array<quint32,4> blendFlags{},sourceRanges{},backdropRanges{};
+    void setRanges(const CompositionPacket &packet,int i){
+        if(packet.ranges.isEmpty())return;
+        const auto &words=packet.ranges[i];
+        blendFlags[0]=words[0];
+        factors[2]=packet.nodes[i].opacity;
+        for(int c=0;c<4;++c){
+            sourceRanges[c]=words[1+c*2];
+            backdropRanges[c]=words[2+c*2];
+            blendFlags[1]|=sourceRanges[c]|backdropRanges[c];
+        }
+    }
 };
-static_assert(sizeof(Parameters)==272);
+static_assert(sizeof(Parameters)==320);
 static_assert(offsetof(Parameters,inverse0)==128 && offsetof(Parameters,inverse1)==160 && offsetof(Parameters,inverse2)==192);
 class DirectTexture final : public QSGTexture {
 public:
@@ -455,7 +467,7 @@ private:
         }
         if((paged(next) && packet && (next->region!=packet->region || next->pixels!=packet->pixels)) || !packet || next->info.key.document_generation!=packet->info.key.document_generation ||
            next->info.document_width!=packet->info.document_width || next->info.document_height!=packet->info.document_height ||
-           next->nodes.size()!=packet->nodes.size() ||
+           next->ranges!=packet->ranges || next->nodes.size()!=packet->nodes.size() ||
            next->surfaceCount!=packet->surfaceCount ||
            ((!paged(next) || next->preview || packet->preview) &&
             (next->operations.size()!=packet->operations.size() || next->outputSurface!=packet->outputSurface ||
@@ -590,7 +602,7 @@ private:
            packet->region!=before->region || packet->pixels!=before->pixels || packet->lod!=before->lod ||
            packet->selectionAlpha.constData()!=before->selectionAlpha.constData() || packet->parts.keys()!=before->parts.keys() || packet->transform->node!=before->transform->node || packet->transform->sourceBounds!=before->transform->sourceBounds ||
            packet->transform->geometry.warp!=before->transform->geometry.warp ||
-           packet->nodes.size()!=before->nodes.size() || packet->tiles.size()!=before->tiles.size())return false;
+           packet->ranges!=before->ranges || packet->nodes.size()!=before->nodes.size() || packet->tiles.size()!=before->tiles.size())return false;
         // Only local transform geometry/publication may differ. A changed source, tile slot
         // dependency, viewport or pass topology takes the complete preparation
         // path. Equality is checked against the packet these live passes used.
@@ -668,7 +680,7 @@ private:
            packet->info.key.revision!=before->info.key.revision || packet->info.document_width!=before->info.document_width || packet->info.document_height!=before->info.document_height ||
            packet->region!=before->region || packet->pixels!=before->pixels || packet->lod!=before->lod ||
            packet->surfaceCount!=before->surfaceCount || packet->outputSurface!=before->outputSurface || packet->operations.size()!=before->operations.size() ||
-           packet->nodes.size()!=before->nodes.size() || packet->tiles.size()!=before->tiles.size())return false;
+           packet->ranges!=before->ranges || packet->nodes.size()!=before->nodes.size() || packet->tiles.size()!=before->tiles.size())return false;
         return (packet->operations.isEmpty() || !std::memcmp(packet->operations.constData(),before->operations.constData(),size_t(packet->operations.size())*sizeof(PaintCompositionOperation))) &&
             (packet->nodes.isEmpty() || !std::memcmp(packet->nodes.constData(),before->nodes.constData(),size_t(packet->nodes.size())*sizeof(PaintCompositionNode))) &&
             (packet->tiles.isEmpty() || !std::memcmp(packet->tiles.constData(),before->tiles.constData(),size_t(packet->tiles.size())*sizeof(PaintCompositionTile)));
@@ -684,7 +696,7 @@ private:
            packet->info.document_width!=before->info.document_width || packet->info.document_height!=before->info.document_height ||
            packet->region!=before->region || packet->pixels!=before->pixels || packet->lod!=before->lod ||
            packet->surfaceCount!=before->surfaceCount || packet->outputSurface!=before->outputSurface ||
-           packet->operations.size()!=before->operations.size() || packet->nodes.size()!=before->nodes.size())return false;
+           packet->operations.size()!=before->operations.size() || packet->ranges!=before->ranges || packet->nodes.size()!=before->nodes.size())return false;
         if(!packet->operations.isEmpty() && std::memcmp(packet->operations.constData(),before->operations.constData(),size_t(packet->operations.size())*sizeof(PaintCompositionOperation)))return false;
         for(int i=0;i<packet->nodes.size();++i){
             auto a=packet->nodes[i],b=before->nodes[i];
@@ -856,6 +868,7 @@ private:
                 else if(op.kind==PAINT_COMPOSITION_INFLUENCE)kind=7;
                 else if(op.kind>=PAINT_COMPOSITION_MASKED_RASTER)kind=float(op.kind+3);
                 p.factors={node.opacity*node.fill,mi!=int(op.node_index) && mask.visible?mask.opacity:0.f,0,kind};
+                p.setRanges(*packet,int(op.node_index));
                 const bool raster=op.kind==PAINT_COMPOSITION_DRAW_RASTER || op.kind==PAINT_COMPOSITION_MASKED_RASTER || op.kind==PAINT_COMPOSITION_CLIP_RASTER;
                 if(raster)pass->sourceNode=int(op.node_index);adjustmentParameters(*pass);
                 const bool useScratch=raster && packet->part(op.node_index);
@@ -888,6 +901,7 @@ private:
             p.mask={mask.offset_x,mask.offset_y,qint32(mask.white_width),qint32(mask.white_height)};
             p.sourceOrigin={srcMap.origin.x(),srcMap.origin.y(),qint32(quint32(node.reserved)),0};p.maskOrigin={maskMap.origin.x(),maskMap.origin.y(),0,0};
             p.factors={node.opacity*node.fill,mi!=i && mask.visible?mask.opacity:0.f,0,0};
+            p.setRanges(*packet,i);
             pass->sourceNode=i;adjustmentParameters(*pass);
             const bool useScratch=transformed>=0 && packet->part(i);
             const bool useMask=mi!=i && packet->part(mi);

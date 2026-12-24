@@ -151,6 +151,7 @@ struct Entry {
 type CacheKey = (TileCoord, u32, PixelFormat);
 #[derive(Clone, PartialEq)]
 struct LayerConfiguration {
+    advanced:[u32;9],
     id: u64,
     blend: BlendMode,
     offset: (i32, i32),
@@ -712,6 +713,7 @@ fn render(
                 id: l.id(),
                 blend: a.blend,
                 offset: (a.offset_x, a.offset_y),
+                advanced:a.advanced,
                 seed: a.dissolve_seed,
                 parent: l.parent_id(),
                 group: l.is_group(),

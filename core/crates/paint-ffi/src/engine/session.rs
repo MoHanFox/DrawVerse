@@ -87,6 +87,7 @@ pub(crate) enum Operation {
     PickLayer(u32, u32, i32, i32),
     Properties(u64, LayerProperties),
     Appearance(u64, paint_core::LayerAppearance),
+    Blending(u64,paint_core::BlendMode,f32,f32,[u32;9]),
     Translate(u64, i32, i32),
     Group(u64, String),
     RenameLayer(u64, String),
@@ -154,7 +155,7 @@ impl Publication {
 }
 struct ViewSlot {
     preview_layer: u64,
-    blend_preview: Option<(u64, paint_core::BlendMode)>,
+    blend_preview: Option<(u64, paint_core::BlendMode,Option<(f32,f32,[u32;9])>)>,
     request_id: u64,
     generation: u64,
     request: Option<RenderRequest>,
@@ -896,13 +897,17 @@ impl Session {
                 "blend preview layer not found",
             ));
         }
-        self.viewport_options(view, 0, Some((layer, blend)))
+        self.viewport_options(view, 0, Some((layer, blend,None)))
+    }
+    pub fn blending_preview(&self,view:PaintViewport,layer:u64,blend:paint_core::BlendMode,settings:(f32,f32,[u32;9]))->ApiResult<u64>{
+        if view.view_id>1 || layer==0{return Err(ApiError::invalid("invalid preview"));}
+        self.viewport_options(view,0,Some((layer,blend,Some(settings))))
     }
     fn viewport_options(
         &self,
         view: PaintViewport,
         layer: u64,
-        blend_preview: Option<(u64, paint_core::BlendMode)>,
+        blend_preview: Option<(u64, paint_core::BlendMode,Option<(f32,f32,[u32;9])>)>,
     ) -> ApiResult<u64> {
         if layer != 0 && (view.view_id < 2 || view.pixel_width > 96 || view.pixel_height > 96) {
             return Err(ApiError::invalid(
@@ -1422,6 +1427,7 @@ impl Engine {
                     | Operation::Remove(_)
                     | Operation::Properties(..)
                     | Operation::Appearance(..)
+                    | Operation::Blending(..)
                     | Operation::Translate(..)
                     | Operation::PickLayer(..)
                     | Operation::Group(..)
@@ -2090,7 +2096,13 @@ impl Engine {
                 self.document.pick_layer(x, y, dx, dy)?;
                 self.modified |= revision != self.document.revision();
             }
-            Operation::Appearance(id, value) => {
+            Operation::Blending(id,mode,opacity,fill,advanced)=>{
+                let revision=self.document.revision();
+                self.document.set_blending(id,mode,opacity,fill,advanced)?;
+                self.modified |= revision!=self.document.revision();
+            }
+            Operation::Appearance(id, mut value) => {
+                if let Some(l)=self.document.layer(id){value.advanced=l.appearance().advanced;}
                 let revision = self.document.revision();
                 self.document.set_layer_appearance(id, value)?;
                 self.modified |= revision != self.document.revision();
@@ -2422,8 +2434,8 @@ impl Engine {
                     Err(_) => continue, // deleted layer; caller disables/replaces this slot
                 }
             };
-            let snapshot = if let Some((layer, blend)) = blend_preview {
-                match snapshot.with_layer_blend(layer, blend) {
+            let snapshot = if let Some((layer, blend,settings)) = blend_preview {
+                match snapshot.with_blending(layer,blend,settings) {
                     Ok(snapshot) => snapshot,
                     Err(_) => continue,
                 }

@@ -92,7 +92,7 @@ fn visibility(layers: &[Layer]) -> Vec<bool> {
     let mut values = Vec::with_capacity(layers.len());
     for layer in layers.iter().rev() {
         let shown = layer.properties.visible
-            && layer.properties.opacity * layer.appearance.fill > 0.
+            && layer.properties.opacity > 0. && (layer.appearance.fill > 0. || layer.appearance.advanced[0]&24!=0)
             && (layer.parent == 0 || *groups.get(&layer.parent).expect("postorder parent"));
         if !layer.mask {
             groups.insert(layer.id, shown);
@@ -115,7 +115,7 @@ pub(super) fn composite_samples(
 ) -> Result<Vec<Pixel>> {
     if layers
         .iter()
-        .any(|l| l.appearance.blend == crate::BlendMode::PassThrough)
+        .any(|l| l.appearance.advanced != [0;9] || l.appearance.blend == crate::BlendMode::PassThrough)
     {
         return pass_through::composite_samples(layers, samples, y);
     }
@@ -289,7 +289,7 @@ impl DocumentSnapshot {
     pub fn has_groups(&self) -> bool {
         self.layers
             .iter()
-            .any(|l| l.group || l.mask || l.clipped || l.white != (0, 0))
+            .any(|l| l.group || l.mask || l.clipped || l.appearance.advanced != [0;9] || l.white != (0, 0))
     }
     pub fn visible_pixel_layers(&self) -> Vec<usize> {
         if self.has_groups() {

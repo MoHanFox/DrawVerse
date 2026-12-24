@@ -30,7 +30,14 @@
 #include <memory>
 
 int main(int argc,char **argv) {
-    configureUiScale();
+    QString scaleProfile;
+    for(int i=1;i+1<argc;++i) {
+        if(QByteArray(argv[i])=="--profile-dir") {
+            scaleProfile=QDir(QString::fromLocal8Bit(argv[i+1])).absoluteFilePath("workspace.ini");
+            break;
+        }
+    }
+    configureUiScale(uiPercent(scaleProfile));
     QQuickWindow::setDefaultAlphaBuffer(true);
     QGuiApplication app(argc,argv);
     app.setOrganizationName("DrawVerse"); app.setApplicationName("DrawVerse");

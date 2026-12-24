@@ -36,7 +36,7 @@ ComboBox {
     readonly property int popupPadding: 5
     implicitHeight: 20
     leftPadding: 5; rightPadding: 16
-    font.pixelSize: 9
+    font.pixelSize:Theme.controlSize
     signal optionHovered(int index)
     signal menuClosed()
     onEnabledChanged:if(enabled && popup.visible)Qt.callLater(options.previewAtPointer)
@@ -47,6 +47,15 @@ ComboBox {
     }
     indicator: Icon { x: control.width-(control.height>=28 ? 19 : 14); y: (control.height-height)/2; width: 11; height: 11; name: "down"; rotation: control.popup.visible ? 180 : 0; color: control.popup.visible ? Theme.strongText : Theme.muted }
     background: Rectangle { color: Theme.field; border.color: control.popup.visible || control.hovered ? Theme.controlEdge : Theme.fieldEdge; radius: 3 }
+    MouseArea {
+        anchors.fill:parent;z:5
+        enabled:!control.editable
+        onClicked:{
+            control.forceActiveFocus(Qt.MouseFocusReason)
+            if(control.popup.visible)control.popup.close()
+            else Qt.callLater(()=>{if(control.visible && control.enabled)control.popup.open()})
+        }
+    }
     delegate: ItemDelegate {
         id: option
         required property int index
@@ -54,7 +63,7 @@ ComboBox {
         readonly property bool current: index === control.currentIndex
         readonly property bool activeRow: hovered || highlighted
         objectName: control.objectName+"Option:"+index
-        width: control.popup.availableWidth
+        width: control.popup.availableWidth-(rail.visible?12:0)
         height: control.optionHeight
         horizontalPadding: 7; verticalPadding: 0
         hoverEnabled: true
@@ -94,11 +103,20 @@ ComboBox {
         Overlay.modal:Item {}
         focus:control.highPriorityMenu
         z:control.highPriorityMenu?10000:0
-        onAboutToShow:if(control.highPriorityMenu && !control.windowPopupsAvailable){control.preparePriorityWindow();control.sideWindow.showPopup()}
+        onAboutToShow:{
+            const outside=control.highPriorityMenu && control.windowPopupsAvailable
+            const top=outside?control.mapToGlobal(0,0).y-control.Screen.virtualY:control.mapToItem(null,0,0).y
+            const space=outside?control.Screen.desktopAvailableHeight:control.Window.height
+            const below=space-top-control.height-12
+            room=Math.max(control.optionHeight+2*padding,Math.max(below,top-12))
+            y=implicitHeight>below && top>below?-implicitHeight-3:control.height+3
+            if(control.highPriorityMenu && !control.windowPopupsAvailable){control.preparePriorityWindow();control.sideWindow.showPopup()}
+        }
         y: control.height + 3
         width: Math.max(146,control.width)
         padding: control.popupPadding
-        implicitHeight: Math.min(292, control.count*control.optionHeight + 2*padding)
+        property real room: control.count*control.optionHeight+2*padding
+        implicitHeight: Math.min(room, control.count*control.optionHeight + 2*padding)
         onOpened:{control.trackInputWindow();if(control.highPriorityMenu)Qt.callLater(()=>Workspace.promoteMenuWindow(control.popup.contentItem));Qt.callLater(options.previewAtPointer)}
         onClosed:{if(control.inputWindow)Workspace.watchMenuWindow(control.inputWindow,false);control.inputWindow=null;control.menuClosed()}
         background: Rectangle { color: Theme.menuGlass; border.color: Theme.controlEdge; radius: 6 }
@@ -119,7 +137,7 @@ ComboBox {
                 onPointChanged:options.previewAtPointer()
                 onHoveredChanged:Qt.callLater(options.previewAtPointer)
             }
-            ScrollIndicator.vertical:ScrollIndicator {}
+            DropScroll {id:rail;view:options}
         }
     }
 }
