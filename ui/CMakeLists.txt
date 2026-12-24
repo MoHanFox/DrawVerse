@@ -40,7 +40,7 @@ set(_drawverse_ui_resources
     qml/app/Main.qml qml/app/NewCanvasDialog.qml qml/app/WelcomeScreen.qml qml/app/WorkspaceStatusBar.qml
     qml/workspace/DockWorkspace.qml qml/workspace/DockTile.qml qml/workspace/DockDivider.qml qml/workspace/DockEdgePreview.qml qml/workspace/DockHintWindow.qml qml/workspace/FloatingPanel.qml qml/workspace/PanelGroup.qml qml/workspace/PanelFlyout.qml qml/workspace/PanelContent.qml
     qml/documents/DocumentArea.qml qml/documents/DocumentWindow.qml
-    qml/canvas/CanvasPane.qml qml/canvas/CanvasResizeOverlay.qml qml/canvas/TaskProgressOverlay.qml qml/canvas/SelectionPresentation.qml qml/canvas/AdaptiveCursor.qml qml/canvas/TransformOverlay.qml qml/canvas/TransparencyGrid.qml qml/canvas/EyedropperRing.qml
+    qml/canvas/CanvasPane.qml qml/canvas/TextCanvas.qml qml/tools/TextOptionsBar.qml qml/canvas/CanvasResizeOverlay.qml qml/canvas/TaskProgressOverlay.qml qml/canvas/SelectionPresentation.qml qml/canvas/AdaptiveCursor.qml qml/canvas/TransformOverlay.qml qml/canvas/TransparencyGrid.qml qml/canvas/EyedropperRing.qml
     qml/brushes/BrushLibraryPanel.qml qml/brushes/BrushSettingsPanel.qml qml/brushes/PressureCurveEditor.qml qml/brushes/SpeedCurveEditor.qml
     qml/brushes/BrushResourceThumbnail.qml qml/brushes/BrushResourcePicker.qml qml/brushes/BrushTipShapeControl.qml
     qml/layers/LayersPanel.qml qml/layers/LayerLock.qml qml/layers/LayerThumbnail.qml
@@ -150,6 +150,13 @@ endforeach()
 
 
 qt_add_executable(drawverse src/app/main.cpp src/app/PaintingBenchmark.h src/app/PaintingBenchmark.cpp)
+if(WIN32)
+    add_executable(DrawVerseLive WIN32 src/app/LiveOutput.cpp)
+    target_link_libraries(DrawVerseLive PRIVATE Qt6::Gui d3d11 dxgi)
+    qt_add_resources(DrawVerseLive "live_grid" PREFIX "/" FILES qml/assets/transparency.png)
+    set_target_properties(DrawVerseLive PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
+    add_dependencies(drawverse DrawVerseLive)
+endif()
 target_link_libraries(drawverse PRIVATE drawverse_ui)
 set_target_properties(drawverse PROPERTIES WIN32_EXECUTABLE TRUE RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
 

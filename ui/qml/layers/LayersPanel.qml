@@ -435,7 +435,8 @@ ColumnLayout {
         GlassMenuItem {objectName:"contextMergeLayers";text:PaintClient.mergeLayersText;enabled:PaintClient.canMergeLayers;onTriggered:PaintClient.mergeSelectedLayers()}
         MenuRule {}
         GlassMenuItem {objectName:"contextClipLayers";text:root.control.clipped?"释放剪切蒙版":"创建剪切蒙版";enabled:root.unlocked && root.canClip(root.control);onTriggered:PaintClient.toggleActiveClipping()}
-        GlassMenuItem {objectName:"contextRasterizeImage";text:"栅格化图片";visible:PaintClient.activeImage;enabled:root.editable;onTriggered:PaintClient.rasterizeImage()}
+        GlassMenuItem {objectName:"contextFilterLayer";text:"创建滤镜图层（待支持）";enabled:false}
+        GlassMenuItem {objectName:"contextRasterizeImage";height:PaintClient.activeImage?Theme.menuRowHeight:0;text:"栅格化图片";visible:PaintClient.activeImage;enabled:root.editable;onTriggered:PaintClient.rasterizeImage()}
         GlassMenuItem {objectName:"contextFreeTransform";text:"自由变换";enabled:root.editable;onTriggered:PaintClient.beginTransform()}
         GlassMenuItem {objectName:"contextDuplicateLayers";text:"复制图层";enabled:root.editable;onTriggered:PaintClient.duplicateSelectedLayers()}
         GlassMenuItem {objectName:"contextDeleteLayers";text:root.selected.mask?"删除蒙版":"删除图层";enabled:root.unlocked;onTriggered:PaintClient.requestSelectedLayerRemoval()}

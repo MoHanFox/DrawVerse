@@ -20,8 +20,7 @@ ModalWindow {
             anchors.verticalCenter: parent.verticalCenter
             text: dialog.title
             color: Theme.strongText
-            font.pixelSize: 15
-            font.weight: Font.Medium
+            font: Theme.dialogTitleFont
         }
         IconButton {
             anchors.right: parent.right

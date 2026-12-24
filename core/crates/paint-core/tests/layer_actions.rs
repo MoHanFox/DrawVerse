@@ -183,3 +183,54 @@ fn lower_edge_drop_adopts_target_group_and_self_edge_is_noop() {
     assert!(doc.drop_layers(&[group], 1, 2).is_err());
     assert_eq!(doc.revision(), rev);
 }
+
+#[test]
+fn text_source_roundtrip_transform_edit_and_rasterize() {
+    let mut doc = Document::new(192,128).unwrap();
+    let mut data = Vec::new();
+    for field in [24_u32,24,3,10,10,0,3] {
+        data.extend_from_slice(&field.to_le_bytes());
+    }
+    data.extend_from_slice(b"abc");
+    data.extend_from_slice(&[255;24*24*4]);
+    doc.set_text_layer(&data, doc.active_layer()).unwrap();
+    let id=doc.active_layer();
+    assert_eq!(doc.layer(id).unwrap().text_source().as_deref(),Some("abc"));
+    assert!(doc.pixel(13,13).alpha()>0.99);
+    doc.begin_transform().unwrap();
+    doc.update_transform(TransformGeometry::rectangle(40.,20.,24.,24.)).unwrap();
+    doc.commit_transform().unwrap();
+    data[20]=1;
+    // Re-edit at the current transformed font size.
+    data[0]=72;
+    data[4]=72;
+    data.resize(31+72*72*4,255);
+    data[28]=b'd';
+    doc.set_text_layer(&data,id).unwrap();
+    assert!(doc.pixel(52,32).alpha()>0.99);
+    assert_eq!(doc.layers().len(),2);
+    let bytes=doc.copy_layers(&[id]).unwrap();
+    let copy=doc.paste_layers(&bytes,id).unwrap();
+    assert_eq!(doc.layer(copy).unwrap().text_source().as_deref(),Some("dbc"));
+    doc.rasterize_image(copy).unwrap();
+    assert!(doc.layer(copy).unwrap().text_source().is_none());
+    doc.undo().unwrap();
+    assert_eq!(doc.layer(copy).unwrap().text_source().as_deref(),Some("dbc"));
+}
+
+#[test]
+fn merge_sparse_white_and_overlap() {
+    let mut doc=Document::new(8888,6666).unwrap();
+    doc.initialize_white_background().unwrap();
+    paint(&mut doc,16.,[0.,0.,1.,1.]);
+    let top=doc.add_layer("top").unwrap();
+    paint(&mut doc,16.,[1.,0.,0.,0.5]);
+    let expected=doc.pixel(16,16);
+    let merged=doc.merge_layers(&[top]).unwrap();
+    assert_eq!(doc.pixel(16,16),expected);
+    assert_eq!(doc.pixel(8887,6665),Pixel::WHITE);
+    assert_eq!(doc.layer(merged).unwrap().tile_count(),1);
+    doc.undo().unwrap();
+    doc.redo().unwrap();
+    assert_eq!(doc.pixel(16,16),expected);
+}

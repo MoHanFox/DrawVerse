@@ -137,7 +137,8 @@ CanvasItem::~CanvasItem() {
     setTabletWindowCursor(false);
     qApp->removeEventFilter(this);
     if (m_observedWindow) m_observedWindow->removeEventFilter(this);
-    if (m_client && !m_interactive && !m_previewPart) m_client->requestViewport(1, {}, {}, false);
+    if (m_client && m_syncPassive) m_client->setSyncOutputSize(this,{});
+    else if (m_client && !m_interactive && !m_previewPart) m_client->requestViewport(1, {}, {}, false);
     if(m_client && m_interactive && !m_previewPart)m_client->setCompositionDevice(m_compositionEpoch,false);
     if(m_client && m_interactive && !m_previewPart){m_client->releasePickingView();m_client->setCpuSamplingRequired(false);}
 }
@@ -176,11 +177,22 @@ void CanvasItem::setClient(PaintCoreClient *client) {
     }
     refreshBrushCursor();emit clientChanged();
 }
+void CanvasItem::setSyncActive(bool active) {
+    if (active == m_interactive) return;
+    stopNavigation();
+    m_syncPassive = !active;
+    if (active && m_client) m_client->setSyncOutputSize(this,{});
+    if (!active) resetCompositionDevice();
+    setInteractive(active);
+    requestView();
+}
+
 void CanvasItem::setInteractive(bool enabled) {
     if(!enabled){if(m_tablet)mouseUngrabEvent();resetCursorSample();cancelLayerMove("move.cancel.interactiveDisabled");endPicking();setTabletWindowCursor(false);}
     if(!enabled && m_client && m_interactive && !m_previewPart)m_client->setCpuSamplingRequired(false);
     m_interactive = enabled; setAcceptedMouseButtons(enabled ? Qt::LeftButton | Qt::MiddleButton : Qt::NoButton);
-    m_fitPending = true; refresh();refreshBrushCursor(); emit interactiveChanged(); emit viewChanged();
+    if (!m_syncPassive && !enabled) m_fitPending = true;
+    refresh();refreshBrushCursor(); emit interactiveChanged(); emit viewChanged();
 }
 QRectF CanvasItem::brushCursorRect() const {
     const qreal radius=m_client?(m_client->liquifyActive()?m_client->liquifySize()*.5:m_client->brushLibrary()->cursorSimple()?m_client->baseCursorPose().radius:m_pose.radius)*m_zoom:0;
@@ -417,6 +429,7 @@ void CanvasItem::compositionFallback(QString reason,CompositionPacketPtr packet)
 }
 void CanvasItem::refresh() {
     if (!m_client) return;
+    if (m_syncPassive && !m_client->committedOverviewReady()) return;
     refreshPendingSample();
     if(m_previewPart){
         const auto next=m_client->residentPreview();
@@ -458,7 +471,7 @@ void CanvasItem::refresh() {
     if(m_interactive && m_client->frameRegion(1)==document)m_overview=m_client->frame(1);
     if(m_interactive && m_overview.isNull() && !m_viewTimer.isActive())m_viewTimer.start();
     const bool wasForward=forwardPreview();
-    m_residentPreview=m_client->residentPreview();
+    m_residentPreview=m_syncPassive?nullptr:m_client->residentPreview();
     m_residentEditing=m_client->transformActive() || m_client->liquifyActive() || m_client->layerMoveActive();
     auto handoff=m_client->compositionHandoffRevision();
     // GPU-only canvases may never receive a CPU frame to retire the liquify overlay.
@@ -471,12 +484,22 @@ void CanvasItem::refresh() {
 }
 void CanvasItem::requestView() {
     if(m_previewPart)return;
+    if (m_syncPassive && m_client && (!isVisible() || !window())) {
+        m_client->setSyncOutputSize(this,{});
+        return;
+    }
     if (!m_client || !m_client->ready() || !window() || width() < 1 || height() < 1) return;
     if(m_interactive)m_client->setResidentGpuPreviewAvailable(gpuDisplay());
     const QRectF document(0, 0, m_client->documentWidth(), m_client->documentHeight());
     const QRectF region = m_interactive ? prefetchedDocumentRect() : document;
     const qreal dpr = window()->devicePixelRatio();
     const QSize pixels(qCeil(region.width() * m_zoom * dpr), qCeil(region.height() * m_zoom * dpr));
+    if (m_syncPassive) {
+        const QSize full(m_client->documentWidth(),m_client->documentHeight());
+        const QSize display(qCeil(width()*dpr),qCeil(height()*dpr));
+        m_client->setSyncOutputSize(this,full.boundedTo(full.scaled(display,Qt::KeepAspectRatioByExpanding)));
+        return;
+    }
     m_client->requestViewport(m_interactive ? 0 : 1, region, pixels, !region.isEmpty());
     if(m_interactive)m_client->setCompositionDevice(m_compositionEpoch,CompositionNode::supportsWindow(window()) && !m_compositionFailed && isVisible());
     if(m_interactive)m_client->ensureOverview();
@@ -585,7 +608,7 @@ void CanvasItem::endPan() {
 }
 void CanvasItem::geometryChange(const QRectF &geometry, const QRectF &old) {
     QQuickItem::geometryChange(geometry, old);
-    if (!m_interactive || m_fitPending) fitToView();
+    if ((!m_interactive && !m_syncPassive) || m_fitPending) fitToView();
     else if(m_layoutCaptured) m_pan+=QPointF((old.width()-geometry.width())/2,(old.height()-geometry.height())/2);
     emit viewChanged(); update();
 }

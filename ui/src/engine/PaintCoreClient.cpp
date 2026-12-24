@@ -4,6 +4,14 @@
 #include "brushes/BrushCurveModes.h"
 #include "engine/PaintCoreClient.h"
 #include <QtEndian>
+#include <QQuickTextDocument>
+#include <QTextDocument>
+#include <QTextBlock>
+#include <QTextCursor>
+#include <QPainter>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
 #include <cstring>
 #include "paint_api.h"
 #include <QMutex>
@@ -430,7 +438,21 @@ public:
             if(!check(status)) return false;
             uint32_t maskLinked=1;status=paint_session_layer_mask_linked(m_core,m_session,info.publication,layer.layer_id,&maskLinked);if(status==PAINT_BUSY)return false;if(!check(status))return false;
             uint32_t image=0;status=paint_session_layer_is_image(m_core,m_session,info.publication,layer.layer_id,&image);if(status==PAINT_BUSY)return false;if(!check(status))return false;
-            layers.prepend(QVariantMap{{"id", QVariant::fromValue<qulonglong>(layer.layer_id)},
+            QVariantMap lettering;
+            if(image) {
+                uint64_t length=0;
+                status=paint_session_layer_text(m_core,m_session,info.publication,layer.layer_id,nullptr,0,&length);
+                if(status==PAINT_BUSY)return false;
+                if(status==PAINT_BUFFER_TOO_SMALL && length && length<=1048576){
+                    QByteArray json(qsizetype(length),Qt::Uninitialized);
+                    status=paint_session_layer_text(m_core,m_session,info.publication,layer.layer_id,
+                        reinterpret_cast<uint8_t*>(json.data()),length,&length);
+                    if(status==PAINT_BUSY)return false;
+                    if(!check(status))return false;
+                    lettering=QJsonDocument::fromJson(json).object().toVariantMap();
+                }
+            }
+            layers.prepend(QVariantMap{{"id", QVariant::fromValue<qulonglong>(layer.layer_id)},{"lettering",lettering},
                 {"image",image!=0},{"name", QString::fromUtf8(name)}, {"visible", layer.visible != 0}, {"opacity", layer.opacity},
                 {"fill",appearance.fill},{"blendMode",appearance.blend_mode},{"locks",appearance.locks},
                 {"maskLinked",maskLinked!=0},{"mask",hierarchy.kind==PAINT_LAYER_MASK},{"group",hierarchy.kind==PAINT_LAYER_GROUP},{"parent",QVariant::fromValue<qulonglong>(hierarchy.parent_id)},{"depth",hierarchy.depth},{"effectiveLocks",hierarchy.effective_locks},
@@ -467,17 +489,17 @@ public:
         // publish ("无法识别的历史操作"), which silently froze every later UI update, so the list must
         // cover every kind the core can report and the check below treats the rest as unknown text.
         const QStringList names{QStringLiteral("初始状态"),QStringLiteral("画笔"),QStringLiteral("橡皮擦"),QStringLiteral("全选"),QStringLiteral("矩形选区"),QStringLiteral("取消选区"),QStringLiteral("反选"),QStringLiteral("新建图层"),QStringLiteral("删除图层"),QStringLiteral("图层属性"),QStringLiteral("混合模式"),QStringLiteral("图层填充"),QStringLiteral("图层锁定"),QStringLiteral("移动图层"),QStringLiteral("新建图层组"),QStringLiteral("取消图层组"),QStringLiteral("图层归组"),QStringLiteral("添加蒙版"),QStringLiteral("剪贴蒙版"),QString(),QStringLiteral("椭圆选区"),QStringLiteral("套索"),QStringLiteral("魔棒"),QStringLiteral("释放剪贴蒙版"),QStringLiteral("多边形套索"),QStringLiteral("油漆桶"),QStringLiteral("涂抹"),QStringLiteral("复制图层"),QStringLiteral("粘贴图层"),QStringLiteral("合并图层"),QStringLiteral("液化"),QStringLiteral("液化 · 推拉"),QStringLiteral("液化 · 膨大"),QStringLiteral("液化 · 扭曲"),QStringLiteral("液化 · 重建"),QStringLiteral("液化 · 重置"),QStringLiteral("置入图片"),QStringLiteral("自由变换"),QStringLiteral("栅格化图片"),QStringLiteral("水平翻转"),QStringLiteral("垂直翻转"),QStringLiteral("清除选区内容"),QStringLiteral("曲线"),QStringLiteral("色阶"),QStringLiteral("色相/饱和度/明度"),QStringLiteral("选取不透明像素"),QStringLiteral("调整画布"),QStringLiteral("顺时针 90°"),QStringLiteral("逆时针 90°"),QStringLiteral("羽化选区"),QStringLiteral("通过复制创建图层"),QStringLiteral("通过剪切创建图层"),QStringLiteral("填充选区"),QStringLiteral("描边选区"),QStringLiteral("高斯模糊"),QStringLiteral("模糊"),QStringLiteral("路径模糊"),QStringLiteral("方框模糊"),QStringLiteral("锐化"),QStringLiteral("杂色"),QStringLiteral("像素化"),QStringLiteral("查找边缘")};
-        const QStringList icons{"page","brush","eraser","rectangleSelection","rectangleSelection","rectangleSelection","rectangleSelection","plus","trash","layers","layers","layers","layers","move","folder","folder","folder","mask","layers","page","ellipseSelection","lassoSelection","wand","layers","polygonSelection","bucket","smudge","layers","layers","layers","liquify","liquifyPush","liquifyBloat","liquifyTwirl","liquifyReconstruct","undo","page","move","layers","move","move","eraser","layers","layers","layers","rectangleSelection",QStringLiteral("transform"),"transform","transform","rectangleSelection","layers","layers","bucket","brush"};
+        const QStringList icons{"page","brush","eraser","rectangleSelection","rectangleSelection","rectangleSelection","rectangleSelection","plus","trash","layers","layers","layers","layers","move","folder","folder","folder","mask","layers","page","ellipseSelection","lassoSelection","wand","layers","polygonSelection","bucket","smudge","layers","layers","layers","liquify","liquifyPush","liquifyBloat","liquifyTwirl","liquifyReconstruct","undo","page","move","layers","move","move","eraser","layers","layers","layers","rectangleSelection",QStringLiteral("transform"),"transform","transform","rectangleSelection","layers","layers","bucket","brush","smudge","smudge","pathBlur","rectangleSelection","taper","scatter","texture","strokeOutline"};
         for(uint32_t depth=0;depth<=info.undo_depth+info.redo_depth;++depth) {
             auto entry=dto<PaintHistoryEntry>();auto historyStatus=paint_session_history_entry(m_core,m_session,info.publication,depth,&entry);
             if(historyStatus==PAINT_BUSY)return false;if(!check(historyStatus))return false;
             if(entry.kind==PAINT_HISTORY_TRUNCATED)continue;
             // An unknown kind is shown as generically as possible instead of aborting the publication:
             // dropping it would leave the canvas, layer list and selection stale for good.
-            const bool known=entry.kind<static_cast<uint32_t>(names.size()) && entry.kind<static_cast<uint32_t>(icons.size());
+            const bool known=entry.kind<static_cast<uint32_t>(names.size());
             history.append(QVariantMap{{"depth",entry.depth},{"kind",entry.kind},
                 {"title",entry.kind==PAINT_HISTORY_INITIAL && (info.flags&PAINT_SESSION_LIQUIFY)?QStringLiteral("液化起始状态"):entry.kind==PAINT_HISTORY_INITIAL && (info.flags&PAINT_SESSION_TRANSFORM)?QStringLiteral("变换起始状态"):entry.kind==PAINT_HISTORY_RELEASE_CLIPPING?QStringLiteral("释放剪贴蒙版"):known?names[entry.kind]:QStringLiteral("未知操作")},
-                {"icon",entry.kind==PAINT_HISTORY_RELEASE_CLIPPING?QStringLiteral("layers"):known?icons[entry.kind]:QStringLiteral("page")}});
+                {"icon",entry.kind==PAINT_HISTORY_RELEASE_CLIPPING?QStringLiteral("layers"):icons.value(entry.kind,QStringLiteral("page"))}});
         }
         uint32_t canvasDpi=72;status=paint_session_canvas_dpi(m_core,m_session,info.publication,&canvasDpi);if(status==PAINT_BUSY)return false;if(!check(status))return false;
         auto transform=dto<PaintTransform>();status=paint_session_transform_info(m_core,m_session,info.publication,&transform);if(status==PAINT_BUSY)return false;if(!check(status))return false;QVariantList transformPoints;for(int i=0;i<16;++i)transformPoints.append(QPointF(transform.points[i*2],transform.points[i*2+1]));
@@ -1111,6 +1133,7 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
     connect(m_worker,&BackendWorker::layerClipboardReady,this,[this](const QByteArray &bytes){
         if(m_closing)return;
         m_pendingCopy=0;
+        if(!m_pendingLayer)m_copyKind=-1;
         if(!bytes.isEmpty()){auto *mime=new QMimeData;mime->setData("application/x-drawverse-layers-v1",bytes);QGuiApplication::clipboard()->setMimeData(mime);}
         emit stateChanged();
     });
@@ -1361,6 +1384,7 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         m_undo = static_cast<int>(info.undo_depth); m_redo = static_cast<int>(info.redo_depth);
         if (info.completed_sequence >= m_pendingMutation) m_pendingMutation = 0;
         if (info.completed_sequence >= m_pendingLayer) m_pendingLayer=0;
+        if(!m_pendingLayer && !m_pendingCopy)m_copyKind=-1;
         // A lasso/wand edit is a busy layer edit too: keep the panel and painting idled until the
         // worker published the resulting selection.
 
@@ -2133,8 +2157,44 @@ void PaintCoreClient::refreshCpuDisplayDemand(){
         m_requestingAutomaticOverview=automatic;
     }
 }
+void PaintCoreClient::setLiveOutputSize(QSize size) {
+    m_liveOutputSize = size;
+    updateOverviewSize();
+}
+
+void PaintCoreClient::setSyncOutputSize(const QObject *view,QSize size) {
+    if (size.isEmpty()) {
+        if (!m_syncSizes.remove(view)) return;
+    } else {
+        if (m_syncSizes.value(view)==size) return;
+        m_syncSizes.insert(view,size);
+    }
+    updateOverviewSize();
+}
+
+void PaintCoreClient::updateOverviewSize() {
+    QSize size = m_liveOutputSize;
+    for (const auto &requested : std::as_const(m_syncSizes)) size=size.expandedTo(requested);
+    if (size == m_sharedOverviewSize) return;
+    if (m_sharedOverviewSize.isEmpty()) {
+        m_savedOverviewSize = m_requestedPixels[1];
+        m_savedOverviewEnabled = m_overviewExplicit;
+    }
+    m_sharedOverviewSize = size;
+    requestViewport(1, QRectF(0,0,m_width,m_height), m_savedOverviewSize, m_savedOverviewEnabled);
+}
+
 void PaintCoreClient::requestViewport(int view, QRectF region, QSize pixels, bool enabled) {
     if (!m_ready || m_closing || view < 0 || view > 1) return;
+    if (view == 1 && !m_sharedOverviewSize.isEmpty()) {
+        if (!m_requestingAutomaticOverview && pixels != m_requestedPixels[1]) {
+            m_savedOverviewSize = pixels;
+            m_savedOverviewEnabled = enabled;
+        }
+        pixels = m_sharedOverviewSize;
+        region = QRectF(0,0,m_width,m_height);
+        enabled = true;
+    }
     if(view==1 && !m_requestingAutomaticOverview){
         if(m_overviewExplicit!=enabled)m_requests[view]=0;
         if(enabled && m_compositionTransform)flushTransformGeometry();
@@ -2918,6 +2978,31 @@ bool PaintCoreClient::layerShortcutsAllowed() const {
     return m_ready && !m_liquifyActive && !m_transformActive && !m_drawing && !layerEditBusy() && !m_fileBusy && !m_closing
         && !textInputFocused();
 }
+bool PaintCoreClient::clipboardHasImage() const {
+    const auto *mime=QGuiApplication::clipboard()->mimeData();
+    if(!mime)return false;
+    if(mime->hasImage() || mime->hasFormat("image/png"))return true;
+    if(!mime->hasUrls())return false;
+    const auto urls=mime->urls();
+    return urls.size()==1 && urls.first().isLocalFile() &&
+        QStringList{"png","jpg","jpeg","webp"}.contains(QFileInfo(urls.first().toLocalFile()).suffix().toLower());
+}
+QString PaintCoreClient::transferTask() const {
+    if(m_fileBusy)return m_transferKind==PAINT_FILE_OPEN?"open":m_transferKind==PAINT_FILE_PLACE?"place":"save";
+    if(m_adjustmentCommitRequested && m_pendingAdjustment)return "filter";
+    if(m_pendingNew)return "create";
+    if(m_pendingCopy || m_pendingLayer){
+        switch(m_copyKind){
+        case PAINT_LAYER_ACTION_DUPLICATE:
+        case PAINT_LAYER_ACTION_COPY:
+        case PAINT_LAYER_ACTION_COPY_SELECTED_PIXELS:return "copy";
+        case PAINT_LAYER_ACTION_CUT:
+        case PAINT_LAYER_ACTION_CUT_SELECTED_PIXELS:return "cut";
+        case PAINT_LAYER_ACTION_PASTE:return "paste";
+        }
+    }
+    return {};
+}
 bool PaintCoreClient::canPasteLayers() const {
     if(!m_ready || m_liquifyActive || m_transformActive || m_drawing || layerEditBusy() || m_fileBusy)return false;
     const auto *clipboard=QGuiApplication::clipboard();
@@ -2947,7 +3032,7 @@ bool PaintCoreClient::submitLayerAction(quint32 kind,const QByteArray &bytes) {
     clearLayerBlendPreview();
     std::vector<uint64_t> ids(m_selectedLayers.begin(),m_selectedLayers.end());
     if(kind==PAINT_LAYER_ACTION_CLEAR_SELECTED_PIXELS)for(const auto &value:m_layers){const auto layer=value.toMap();if(layer.value("id").toULongLong()==m_active && layer.value("mask").toBool()){ids={m_active};break;}}
-    const bool paste=kind==PAINT_LAYER_ACTION_PASTE;
+    const bool paste=kind==PAINT_LAYER_ACTION_PASTE || kind==PAINT_LAYER_ACTION_TEXT;
     if(!paste && ids.empty())return false;
     uint64_t sequence=0;PaintStatus status;QString error;
     {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;
@@ -2955,6 +3040,7 @@ bool PaintCoreClient::submitLayerAction(quint32 kind,const QByteArray &bytes) {
             paste?reinterpret_cast<const uint8_t*>(bytes.constData()):nullptr,paste?static_cast<uint64_t>(bytes.size()):0,&sequence);
         if(status!=PAINT_OK)error=immediateError(status);}
     if(status!=PAINT_OK){showError(error);return false;}
+    m_copyKind=kind;
     m_pendingLayer=sequence;
     const bool copy=kind==PAINT_LAYER_ACTION_COPY || kind==PAINT_LAYER_ACTION_COPY_SELECTED_PIXELS;
     if(copy || kind==PAINT_LAYER_ACTION_CUT || kind==PAINT_LAYER_ACTION_CUT_SELECTED_PIXELS){m_pendingCopy=sequence;QMetaObject::invokeMethod(m_worker,[worker=m_worker,sequence]{worker->watchLayerCopy(sequence);},Qt::QueuedConnection);}
@@ -3241,7 +3327,7 @@ bool PaintCoreClient::submitFile(const QUrl &path, int kind, int format) {
       if (status == PAINT_OK) m_connection->fileJob.store(job); else error = immediateError(status);
     }
     if (status != PAINT_OK) { showError(error); return false; }
-    clearError(); m_fileId = job; m_fileUrl = path; m_fileBusy = true; m_fileOpening = kind == PAINT_FILE_OPEN;
+    clearError(); m_transferKind=kind; m_fileId = job; m_fileUrl = path; m_fileBusy = true; m_fileOpening = kind == PAINT_FILE_OPEN;
     if (m_fileOpening) m_ready = false;
     emit stateChanged(); return true;
 }
@@ -3547,4 +3633,121 @@ bool PaintCoreClient::finishAdjustment(bool commit) {
  {QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;status=paint_session_adjustment(m_connection->core,m_connection->session,commit?2:3,0,nullptr,&sequence);}
  if(status!=PAINT_OK){showError(immediateError(status));return false;}
  m_pendingAdjustment=sequence;if(commit)m_pendingMutation=sequence;emit stateChanged();return true;
+}
+
+
+static QTextDocument *editorDocument(QObject *object) {
+    auto *wrapper=qobject_cast<QQuickTextDocument*>(object);
+    return wrapper ? wrapper->textDocument() : nullptr;
+}
+
+static int textPixels(const QFont &font) {
+    return font.pixelSize()>0 ? font.pixelSize() : qMax(1,qRound(font.pointSizeF()*96./72.));
+}
+
+void PaintCoreClient::formatText(QObject *editor,int first,int last,const QString &key,const QVariant &value) {
+    auto *doc=editorDocument(editor);
+    if(!doc || doc->isEmpty())return;
+    QTextCursor c(doc);
+    if(first==last) c.select(QTextCursor::Document);
+    else {
+        c.setPosition(qBound(0,first,doc->characterCount()-1));
+        c.setPosition(qBound(0,last,doc->characterCount()-1),QTextCursor::KeepAnchor);
+    }
+    QTextCharFormat f;
+    if(key=="size")f.setProperty(QTextFormat::FontPixelSize,qBound(1,value.toInt(),8192));
+    else if(key=="family")f.setFontFamilies({value.toString()});
+    else if(key=="color")f.setForeground(value.value<QColor>());
+    else return;
+    c.mergeCharFormat(f);
+}
+
+QVariantMap PaintCoreClient::textStyle(QObject *editor,int position) const {
+    auto *doc=editorDocument(editor);
+    if(!doc || doc->isEmpty())return {};
+    QTextCursor c(doc);
+    c.setPosition(qBound(1,position+1,doc->characterCount()-1));
+    auto f=c.charFormat();
+    return {{"family",f.font().family()},{"size",textPixels(f.font())},
+            {"color",f.foreground().style()==Qt::NoBrush?m_color:f.foreground().color()}};
+}
+
+void PaintCoreClient::loadText(QObject *editor,const QVariantMap &data) {
+    auto *doc=editorDocument(editor);
+    if(!doc)return;
+    doc->setPlainText(data.value("body").toString());
+    QTextCursor c(doc);
+    c.beginEditBlock();
+    for(const auto &entry:data.value("runs").toList()) {
+        const auto run=entry.toList();
+        if(run.size()!=5)continue;
+        const int a=run[0].toInt(),b=run[1].toInt();
+        if(a<0 || b<=a || b>=doc->characterCount())continue;
+        c.setPosition(a);c.setPosition(b,QTextCursor::KeepAnchor);
+        QTextCharFormat format;
+        format.setFontFamilies({run[2].toString()});
+        format.setProperty(QTextFormat::FontPixelSize,qBound(1,run[3].toInt(),8192));
+        format.setForeground(QColor(run[4].toString()));
+        c.setCharFormat(format);
+    }
+    c.endEditBlock();
+}
+
+bool PaintCoreClient::commitText(QObject *editor,int x,int y,bool editing,int alignment) {
+    auto *input=editorDocument(editor);
+    if(!input || input->toPlainText().trimmed().isEmpty())return false;
+    // Store only plain Unicode and explicit styles. No HTML or external resources.
+    QJsonArray runs;
+    QTextDocument doc;
+    doc.setDefaultFont(input->defaultFont());
+    doc.setDocumentMargin(2);
+    doc.setPlainText(input->toPlainText());
+    QTextCursor cursor(&doc);
+    for(auto block=input->begin();block.isValid();block=block.next()) {
+        for(auto it=block.begin();!it.atEnd();++it) {
+            const auto fragment=it.fragment();
+            if(!fragment.isValid())continue;
+            const auto f=fragment.charFormat();
+            const int a=fragment.position(),b=a+fragment.length();
+            const auto color=f.foreground().style()==Qt::NoBrush?m_color:f.foreground().color();
+            const int px=textPixels(f.font());
+            runs.append(QJsonArray{a,b,f.font().family(),px,color.name(QColor::HexArgb)});
+            cursor.setPosition(a);cursor.setPosition(b,QTextCursor::KeepAnchor);
+            QTextCharFormat clean;
+            clean.setFontFamilies({f.font().family()});
+            clean.setProperty(QTextFormat::FontPixelSize,px);
+            clean.setForeground(color);
+            cursor.setCharFormat(clean);
+        }
+    }
+    cursor.select(QTextCursor::Document);
+    QTextBlockFormat paragraph;
+    paragraph.setAlignment(alignment==1?Qt::AlignHCenter:alignment==2?Qt::AlignRight:Qt::AlignLeft);
+    cursor.mergeBlockFormat(paragraph);
+    doc.setTextWidth(-1);
+    doc.setTextWidth(qCeil(doc.idealWidth())+2);
+    const QSize logical=doc.size().toSize()+QSize(2,2);
+    constexpr int scale=3;
+    if(logical.width()>21845 || logical.height()>21845 || qint64(logical.width())*logical.height()*36>255LL*1024*1024){
+        showError(QStringLiteral("文字区域过大，请分成多个文字图层"));return false;
+    }
+    QImage surface(logical*scale,QImage::Format_RGBA8888);
+    if(surface.isNull()){showError(QStringLiteral("无法分配文字画面"));return false;}
+    surface.fill(Qt::transparent);
+    QPainter painter(&surface);
+    painter.setRenderHints(QPainter::Antialiasing|QPainter::TextAntialiasing);
+    painter.scale(scale,scale);
+    doc.drawContents(&painter);
+    painter.end();
+    const auto json=QJsonDocument(QJsonObject{{"body",input->toPlainText()},{"runs",runs},
+        {"x",x},{"y",y},{"alignment",alignment}}).toJson(QJsonDocument::Compact);
+    if(json.size()>1048576){showError(QStringLiteral("文字样式数据过大"));return false;}
+    QByteArray packet;
+    for(int v:{surface.width(),surface.height(),scale,x,y,int(editing),int(json.size())}) {
+        const auto le=qToLittleEndian(qint32(v));
+        packet.append(reinterpret_cast<const char*>(&le),4);
+    }
+    packet.append(json);
+    packet.append(reinterpret_cast<const char*>(surface.constBits()),surface.sizeInBytes());
+    return submitLayerAction(PAINT_LAYER_ACTION_TEXT,packet);
 }

@@ -2,26 +2,63 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "../theme"
+import "../controls"
 
 Item {
-    id: root
-    objectName: "longTaskProgress"
+    id:root
     required property var controller
-    readonly property var progress: controller.computationProgress
-    visible: controller.longTaskVisible
-    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
+    property bool brushOnly:false
+    property int packages:1
+    property int current:1
+    objectName:brushOnly?"brushImportProgress":"longTaskProgress"
+    readonly property var progress:controller ? controller.computationProgress : ({})
+    readonly property string packageName:controller ? controller.importingBrushName : ""
+    readonly property string transfer:!brushOnly && controller ? controller.transferTask : ""
+    property bool delayed:false
+    Component.onCompleted:if(transfer.length)delay.restart()
+    onTransferChanged:{
+        if(!delay)return
+        delay.stop()
+        delayed=false
+        if(transfer.length)delay.start()
+    }
+    Timer {id:delay;interval:root.controller?root.controller.longTaskDelay:1000;onTriggered:root.delayed=true}
+    readonly property bool computing:!brushOnly && controller && controller.longTaskVisible
+    readonly property bool measured:computing && progress.total>0
+    readonly property real fraction:measured?Math.min(1,(progress.completed||0)/progress.total):brushOnly?(current-1)/Math.max(1,packages):0
+    readonly property var task:brushOnly?["importBrush","正在导入笔刷   "+packageName]:
+        computing?([[],["transform","正在应用变换"],["liquify","正在应用液化"],["photo","正在翻转图像"]][progress.kind] || ["settings","正在处理"]):
+        (({filter:["settings","正在应用滤镜"],create:["newPage","正在创建画布"],open:["folder","正在打开文件"],place:["imageImport","正在置入图片"],save:["saveFile","正在保存文件"],
+           copy:["copyLayers","正在复制图层"],cut:["cutLayers","正在剪切图层"],paste:["clipboard","正在粘贴图层"]})[transfer] || ["photo","正在处理"])
+    visible:brushOnly?packageName.length>0:!packageName.length && (computing || (delayed && !!transfer))
+    MouseArea {anchors.fill:parent;enabled:root.computing;acceptedButtons:Qt.AllButtons}
     Rectangle {
-        anchors.centerIn: parent
-        width: Math.min(340,parent.width-24);height:110
-        color: Theme.background; radius:6; border.color: Theme.line
-        ColumnLayout {
-            anchors.fill:parent;anchors.margins:14;spacing:8
-            Label { text: ["","正在应用变换","正在应用液化","正在翻转图像"][root.progress.kind||0];color:Theme.text;font.pixelSize:12 }
-            Label {objectName:"longTaskPhase";text:["准备计算…","生成图像","更新选区","","保存撤销记录…"][root.progress.phase||0];visible:text.length>0;color:Theme.muted;font.pixelSize:10}
-            RowLayout {
-                Layout.fillWidth:true
-                ProgressBar {objectName:"longTaskBar";Layout.fillWidth:true;from:0;to:1;indeterminate:!(root.progress.total>0);value:root.progress.total>0?root.progress.completed/root.progress.total:0}
-                Label {visible:root.progress.total>0;text:"当前阶段 "+Math.floor(100*(root.progress.completed||0)/Math.max(1,root.progress.total||0))+"%";color:Theme.muted;font.pixelSize:9}
+        anchors.horizontalCenter:parent.horizontalCenter
+        anchors.bottom:parent.bottom;anchors.bottomMargin:root.brushOnly?44:16
+        width:Math.min(340,Math.max(0,parent.width-24));height:64;radius:8
+        color:Theme.surface;border.color:Theme.controlEdge
+        RowLayout {
+            anchors {left:parent.left;right:parent.right;top:parent.top;margins:14;topMargin:10}
+            spacing:9
+            Rectangle {
+                implicitWidth:28;implicitHeight:28;radius:6;color:Theme.hover
+                Icon {anchors.centerIn:parent;name:root.task[0];width:17;height:17;color:Theme.strongText}
+            }
+            Label {Layout.fillWidth:true;Layout.minimumWidth:0;elide:Text.ElideMiddle;text:root.task[1];textFormat:Text.PlainText;color:Theme.strongText;font.pixelSize:12}
+            Label {objectName:"longTaskPhase";visible:root.computing && !!text;text:root.computing?(["准备计算","生成图像","更新选区","","保存撤销记录"][root.progress.phase] || ""):"";color:Theme.muted;font.pixelSize:10}
+            Label {visible:!!text;text:root.measured?Math.floor(root.fraction*100)+"%":root.brushOnly && root.packages>1?root.current+" / "+root.packages:"";color:Theme.muted}
+        }
+        Rectangle {
+            objectName:"longTaskBar"
+            x:15;y:48;width:Math.max(0,parent.width-30);height:3;radius:1.5;clip:true;color:Theme.controlEdge
+            Rectangle {id:completed;width:parent.width*root.fraction;height:3;color:Theme.primaryButton}
+            Item {
+                visible:!root.measured
+                x:completed.width;width:parent.width/Math.max(1,root.packages);height:3;clip:true
+                Rectangle {
+                    id:pulse;width:Math.max(6,parent.width*.34);height:3;color:"#76aaff"
+                    NumberAnimation on x {from:-pulse.width;to:pulse.parent.width;duration:1050;loops:Animation.Infinite;running:root.visible && !root.measured}
+                }
             }
         }
     }

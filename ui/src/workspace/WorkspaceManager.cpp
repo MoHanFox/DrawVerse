@@ -981,12 +981,11 @@ void WorkspaceManager::updateGeometry(const QString &id,int x,int y,int w,int h)
         if(hostFor("__toolstrip")==id) {m_toolPosition={x,y};emit toolStripChanged();}
     }
 }
-void WorkspaceManager::saveLayout() const {
+QByteArray WorkspaceManager::layoutBytes() const {
     QJsonArray groups;
     for(const auto &g:m_groups) groups.append(QJsonObject{{"id",g.id},{"location",g.location},{"panels",QJsonArray::fromStringList(g.panels)},
                                                         {"active",g.active},{"home",g.home},{"collapsed",false},{"dockHeight",g.dockHeight},{"x",g.geometry.x()},{"y",g.geometry.y()},{"width",g.geometry.width()},{"height",g.geometry.height()}});
     QJsonObject panels; for(auto it=m_panels.cbegin();it!=m_panels.cend();++it) panels.insert(it.key(),QJsonObject::fromVariantMap(it.value()));
-    QSettings settings(m_settingsFile.isEmpty()?QSettings::NativeFormat:QSettings::IniFormat,QSettings::UserScope,"DrawVerse","DrawVerse");
     QJsonObject docks,windows;
     QJsonObject panelViews;
     for(auto it=m_panelViews.cbegin();it!=m_panelViews.cend();++it)panelViews.insert(it.key(),QJsonObject{{"width",it->size.width()},{"height",it->size.height()},{"offset",it->offset}});
@@ -996,14 +995,54 @@ void WorkspaceManager::saveLayout() const {
     QJsonObject heights;for(auto it=m_retainedHeights.cbegin();it!=m_retainedHeights.cend();++it)if(index(it.key())>=0)heights.insert(it.key(),it.value());
     QJsonObject widths;for(auto it=m_retainedWidths.cbegin();it!=m_retainedWidths.cend();++it)if(index(it.key())>=0)widths.insert(it.key(),it.value());
     auto saved=layout;saved.insert("panelViews",panelViews);saved.insert("toolWidth",m_toolWidth);saved.insert("retainedHeights",heights);saved.insert("retainedWidths",widths);
-    if(!m_settingsFile.isEmpty()) { QSettings file(m_settingsFile,QSettings::IniFormat); file.setValue("workspace",QJsonDocument(saved).toJson(QJsonDocument::Compact)); }
-    else settings.setValue("workspace",QJsonDocument(saved).toJson(QJsonDocument::Compact));
+    return QJsonDocument(saved).toJson(QJsonDocument::Compact);
+}
+void WorkspaceManager::saveLayout() const {
+    QSettings settings(QSettings::NativeFormat,QSettings::UserScope,"DrawVerse","DrawVerse");
+    if(m_settingsFile.isEmpty())settings.setValue("workspace",layoutBytes());
+    else { QSettings file(m_settingsFile,QSettings::IniFormat);file.setValue("workspace",layoutBytes()); }
+}
+QVariantMap WorkspaceManager::presets() const {
+    if(m_settingsFile.isEmpty())return QSettings(QSettings::NativeFormat,QSettings::UserScope,"DrawVerse","DrawVerse").value("workspacePresets").toMap();
+    return QSettings(m_settingsFile,QSettings::IniFormat).value("workspacePresets").toMap();
+}
+QStringList WorkspaceManager::layoutNames() const {return presets().keys();}
+bool WorkspaceManager::editLayout(const QString &oldName,const QString &newName,bool remove) {
+    auto items=presets();
+    const auto name=newName.trimmed();
+    if(!oldName.isEmpty() && !items.contains(oldName))return false;
+    if(remove){
+        if(!items.remove(oldName))return false;
+    }else{
+        if(name.isEmpty() || name.size()>48 || name==QStringLiteral("默认布局") ||
+           name==QStringLiteral("自定义布局设置") || items.contains(name))return false;
+        const auto data=oldName.isEmpty()?layoutBytes():items.take(oldName).toByteArray();
+        if(data.isEmpty() || data.size()>5*1024*1024)return false;
+        items.insert(name,data);
+    }
+    auto write=[&](QSettings &settings){
+        settings.setValue("workspacePresets",items);settings.sync();
+        return settings.status()==QSettings::NoError;
+    };
+    bool ok;
+    if(m_settingsFile.isEmpty()){QSettings settings(QSettings::NativeFormat,QSettings::UserScope,"DrawVerse","DrawVerse");ok=write(settings);}
+    else {QSettings file(m_settingsFile,QSettings::IniFormat);ok=write(file);}
+    if(ok)emit layoutNamesChanged();
+    return ok;
+}
+bool WorkspaceManager::applyLayout(const QString &name){
+    if(dragging() || m_canvasAdjusting)return false;
+    if(!loadLayoutBytes(presets().value(name).toByteArray()))return false;
+    emit toolStripChanged();emit layoutChanged();return true;
 }
 bool WorkspaceManager::restoreLayout() {
     QSettings settings(QSettings::NativeFormat,QSettings::UserScope,"DrawVerse","DrawVerse");
     QByteArray bytes;
     if(m_settingsFile.isEmpty()) bytes=settings.value("workspace").toByteArray();
     else { QSettings file(m_settingsFile,QSettings::IniFormat); bytes=file.value("workspace").toByteArray(); }
+    return loadLayoutBytes(bytes);
+}
+bool WorkspaceManager::loadLayoutBytes(const QByteArray &bytes){
     if(bytes.isEmpty() || bytes.size()>5*1024*1024) return false;
     const auto root=QJsonDocument::fromJson(bytes).object();
     const auto panels=root.value("panels").toObject(); const auto groups=root.value("groups").toArray();

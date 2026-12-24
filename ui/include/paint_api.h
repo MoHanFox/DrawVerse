@@ -554,6 +554,8 @@
 
 #define PAINT_LAYER_ACTION_PASTE 1
 
+#define PAINT_LAYER_ACTION_TEXT 8
+
 #define PAINT_LAYER_GROUP 1
 
 #define PAINT_LAYER_MASK 2
@@ -2885,6 +2887,19 @@ PaintStatus paint_session_layer_move(struct PaintCore *core,
 PaintStatus paint_session_layer_name(struct PaintCore *core,
                                      struct PaintSession *handle,
                                      uint64_t expected_publication,
+                                     uint64_t id,
+                                     uint8_t *buffer,
+                                     uint64_t capacity,
+                                     uint64_t *required);
+
+/**
+ * Read editable text for a placed layer in a specific publication.
+ * # Safety
+ * Output buffers must be writable and nonoverlapping.
+ */
+PaintStatus paint_session_layer_text(struct PaintCore *core,
+                                     struct PaintSession *session,
+                                     uint64_t publication,
                                      uint64_t id,
                                      uint8_t *buffer,
                                      uint64_t capacity,

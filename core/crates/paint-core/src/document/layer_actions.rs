@@ -219,6 +219,15 @@ impl Document {
             }
         }
         let (source, _) = crate::clipping::repair_changed_bases(&self.layers, &source);
+        let simple = source.iter().all(|l| !l.group && !l.mask && !l.clipped
+            && l.appearance.offset_x == 0 && l.appearance.offset_y == 0
+            && l.appearance.blend == crate::BlendMode::Normal);
+        // A full opaque default below explicit tiles can remain implicit. Never
+        // discard an explicit transparent override (e.g. an erased background).
+        let implicit = simple && source.iter().any(|l| l.properties.visible
+            && l.properties.opacity == 1. && l.appearance.fill == 1.
+            && l.white == (self.width, self.height))
+            && source.iter().all(|l| l.white == (0,0) || l.white == (self.width,self.height));
         // Sparse candidate tiles include shifted raster extents and implicit white backgrounds.
         let mut candidates = BTreeSet::new();
         for layer in source.iter().filter(|l| !l.group && !l.mask) {
@@ -228,7 +237,7 @@ impl Document {
                 let y = i64::from(coord.signed_y()) * 64 + i64::from(layer.appearance.offset_y);
                 ranges.push((x, y, x + 64, y + 64));
             }
-            if layer.white != (0, 0) {
+            if !implicit && layer.white != (0, 0) {
                 let x = i64::from(layer.appearance.offset_x);
                 let y = i64::from(layer.appearance.offset_y);
                 ranges.push((
@@ -267,19 +276,53 @@ impl Document {
         let next = id.checked_add(1).ok_or(Error::ResourceLimit("layer IDs"))?;
         let mut merged = Layer::new(id, self.layer(top).expect("root").name.clone());
         merged.parent = parent;
+        if implicit { merged.white = (self.width,self.height); }
         for coord in candidates {
             let x = coord.x * 64;
             let y = coord.y * 64;
             let count = (self.width - x).min(64);
             let rows = (self.height - y).min(64);
             let mut pixels = vec![Pixel::TRANSPARENT; 4096];
-            for row in 0..rows {
-                let values = groups::composite_row(&source, x, y + row, count)?;
-                pixels[row as usize * 64..row as usize * 64 + count as usize]
-                    .copy_from_slice(&values);
+            if simple {
+                let mut inputs = source.iter().filter(|l| l.properties.visible &&
+                    (l.tiles.contains_key(&coord) || (x<l.white.0 && y<l.white.1)));
+                if let Some(only) = inputs.next() {
+                    if inputs.next().is_none() && count==64 && rows==64 &&
+                        only.properties.opacity==1. && only.appearance.fill==1. {
+                        if let Some(tile) = only.tiles.get(&coord) {
+                            merged.tiles.insert(coord,Arc::clone(tile));
+                            continue;
+                        }
+                    }
+                }
+                for layer in source.iter().filter(|l| l.properties.visible) {
+                    let opacity = layer.properties.opacity * layer.appearance.fill;
+                    if let Some(tile) = layer.tiles.get(&coord) {
+                        let page = tile.try_pixels()?;
+                        for row in 0..rows as usize {
+                            let range = row*64..row*64+count as usize;
+                            for (dst,src) in pixels[range.clone()].iter_mut().zip(&page[range]) {
+                                *dst = src.scaled(opacity).over(*dst);
+                            }
+                        }
+                    } else if x<layer.white.0 && y<layer.white.1 {
+                        let white = Pixel::WHITE.scaled(opacity);
+                        for row in 0..rows.min(layer.white.1-y) as usize {
+                            for dst in &mut pixels[row*64..row*64+count.min(layer.white.0-x) as usize] {
+                                *dst = white.over(*dst);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for row in 0..rows {
+                    let values = groups::composite_row(&source, x, y + row, count)?;
+                    pixels[row as usize * 64..row as usize * 64 + count as usize]
+                        .copy_from_slice(&values);
+                }
             }
             let tile = Arc::new(Tile::from_pixels(pixels)?);
-            if !tile.is_empty() {
+            if implicit || !tile.is_empty() {
                 self.pool.attach(&tile)?;
                 merged.tiles.insert(coord, tile);
                 self.pool.trim()?;

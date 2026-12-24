@@ -68,6 +68,7 @@ pub enum HistoryAction {
     Noise = 59,
     Pixelate = 60,
     FindEdges = 61,
+    TextLayer = 62,
     /// Automatic release of clipped layers whose base went away.
     ReleaseClipping = 23,
 }

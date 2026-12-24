@@ -108,6 +108,7 @@ class PaintCoreClient final : public QObject {
     Q_PROPERTY(bool drawing READ drawing NOTIFY stateChanged)
     Q_PROPERTY(bool closing READ closing NOTIFY stateChanged)
     Q_PROPERTY(bool modified READ modified NOTIFY stateChanged)
+    Q_PROPERTY(QString transferTask READ transferTask NOTIFY stateChanged)
     Q_PROPERTY(bool fileBusy READ fileBusy NOTIFY stateChanged)
     Q_PROPERTY(QString documentName READ documentName NOTIFY stateChanged)
     Q_PROPERTY(QUrl documentUrl READ documentUrl NOTIFY stateChanged)
@@ -120,6 +121,7 @@ class PaintCoreClient final : public QObject {
     // Panel-level multi-selection. Not document state: never written to history or disk.
     Q_PROPERTY(bool layerShortcutsAllowed READ layerShortcutsAllowed NOTIFY layerShortcutsChanged)
     Q_PROPERTY(bool textInputFocused READ textInputFocused NOTIFY layerShortcutsChanged)
+    Q_PROPERTY(bool clipboardHasImage READ clipboardHasImage NOTIFY stateChanged)
     Q_PROPERTY(bool canPasteLayers READ canPasteLayers NOTIFY stateChanged)
     Q_PROPERTY(bool canMergeLayers READ canMergeLayers NOTIFY stateChanged)
     Q_PROPERTY(QString mergeLayersText READ mergeLayersText NOTIFY stateChanged)
@@ -249,8 +251,14 @@ public:
     Q_INVOKABLE QString localFolderPath(const QUrl &url) const { return url.toLocalFile(); }
     bool ready() const { return m_ready; }
     bool drawing() const { return m_drawing; }
+    bool committedOverviewReady() const {
+        return !m_drawing && m_pendingMutation<=m_completedSequence && !transformActive() &&
+            !transformBusy() && !adjustmentActive() && !adjustmentBusy() && !liquifyActive() &&
+            !liquifyBusy() && !layerMoveActive() && m_frameRevisions[1]>=m_revision;
+    }
     bool closing() const { return m_closing; }
     bool modified() const { return m_modified || (m_drawing && !m_liquifyActive); }
+    QString transferTask() const;
     bool fileBusy() const { return m_fileBusy; }
     QString documentName() const;
     void initializeCanvasMetadata(const QString &name,int dpi) { m_untitledName=name; m_initialDpi=dpi; emit stateChanged(); }
@@ -281,6 +289,10 @@ public:
     /// clear the other tools themselves, because a statement block inside a single-line binding does
     /// not parse.
     Q_INVOKABLE void activateBrush();
+    Q_INVOKABLE void formatText(QObject *editor,int first,int last,const QString &key,const QVariant &value);
+    Q_INVOKABLE bool commitText(QObject *editor,int x,int y,bool editing,int alignment);
+    Q_INVOKABLE void loadText(QObject *editor,const QVariantMap &data);
+    Q_INVOKABLE QVariantMap textStyle(QObject *editor,int position) const;
     Q_INVOKABLE void activateEraser();
     Q_INVOKABLE void activateMoveTool();
     Q_INVOKABLE void activateEyedropper();
@@ -384,6 +396,8 @@ public:
 
     quint64 revision() const { return m_revision; }
     quint64 generation() const { return m_generation; }
+    void setLiveOutputSize(QSize size);
+    void setSyncOutputSize(const QObject *view,QSize size);
     void requestViewport(int view, QRectF region, QSize physicalPixels, bool enabled = true);
     void ensureOverview();
     int historyLimit() const {return m_historyLimit;}
@@ -503,6 +517,7 @@ public:
     Q_INVOKABLE void newTransparentDocument(int width,int height);
     bool layerShortcutsAllowed() const;
     bool textInputFocused() const;
+    bool clipboardHasImage() const;
     bool canPasteLayers() const;
     bool canMergeLayers() const;
     QString mergeLayersText() const;
@@ -666,6 +681,8 @@ private:
     QString m_untitledName;
     int m_initialDpi=72;
     QUrl m_documentUrl, m_sourceUrl, m_fileUrl;
+    int m_transferKind = 0;
+    int m_copyKind = -1;
     quint64 m_fileId = 0;
     int m_width = 960, m_height = 640, m_undo = 0, m_redo = 0;
     quint64 m_active = 1;
@@ -780,6 +797,10 @@ private:
     bool m_residentGpuPreviewAvailable=false;
     QRectF m_regions[2], m_requestedRegions[2];
     QSize m_requestedPixels[2];
+    void updateOverviewSize();
+    QHash<const QObject*,QSize> m_syncSizes;
+    QSize m_liveOutputSize, m_sharedOverviewSize, m_savedOverviewSize;
+    bool m_savedOverviewEnabled = false;
     QRectF m_pickRegion,m_pickViewport;
     QSize m_pickSize;
     quint64 m_pickRequest=0,m_pickGeneration=0;

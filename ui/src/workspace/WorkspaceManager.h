@@ -14,6 +14,7 @@ class QWindow;
 
 class WorkspaceManager final : public QObject, public QAbstractNativeEventFilter {
     Q_OBJECT
+    Q_PROPERTY(QStringList layoutNames READ layoutNames NOTIFY layoutNamesChanged)
     Q_PROPERTY(bool canvasAdjusting READ canvasAdjusting WRITE setCanvasAdjusting NOTIFY canvasAdjustingChanged)
     Q_PROPERTY(bool developerConsole READ developerConsole WRITE setDeveloperConsole NOTIFY developerConsoleChanged)
     Q_PROPERTY(bool windowsWindowFrames READ windowsWindowFrames CONSTANT)
@@ -120,7 +121,12 @@ public:
     Q_INVOKABLE void resetLayout();
     Q_INVOKABLE void saveLayout() const;
     bool restoreLayout();
+    QStringList layoutNames() const;
+    Q_INVOKABLE bool applyLayout(const QString &name);
+    Q_INVOKABLE bool editLayout(const QString &oldName,const QString &newName,bool remove=false);
+
 signals:
+    void layoutNamesChanged();
     void canvasAdjustingChanged();
     void developerConsoleChanged();
     void groupsChanged();
@@ -147,6 +153,9 @@ private:
     QString payload(const QString &group, const QString &panel, bool whole) const;
     int index(const QString &id) const;
     QRect safeGeometry(QRect geometry,int minimumWidth=150) const;
+    QByteArray layoutBytes() const;
+    bool loadLayoutBytes(const QByteArray &bytes);
+    QVariantMap presets() const;
     QString m_settingsFile;
     QList<Group> m_groups;
     QHash<QString,QVariantMap> m_panels;

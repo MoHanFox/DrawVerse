@@ -255,6 +255,7 @@ fn catmull(p: [f64; 4], t: f64) -> f64 {
 
 #[derive(Clone, Debug)]
 pub struct PlacedImage {
+    pub(crate) text: Option<Arc<str>>,
     pub(crate) source: Layer,
     pub(crate) bounds: [f64; 4],
     pub(crate) geometry: TransformGeometry,
@@ -561,6 +562,7 @@ impl Document {
                 bounds[3],
             );
             Arc::new(PlacedImage {
+            text: None,
                 source: original.clone(),
                 bounds,
                 geometry,
@@ -705,11 +707,16 @@ impl Document {
     }
     pub fn place_image(
         &mut self,
-        mut source: Layer,
+        source: Layer,
         width: u32,
         height: u32,
         name: String,
     ) -> Result<u64> {
+        self.place_source(source,width,height,name,None)
+    }
+
+    fn place_source(&mut self,mut source:Layer,width:u32,height:u32,name:String,
+        lettering:Option<(Arc<str>,TransformGeometry)>) -> Result<u64> {
         self.idle()?;
         if source.group || source.mask || source.placed.is_some() || width == 0 || height == 0 {
             return Err(Error::InvalidArgument("placed raster source"));
@@ -737,11 +744,13 @@ impl Document {
             return Err(Error::ResourceLimit("placed source tiles"));
         }
         // File loading owns a different page pool: import immutable pixels into this document.
+        if lettering.is_none() {
         for tile in source.tiles.values_mut() {
             let owned = Arc::new(Tile::from_pixels(tile.try_pixels()?.to_vec())?);
             self.pool.attach(&owned)?;
             *tile = owned;
             self.pool.trim()?;
+        }
         }
         let mut layer = source.clone();
         layer.id = id;
@@ -758,6 +767,10 @@ impl Document {
             width as f64 * scale,
             height as f64 * scale,
         );
+        let (text,geometry)=match lettering {
+            Some((text,g))=>(Some(text),g),
+            None=>(None,geometry),
+        };
         let at = if self.layers[selected].group {
             selected
         } else {
@@ -770,6 +783,7 @@ impl Document {
         self.active_layer = id;
         self.next_layer_id = next_id;
         let image = Arc::new(PlacedImage {
+            text,
             source,
             bounds: [0., 0., width as f64, height as f64],
             geometry: geometry.clone(),
@@ -1343,7 +1357,7 @@ impl Document {
                         index,
                         layer: after,
                     },
-                    crate::HistoryAction::PlaceImage,
+                    if s.source.text.is_some(){crate::HistoryAction::TextLayer}else{crate::HistoryAction::PlaceImage},
                 )
             } else {
                 (
@@ -1383,6 +1397,89 @@ impl Document {
         self.dirty_all();
         Ok(changed)
     }
+    /// Text source is a supersampled glyph surface plus a formatting document.
+    /// The cached layer remains compatible with the normal compositor and export.
+    pub fn set_text_layer(&mut self, bytes: &[u8], target: u64) -> Result<()> {
+        self.idle()?;
+        let bad = || Error::InvalidArgument("text layer");
+        if bytes.len() < 28 || self.active_layer != target { return Err(bad()); }
+        let field = |i: usize| u32::from_le_bytes(bytes[i*4..i*4+4].try_into().unwrap());
+        let (w,h,scale) = (field(0),field(1),field(2));
+        let (x,y) = (field(3) as i32,field(4) as i32);
+        let editing = field(5)!=0;
+        let n = field(6) as usize;
+        if w==0 || h==0 || w>65536 || h>65536 || !(1..=8).contains(&scale)
+            || n==0 || n>1048576 || bytes.len() as u64 != 28+n as u64+4*u64::from(w)*u64::from(h) {
+            return Err(bad());
+        }
+        let text:Arc<str> = std::str::from_utf8(&bytes[28..28+n]).map_err(|_|bad())?.into();
+        let data=&bytes[28+n..];
+        let at=self.layer_index(target)?;
+        let before=self.layers[at].clone();
+        let mut geometry=TransformGeometry::rectangle(x as f64,y as f64,w as f64/scale as f64,h as f64/scale as f64);
+        if editing {
+            self.check_ancestors(target,crate::LOCK_ALL)?;
+            let old=before.placed.as_ref().filter(|p|p.text.is_some()).ok_or_else(bad)?;
+            geometry=old.geometry.clone();
+            let origin=geometry.points[0];
+            let right=geometry.points[3];
+            let bottom=geometry.points[12];
+            let ratio=(bottom[0]-origin[0]).hypot(bottom[1]-origin[1])*scale as f64/old.bounds[3];
+            let dw=w as f64/(old.bounds[2]*ratio)-1.;
+            let dh=h as f64/(old.bounds[3]*ratio)-1.;
+            for (i,p) in geometry.points.iter_mut().enumerate() {
+                for j in 0..2 {
+                    p[j]+=(right[j]-origin[j])*dw*(i%4) as f64/3. + (bottom[j]-origin[j])*dh*(i/4) as f64/3.;
+                }
+            }
+        }
+        geometry.validate()?;
+        let mut src=Layer::new(target,"Text".into());
+        let lut:[f32;256]=std::array::from_fn(|i|{
+            let v=i as f32/255.;
+            if v<=0.04045 {v/12.92} else {((v+0.055)/1.055).powf(2.4)}
+        });
+        for ty in 0..h.div_ceil(64) {
+            for tx in 0..w.div_ceil(64) {
+                let mut pixels=vec![Pixel::TRANSPARENT;4096];
+                let mut used=false;
+                for row in 0..64.min(h-ty*64) {
+                    let start=((ty*64+row)*w+tx*64) as usize*4;
+                    for col in 0..64.min(w-tx*64) {
+                        let p=&data[start+col as usize*4..];
+                        if p[3]==0 {continue;}
+                        used=true;
+                        pixels[(row*64+col) as usize]=Pixel::from_straight([lut[p[0] as usize],lut[p[1] as usize],lut[p[2] as usize],p[3] as f32/255.])?;
+                    }
+                }
+                if used {
+                    let tile=Arc::new(Tile::from_pixels(pixels)?);
+                    self.pool.attach(&tile)?;
+                    src.tiles.insert(TileCoord{x:tx,y:ty},tile);
+                    self.pool.trim()?;
+                }
+            }
+        }
+        let next=self.next_layer_id;
+        let id=self.place_source(src,w,h,"文字".into(),Some((text,geometry)))?;
+        if editing {
+            let rendered=self.layer(id).ok_or_else(bad)?.clone();
+            self.cancel_transform()?;
+            self.next_layer_id=next;
+            let mut after=before.clone();
+            after.tiles=rendered.tiles;
+            after.placed=rendered.placed;
+            self.commit_with_action(Command::LayerEdit{selection:None,before:vec![before],after:vec![after.clone()]},crate::HistoryAction::TextLayer)?;
+            self.layers[at]=after;
+            self.dirty_all();
+        } else if let Err(e)=self.commit_transform() {
+            self.cancel_transform()?;
+            self.next_layer_id=next;
+            return Err(e);
+        }
+        Ok(())
+    }
+
     pub fn rasterize_image(&mut self, id: u64) -> Result<bool> {
         self.idle()?;
         self.check_ancestors(id, crate::LOCK_ALL)?;

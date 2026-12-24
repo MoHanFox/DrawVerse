@@ -482,6 +482,7 @@ ColumnLayout {
         }
     }
     Dialog {
+        header:Label {text:sourceOptions.title;font:Theme.dialogTitleFont;color:Theme.strongText;padding:12}
         id:sourceOptions;objectName:"brushSourceExportOptions";title:"导出来源范围";modal:true;anchors.centerIn:Overlay.overlay;width:320
         contentItem:ColumnLayout {
             spacing:8

@@ -252,7 +252,9 @@ Item {
                                 Rectangle {
                                     x:11; y:preview.height-height/2
                                     width:22; height:22; radius:5; color:Theme.panelBar
-                                    Image { anchors.centerIn:parent; width:18; height:18; source:"../assets/logo.png"; mipmap:true }
+                                    readonly property bool project: /[.]ora$/i.test(tile.modelData.name)
+                                    Image { visible:parent.project; anchors.centerIn:parent; width:18; height:18; source:"../assets/logo.png"; mipmap:true }
+                                    Icon { visible:!parent.project; anchors.centerIn:parent; width:16; height:16; name:"photo"; color:Theme.text }
                                 }
                                 RowLayout {
                                     anchors.top:preview.bottom; anchors.topMargin:10
@@ -301,7 +303,7 @@ Item {
         background:Rectangle { color:Theme.surface; radius:10; border.color:Theme.controlEdge }
         contentItem:ColumnLayout {
             spacing:12
-            Label { text:"清除这条访问记录？"; font.pixelSize:16; font.weight:Font.DemiBold; color:Theme.strongText }
+            Label { text:"清除这条访问记录？"; font:Theme.dialogTitleFont; color:Theme.strongText }
             Label { Layout.fillWidth:true; text:confirmRemoval.file ? confirmRemoval.file.name : ""; elide:Text.ElideMiddle; color:Theme.text }
             Label { text:"仅从主页移除，磁盘上的文件将保留。"; color:Theme.muted }
             RowLayout {

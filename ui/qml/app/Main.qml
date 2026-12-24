@@ -18,6 +18,48 @@ ApplicationWindow {
     AdjustmentWindow {id:adjustmentWindow;transientParent:root}
     id: root
     objectName: "mainWindow"
+    readonly property bool canReceiveImage: !editing && !documentsBlocked && !quitting &&
+        !PaintClient.drawing && !PaintClient.fileBusy && (!workspaceVisible || (PaintClient.ready && !PaintClient.layerEditBusy))
+    DropArea {
+        anchors.fill:parent
+        id:imageDrop
+        z:100001
+        enabled:root.canReceiveImage
+        keys:["text/uri-list","image/png","image/jpeg","image/webp","image/bmp"]
+        property bool place:false
+        function files(event) {
+            return Array.from(event.urls).filter(url=>/^file:.*[.](png|jpg|jpeg|webp)$/i.test(url.toString()))
+        }
+        function format(event) {
+            return Array.from(event.formats).find(f=>/^image\/(png|jpeg|webp|bmp)$/i.test(f))
+        }
+        onEntered:drag=>{
+            const list=files(drag)
+            drag.accepted=(list.length>0 && list.length===drag.urls.length) || !!format(drag)
+            place=root.workspaceVisible && list.length<=1
+        }
+        onDropped:drop=>{
+            const list=files(drop)
+            let ok=false
+            if(list.length && list.length===drop.urls.length){
+                if(place)ok=PaintClient.placeImage(list[0])
+                else for(const url of list)ok=!!documents.openDocument(url) || ok
+            } else {
+                const type=format(drop)
+                if(type)ok=documents.dropImage(drop.getDataAsArrayBuffer(type),!place)
+            }
+            if(ok){root.browsingHome=false;drop.accept(Qt.CopyAction)}
+            else {drop.accepted=false;root.reportFileNotice("无法导入图片")}
+        }
+        Rectangle {
+            anchors.fill:parent;visible:parent.containsDrag;color:"#b018191b"
+            Column {
+                anchors.centerIn:parent;spacing:12
+                Icon {anchors.horizontalCenter:parent.horizontalCenter;name:"imageImport";width:40;height:40;color:Theme.strongText}
+                Label {text:imageDrop.place?"置入图片":"打开图片";color:Theme.strongText;font.pixelSize:18;font.weight:Font.DemiBold}
+            }
+        }
+    }
     DropArea {
         id: brushDrop
         anchors.fill: parent
@@ -64,43 +106,12 @@ ApplicationWindow {
             }
         }
     }
-    Rectangle {
-        id:importStatus
-        readonly property var sourceClient:brushDrop.owner || PaintClient
-        readonly property string packageName:sourceClient ? sourceClient.importingBrushName : ""
-        readonly property int total:brushDrop.owner ? brushDrop.total : 1
-        readonly property int current:brushDrop.owner ? total-brushDrop.queue.length : 1
-        visible:packageName.length>0
-        anchors.horizontalCenter:parent.horizontalCenter
-        anchors.bottom:parent.bottom; anchors.bottomMargin:44
-        z:99999; width:340; height:64; radius:8
-        color:Theme.surface; border.color:Theme.controlEdge
-        RowLayout {
-            anchors {left:parent.left;right:parent.right;top:parent.top;margins:14}
-            spacing:9
-            Icon {name:"importBrush";width:17;height:17;color:Theme.text}
-            Label {
-                Layout.fillWidth:true;Layout.minimumWidth:0;elide:Text.ElideMiddle
-                text:"正在导入笔刷   "+importStatus.packageName
-                textFormat:Text.PlainText;color:Theme.strongText;font.pixelSize:12
-            }
-            Label {visible:importStatus.total>1;text:importStatus.current+" / "+importStatus.total;color:Theme.muted}
-        }
-        Rectangle {
-            x:15;y:45;width:parent.width-30;height:3;radius:1.5;clip:true;color:Theme.controlEdge
-            Rectangle {
-                id:completedPackages
-                width:parent.width*(importStatus.current-1)/Math.max(1,importStatus.total)
-                height:3;color:Theme.primaryButton
-            }
-            Item {
-                x:completedPackages.width;width:parent.width/Math.max(1,importStatus.total);height:3;clip:true
-                Rectangle {
-                    id:importPulse; width:Math.max(6,parent.width*.34);height:3;color:"#76aaff"
-                    NumberAnimation on x { from:-importPulse.width;to:importPulse.parent.width;duration:1050;loops:Animation.Infinite;running:importStatus.visible }
-                }
-            }
-        }
+    TaskProgressOverlay {
+        anchors.fill:parent;z:99999
+        controller:brushDrop.owner || PaintClient
+        brushOnly:true
+        packages:brushDrop.owner ? brushDrop.total : 1
+        current:brushDrop.owner ? packages-brushDrop.queue.length : 1
     }
     visible: true
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowSystemMenuHint | Qt.WindowMinimizeButtonHint | Qt.WindowMaximizeButtonHint
@@ -260,7 +271,20 @@ ApplicationWindow {
                 else documentPanes[d.id]=documentFactory.createObject(canvasParking,{documentId:d.id,ownClient:d.client,parkingParent:canvasParking,mainWindow:root,savingBlocked:Qt.binding(()=>root.documentsBlocked || PaintClient.liquifyActive && !d.client.liquifyActive)})
             }
         }
-        for(const id in documentPanes)if(!live[id]) {documentPanes[id].park();if(id!==initialDocumentId)documentPanes[id].destroy();delete documentPanes[id]}
+        for(const id in documentPanes)if(!live[id]) {documentPanes[id].canvasView.setSyncActive(false);documentPanes[id].park();if(id!==initialDocumentId)documentPanes[id].destroy();delete documentPanes[id]}
+        // One editing viewport per client. Detached siblings retain their own camera.
+        const owners=new Map()
+        for(const d of all) {
+            const pane=documentPanes[d.id]
+            if(!owners.has(d.client) || (pane.canvasView.interactive && pane.visible) || d.id===documents.activeId)
+                if(owners.get(d.client)!==documents.activeId)owners.set(d.client,d.id)
+        }
+        for(const d of all)if(owners.get(d.client)!==d.id)documentPanes[d.id].canvasView.setSyncActive(false)
+        for(const id of owners.values()) {
+            const view=documentPanes[id].canvasView
+            view.setSyncActive(true)
+            documents.bindOutputView(id,view)
+        }
         const windows=documents.windows,keep={}
         for(let i=0;i<windows.length;i++) {const g=windows[i];keep[g.id]=true;if(documentWindows[g.id])documentWindows[g.id].updateLayout(g);else documentWindows[g.id]=documentWindowFactory.createObject(root,{windowData:g,documents:documents,presentation:root})}
         for(const id in documentWindows)if(!keep[id]){documentWindows[id].releaseCanvas();documentWindows[id].visible=false;documentWindows[id].destroy();delete documentWindows[id]}
@@ -319,6 +343,7 @@ ApplicationWindow {
 
         pendingAction = action
         if (action==="close") {executePending();return}
+        if (action==="closeDocument" && documents.hasOtherView(pendingDocument)) {executePending();return}
         if (action==="closeDocument" && PaintClient.fileBusy) busyCloseDialog.open()
         else if (action==="closeDocument" && PaintClient.modified) closeDialog.open()
         else executePending()
@@ -535,9 +560,6 @@ ApplicationWindow {
             id: windowMenu
             objectName: "windowMenu"
             title: "窗口"
-            Action {text:"工具条归位";enabled:Workspace.toolsFloating;onTriggered:Workspace.dockToolStrip("drawverse-tools-v1")}
-            Action {text:"浮动画布";enabled: !root.canvasAdjusting && root.workspaceVisible && (documents.activeId.length>0 && !PaintClient.drawing);onTriggered:documents.floatDocument(documents.activeId)}
-            Action {text:"画布返回工作区";enabled: !root.canvasAdjusting && root.workspaceVisible && (documents.activeId.length>0 && !PaintClient.drawing);onTriggered:documents.moveDocument(documents.activeId,"main")}
             MenuRule {
                 objectName:"windowMenuSeparator:tools"
             }
@@ -546,6 +568,18 @@ ApplicationWindow {
             MenuRule {
                 objectName:"windowMenuSeparator:view"
             }
+            Action {
+                text:"为该画布创建新窗口"
+                enabled:root.workspaceVisible && PaintClient.ready && !root.editing && !PaintClient.drawing
+                onTriggered:documents.newView()
+            }
+            GlassMenu {
+                title:"直播窗口";cascadeParent:windowMenu
+                Action {text:"创建";icon.name:"plus";enabled:root.workspaceVisible && PaintClient.ready;onTriggered:liveCreate.open()}
+                MenuRule {}
+                Action {text:"管理";icon.name:"settings";onTriggered:liveManage.open()}
+            }
+            MenuRule {}
             Instantiator {
                 model: Workspace.allPanels
                 delegate: GlassMenuItem {
@@ -564,17 +598,38 @@ ApplicationWindow {
                 onObjectAdded: (index,object) => windowMenu.insertItem(index,object)
                 onObjectRemoved: (index,object) => windowMenu.removeItem(object)
             }
-            Action { objectName:"customPanelAction"; text: "自定义面板…"; onTriggered: panelDialog.open() }
-            Action { text: "保存当前布局"; onTriggered: Workspace.saveLayout() }
-            Action { objectName:"defaultLayoutAction";text: "默认布局"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.drawing);onTriggered: Workspace.resetLayout() }
+            GlassMenu {
+                id:layoutMenu; title:"自定义布局";cascadeParent:windowMenu
+                enabled:!root.editing && !PaintClient.drawing
+                Action {objectName:"defaultLayoutAction";text:"默认布局";onTriggered:Workspace.resetLayout()}
+                Instantiator {
+                    model:Workspace.layoutNames
+                    delegate:GlassMenuItem {
+                        required property string modelData
+                        text:modelData
+                        onTriggered:if(!Workspace.applyLayout(modelData))root.reportFileNotice("无法加载布局")
+                    }
+                    onObjectAdded:(index,object)=>layoutMenu.insertItem(index+1,object)
+                    onObjectRemoved:(index,object)=>layoutMenu.removeItem(object)
+                }
+                MenuRule {}
+                Action {text:"自定义布局设置";icon.name:"settings";onTriggered:layoutDialog.begin(false)}
+            }
+            Action {text:"保存当前布局";enabled:!root.editing && !PaintClient.drawing;onTriggered:layoutDialog.begin(true)}
         }
     }
     header: Rectangle {
         objectName: "brushOptionsBar"
+        readonly property var typeTarget:root.canvas && root.canvas.typeEditor?root.canvas.typeEditor:null
+        TextOptionsBar {
+            id:typeBar;anchors.fill:parent;anchors.leftMargin:10;anchors.rightMargin:10
+            editor:parent.typeTarget
+            visible:!!editor && editor.active && editor.enabled
+        }
         visible:root.workspaceVisible && !root.blurring
         height: visible?36:0; color: Theme.raised
         RowLayout {
-            visible: !root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && !PaintClient.selectionTool && !PaintClient.eyedropperTool && !PaintClient.bucketTool && !PaintClient.smudgeTool
+            visible: !typeBar.visible && !root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && !PaintClient.selectionTool && !PaintClient.eyedropperTool && !PaintClient.bucketTool && !PaintClient.smudgeTool
             anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
             Icon { name: PaintClient.selectionTool ? (PaintClient.selectionTool===2 ? "ellipseSelection":"rectangleSelection") : PaintClient.moveTool ? "move" : PaintClient.eraser ? "eraser" : "brush"; Layout.preferredWidth: 17; Layout.preferredHeight: 17 }
             Label { text: PaintClient.selectionTool ? (PaintClient.selectionTool===2?"椭圆选框":"矩形选框") : PaintClient.moveTool ? "移动图层" : PaintClient.eraser ? "橡皮擦" : "画笔"; color: Theme.text; Layout.preferredWidth: 42 }
@@ -669,7 +724,17 @@ ApplicationWindow {
     }
     Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.copy;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.copySelectedLayers()}
     Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.cut;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.cutSelectedLayers()}
-    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.paste;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed && PaintClient.canPasteLayers);onActivated:PaintClient.pasteLayers()}
+    Shortcut {
+        context:Qt.ApplicationShortcut
+        sequence:ShortcutSettings.bindings.paste
+        enabled:root.canReceiveImage && !PaintClient.textInputFocused &&
+            ((root.workspaceVisible && PaintClient.layerShortcutsAllowed && PaintClient.canPasteLayers) || PaintClient.clipboardHasImage)
+        onActivated:{
+            if(root.workspaceVisible && PaintClient.canPasteLayers)PaintClient.pasteLayers()
+            else if(documents.pasteImage(!root.workspaceVisible))root.browsingHome=false
+            else root.reportFileNotice("无法粘贴图片")
+        }
+    }
     Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.delete;enabled: !root.blurring &&  !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.deleteSelectionOrLayers()}
     Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.duplicate;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.duplicateSelectedLayers()}
     Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.merge;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed && PaintClient.canMergeLayers);onActivated:PaintClient.mergeSelectedLayers()}
@@ -701,8 +766,7 @@ ApplicationWindow {
                 }
                 Label {
                     text: groupDeleteDialog.title; color: Theme.strongText
-                    font.pixelSize: 16; font.bold: true
-                    font.family: Qt.platform.os==="windows" ? "Microsoft YaHei UI" : Qt.application.font.family
+                    font: Theme.dialogTitleFont
                 }
             }
             Label {
@@ -744,15 +808,162 @@ ApplicationWindow {
         onCreateRequested: root.requestAction("new")
     }
     Dialog {
-        id: panelDialog; objectName:"customPanelDialog"
-        title: "创建自定义面板"; modal: true; anchors.centerIn: parent; width: 390
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        onAccepted: Workspace.addCustomPanel(panelName.text,["palette","brush"][panelKind.currentIndex])
-        ColumnLayout {
-            width: parent.width; spacing: 12
-            TextField { id: panelName; placeholderText: "面板名称"; text: "自定义色板"; maximumLength: 80; Layout.fillWidth: true }
-            CompactComboBox { id: panelKind; model: ["色板","画笔参数"]; Layout.fillWidth: true }
-            Label { text: "可自由组合、浮动为独立窗口，随工作区保存。"; wrapMode: Text.WordWrap; Layout.fillWidth: true; color: Theme.muted }
+        id:liveCreate
+        anchors.centerIn:parent;modal:true;width:380;padding:20
+        background:Rectangle {radius:9;color:Theme.surface;border.color:Theme.controlEdge}
+        contentItem:ColumnLayout {
+            spacing:14
+            Label {text:"创建直播窗口";font:Theme.dialogTitleFont;color:Theme.strongText}
+            Label {Layout.fillWidth:true;elide:Text.ElideMiddle;textFormat:Text.PlainText;text:PaintClient.documentName;color:Theme.muted}
+            RowLayout {
+                Label {text:"输出比例";color:Theme.text}
+                TextField {
+                    id:ratioField;text:"25";Layout.preferredWidth:64;Layout.preferredHeight:30
+                    validator:IntValidator {bottom:1;top:100}
+                    horizontalAlignment:Text.AlignHCenter;selectByMouse:true;color:Theme.strongText
+                    background:Rectangle {radius:4;color:Theme.field;border.color:ratioField.activeFocus?Theme.primaryButton:Theme.controlEdge}
+                }
+                Label {text:"%";color:Theme.text}
+                Item {Layout.fillWidth:true}
+                Label {
+                    readonly property real factor:Number(ratioField.text)/100
+                    text:ratioField.acceptableInput?Math.max(1,Math.round(PaintClient.documentWidth*factor))+" × "+Math.max(1,Math.round(PaintClient.documentHeight*factor))+" px":"1 – 100%"
+                    color:Theme.muted
+                }
+            }
+            RowLayout {
+                Label {text:"帧率上限";color:Theme.text}
+                TextField {
+                    id:fpsField;text:"60";Layout.preferredWidth:64;Layout.preferredHeight:30
+                    validator:IntValidator {bottom:1;top:1000}
+                    horizontalAlignment:Text.AlignHCenter;selectByMouse:true;color:Theme.strongText
+                    background:Rectangle {radius:4;color:Theme.field;border.color:fpsField.activeFocus?Theme.primaryButton:Theme.controlEdge}
+                }
+                Label {text:"FPS";color:Theme.muted}
+                Item {Layout.fillWidth:true}
+            }
+            RowLayout {
+                SettingsButton {text:"全图导航";primary:liveCreate.nav;Layout.fillWidth:true;onClicked:liveCreate.nav=true}
+                SettingsButton {text:"跟随主画面";primary:!liveCreate.nav;Layout.fillWidth:true;onClicked:liveCreate.nav=false}
+            }
+            Label {text:liveCreate.nav?"显示完整画布，红框标出当前视野":"随画布缩放和平移，自动补足画面边缘";color:Theme.muted}
+            Rectangle {Layout.fillWidth:true;height:1;color:Theme.controlEdge}
+            RowLayout {
+                Item {Layout.fillWidth:true}
+                SettingsButton {text:"取消";onClicked:liveCreate.close()}
+                SettingsButton {text:"创建";primary:true;enabled:ratioField.acceptableInput && fpsField.acceptableInput && root.workspaceVisible
+                    onClicked:if(documents.startLive(root.paneFor(documents.activeId).canvasView,Number(ratioField.text),liveCreate.nav,Number(fpsField.text)))liveCreate.close()}
+            }
+        }
+        property bool nav:true
+    }
+    Dialog {
+        id:liveManage
+        anchors.centerIn:parent;modal:true;width:480;padding:20
+        background:Rectangle {radius:9;color:Theme.surface;border.color:Theme.controlEdge}
+        contentItem:ColumnLayout {
+            spacing:14
+            Label {text:"管理直播窗口";font:Theme.dialogTitleFont;color:Theme.strongText}
+            Label {visible:!outputList.count;text:"暂无直播窗口";color:Theme.muted}
+            ListView {
+                id:outputList;model:documents.liveOutputs;clip:true
+                Layout.fillWidth:true;Layout.preferredHeight:Math.min(320,count*64)
+                ScrollBar.vertical:ScrollBar {}
+                delegate:RowLayout {
+                    required property var modelData
+                    width:outputList.width-10;height:64
+                    ColumnLayout {
+                        Layout.fillWidth:true
+                        Label {Layout.fillWidth:true;elide:Text.ElideMiddle;textFormat:Text.PlainText;text:modelData.name;color:Theme.strongText}
+                        Label {text:modelData.percent+"%   ·   PID "+modelData.pid;color:Theme.muted}
+                    }
+                    TextField {
+                        id:rate;Layout.preferredWidth:54;Layout.preferredHeight:28
+                        text:String(modelData.fps);color:Theme.strongText;selectByMouse:true
+                        horizontalAlignment:Text.AlignHCenter
+                        validator:IntValidator {bottom:1;top:1000}
+                        background:Rectangle {radius:4;color:Theme.field;border.color:rate.activeFocus?Theme.primaryButton:Theme.controlEdge}
+                        onEditingFinished:if(modelData && acceptableInput && Number(text)!==modelData.fps)documents.setLiveFps(modelData.id,Number(text))
+                    }
+                    Label {text:"FPS";color:Theme.muted}
+                    SettingsButton {text:modelData.overview?"全图导航":"跟随主画面";enabled:!modelData.stopping;onClicked:documents.setLiveOverview(modelData.id,!modelData.overview)}
+                    SettingsButton {text:"停止";enabled:!modelData.stopping;onClicked:documents.stopLive(modelData.id)}
+                }
+            }
+            SettingsButton {Layout.alignment:Qt.AlignRight;text:"关闭";onClicked:liveManage.close()}
+        }
+    }
+    Dialog {
+        id:layoutDialog
+        objectName:"layoutSettings"
+        anchors.centerIn:parent; modal:true; width:390;padding:20
+        property bool saving:false
+        property string original:""
+        property bool confirming:false
+        function begin(save){
+            saving=save
+            original=save?"":(Workspace.layoutNames[0] || "")
+            open()
+            selectName(original)
+        }
+        function selectName(name){
+            original=name;confirming=false;layoutName.text=name;layoutError.text=""
+            if(saving || name){layoutName.forceActiveFocus();layoutName.selectAll()}
+        }
+        function submit(){
+            if(!Workspace.editLayout(original,layoutName.text,confirming)){
+                layoutError.text="操作失败，请检查名称是否重复或为保留名称。"
+                return
+            }
+            if(saving){Workspace.saveLayout();close();return}
+            selectName(confirming?(Workspace.layoutNames[0] || ""):layoutName.text.trim())
+        }
+        background:Rectangle {radius:9;color:Theme.surface;border.color:Theme.controlEdge}
+        contentItem:ColumnLayout {
+            spacing:14
+            RowLayout {
+                spacing:10
+                Rectangle {
+                    implicitWidth:32;implicitHeight:32;radius:6;color:Theme.hover
+                    Icon {anchors.centerIn:parent;name:layoutDialog.saving?"saveFile":"layoutGrid";width:19;height:19;color:Theme.strongText}
+                }
+                Label {text:layoutDialog.saving?"保存当前布局":"自定义布局设置";font:Theme.dialogTitleFont;color:Theme.strongText}
+            }
+            ListView {
+                visible:!layoutDialog.saving && count>0
+                Layout.fillWidth:true;Layout.preferredHeight:Math.min(168,count*32)
+                clip:true;model:Workspace.layoutNames
+                ScrollBar.vertical:ScrollBar {}
+                delegate:ItemDelegate {
+                    required property string modelData
+                    width:ListView.view.width;height:32
+                    background:Rectangle {radius:4;color:layoutDialog.original===modelData?Theme.selected:parent.hovered?Theme.hover:Theme.field}
+                    contentItem:Label {text:modelData;textFormat:Text.PlainText;color:Theme.strongText;elide:Text.ElideMiddle}
+                    onClicked:layoutDialog.selectName(modelData)
+                }
+            }
+            Label {visible:!layoutDialog.saving && !layoutDialog.original;text:"还没有保存的布局";color:Theme.muted}
+            TextField {
+                id:layoutName;Layout.fillWidth:true;Layout.preferredHeight:32
+                visible:!layoutDialog.confirming && (layoutDialog.saving || !!layoutDialog.original)
+                placeholderText:"布局名称";maximumLength:48;selectByMouse:true;color:Theme.strongText
+                background:Rectangle {radius:4;color:Theme.field;border.color:layoutName.activeFocus?Theme.primaryButton:Theme.controlEdge}
+                onAccepted:if(layoutSubmit.enabled)layoutDialog.submit()
+            }
+            Label {visible:layoutDialog.confirming;Layout.fillWidth:true;elide:Text.ElideMiddle;textFormat:Text.PlainText;text:"删除布局「"+layoutDialog.original+"」？";color:Theme.strongText}
+            Label {id:layoutError;visible:!!text;color:"#ff9898";font.pixelSize:11}
+            RowLayout {
+                Layout.fillWidth:true
+                SettingsButton {visible:!layoutDialog.saving && !!layoutDialog.original && !layoutDialog.confirming;flatAction:true;text:"删除";onClicked:{layoutError.text="";layoutDialog.confirming=true}}
+                Item {Layout.fillWidth:true}
+                SettingsButton {text:layoutDialog.confirming || layoutDialog.saving?"取消":"关闭";onClicked:if(layoutDialog.confirming)layoutDialog.confirming=false;else layoutDialog.close()}
+                SettingsButton {
+                    id:layoutSubmit;primary:true;visible:layoutDialog.saving || !!layoutDialog.original
+                    text:layoutDialog.confirming?"确认删除":layoutDialog.saving?"保存":"重命名"
+                    enabled:layoutDialog.confirming || (!!layoutName.text.trim() && layoutName.text.trim()!==layoutDialog.original)
+                    onClicked:layoutDialog.submit()
+                }
+            }
         }
     }
     Dialog {
@@ -778,7 +989,7 @@ ApplicationWindow {
                 }
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 2
-                    Label { text: closeDialog.title; font.pixelSize: 16; font.bold: true; font.family: Qt.platform.os==="windows" ? "Microsoft YaHei UI" : Qt.application.font.family; color: Theme.strongText }
+                    Label { text: closeDialog.title; font: Theme.dialogTitleFont; color: Theme.strongText }
                     Label {
                         Layout.fillWidth: true; Layout.minimumWidth: 0
                         text: PaintClient.documentName || "未命名绘画"
@@ -832,7 +1043,7 @@ ApplicationWindow {
                 }
                 ColumnLayout {
                     spacing: 2
-                    Label { text: busyCloseDialog.title; font.pixelSize: 16; font.bold: true; color: Theme.strongText }
+                    Label { text: busyCloseDialog.title; font: Theme.dialogTitleFont; color: Theme.strongText }
                     Label {
                         Layout.fillWidth: true; Layout.minimumWidth: 0
                         text: PaintClient.documentName || "未命名绘画"

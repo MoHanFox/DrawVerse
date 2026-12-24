@@ -40,15 +40,16 @@ ApplicationWindow {
     onActiveChanged:if(active && !restoringFromLiquify && windowData.active && documents.activeId!==windowData.active)Qt.callLater(()=>{if(root.active && !root.restoringFromLiquify)documents.activate(windowData.active)})
     onClosing:event=>{event.accepted=presentation.quitting;if(!event.accepted)documents.returnWindow(windowData.id)}
     Rectangle {
-        id:bar;objectName:"documentWindowTitle:"+root.windowData.id;height:root.multipleDocuments?22:0;visible:root.multipleDocuments;width:parent.width;color:Theme.strip
-        MouseArea {objectName:root.multipleDocuments?"documentWindowGrip":"hiddenDocumentWindowGrip";anchors.fill:parent;anchors.rightMargin:64;property point start;onPressed:m=>start=Qt.point(m.x,m.y);onPositionChanged:m=>{if(pressed && Math.abs(m.x-start.x)+Math.abs(m.y-start.y)>4)Qt.callLater(()=>root.documents.beginDrag(root.windowData.active,true))};onDoubleClicked:root.documents.returnWindow(root.windowData.id)}
-        Text {objectName:"documentWindowName:"+root.windowData.id;x:10;width:parent.width-80;anchors.verticalCenter:parent.verticalCenter;text:root.title;color:Theme.text;font.pixelSize:9;elide:Text.ElideRight}
+        id:bar;objectName:"documentWindowTitle:"+root.windowData.id;height:root.multipleDocuments?30:0;visible:root.multipleDocuments;width:parent.width;color:Theme.strip
+        MouseArea {objectName:root.multipleDocuments?"documentWindowGrip":"hiddenDocumentWindowGrip";anchors.fill:parent;anchors.rightMargin:74;property point start;onPressed:m=>start=Qt.point(m.x,m.y);onPositionChanged:m=>{if(pressed && Math.abs(m.x-start.x)+Math.abs(m.y-start.y)>4)Qt.callLater(()=>root.documents.beginDrag(root.windowData.active,true))};onDoubleClicked:root.documents.returnWindow(root.windowData.id)}
+        Icon {name:"layoutGrid";x:12;width:14;height:14;anchors.verticalCenter:parent.verticalCenter;color:Theme.muted}
+        Text {objectName:"documentWindowName:"+root.windowData.id;x:34;width:parent.width-118;anchors.verticalCenter:parent.verticalCenter;textFormat:Text.PlainText;text:root.title;color:Theme.strongText;font.pixelSize:11;elide:Text.ElideMiddle}
     }
     Row {
-        anchors.right:parent.right;height:22;z:2
-        IconButton {width:32;height:22;padding:6;glyph:"minimize";onClicked:root.showMinimized()}
+        anchors.right:parent.right;anchors.rightMargin:2;y:root.multipleDocuments?0:2;height:30;z:2
+        IconButton {width:36;height:parent.height;padding:8;glyph:"minimize";tooltip:"最小化";onClicked:root.showMinimized()}
         IconButton {
-            id:closeButton;width:32;height:22;padding:6;glyph:"close"
+            id:closeButton;width:36;height:parent.height;padding:8;glyph:"close";tooltip:"画布返回工作区"
             background:Rectangle {color:closeButton.down?"#b5222c":closeButton.hovered?"#f04450":"transparent"}
             onClicked:root.documents.returnWindow(root.windowData.id)
         }
@@ -56,6 +57,6 @@ ApplicationWindow {
     header:Loader {height:active?36:0;active:root.activeDocument && (root.activeDocument.liquifyActive || root.activeDocument.transformUiVisible);sourceComponent:root.activeDocument && root.activeDocument.transformUiVisible?transformOptions:liquifyOptions}
     Component {id:transformOptions;TransformOptionsBar {controller:root.activeDocument}}
     Component {id:liquifyOptions;LiquifyOptionsBar {controller:root.activeDocument}}
-    DocumentArea {id:area;anchors.top:bar.bottom;anchors.bottom:parent.bottom;anchors.left:parent.left;anchors.right:parent.right;anchors.margins:2;hostId:root.windowData.id;titleControlsWidth:root.multipleDocuments?0:64;documents:root.documents;presentation:root.presentation}
+    DocumentArea {id:area;anchors.top:bar.bottom;anchors.bottom:parent.bottom;anchors.left:parent.left;anchors.right:parent.right;anchors.margins:2;hostId:root.windowData.id;titleControlsWidth:root.multipleDocuments?0:72;documents:root.documents;presentation:root.presentation}
     ResizeFrame {targetWindow:root}
 }

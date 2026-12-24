@@ -1,6 +1,10 @@
 pragma Singleton
 import QtQuick
 QtObject {
+    readonly property font dialogTitleFont: Qt.font({
+        family: Qt.platform.os==="windows" ? "Microsoft YaHei UI" : Qt.application.font.family,
+        pixelSize:16, bold:true
+    })
     readonly property string numberFamily: Qt.platform.os === "windows" && Qt.fontFamilies().includes("Cascadia Mono")
                                           ? "Cascadia Mono" : Qt.application.font.family
     readonly property color background: "#17191c"

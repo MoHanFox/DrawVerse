@@ -1,4 +1,5 @@
 #pragma once
+#include <QProcess>
 #include <QSize>
 #include "engine/PaintCoreClient.h"
 #include "platform/WindowDrag.h"
@@ -9,6 +10,12 @@
 
 class DocumentManager : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QVariantList liveOutputs READ liveOutputs NOTIFY liveChanged)
+    struct LiveCapture;
+    QMap<PaintCoreClient*,QSharedPointer<LiveCapture>> m_captures;
+    QMap<int,QProcess*> m_outputs;
+    int m_nextOutput = 0;
+    void updateOutputSize(PaintCoreClient *source);
     Q_PROPERTY(QVariantList documents READ documents NOTIFY documentsChanged)
     Q_PROPERTY(QVariantList windows READ windows NOTIFY groupsChanged)
     Q_PROPERTY(QString activeId READ activeId NOTIFY activeChanged)
@@ -30,12 +37,22 @@ public:
     QVariantList windows() const;
     QString activeId() const {return m_active;}
     PaintCoreClient *activeClient() const;
+    QVariantList liveOutputs() const;
+    Q_INVOKABLE bool startLive(QQuickItem *canvas, int percent, bool overview, int fps);
+    Q_INVOKABLE void setLiveFps(int id,int fps);
+    Q_INVOKABLE void stopLive(int id);
+    Q_INVOKABLE void setLiveOverview(int id, bool overview);
     QString dragTarget() const {return m_dragTarget;}
     bool dragging() const {return m_drag.active();}
     Q_INVOKABLE QVariantMap group(const QString &host) const;
     Q_INVOKABLE PaintCoreClient *client(const QString &id) const;
+    Q_INVOKABLE void newView();
+    Q_INVOKABLE bool hasOtherView(const QString &id) const;
+    Q_INVOKABLE void bindOutputView(const QString &id,QQuickItem *view);
     Q_INVOKABLE bool activate(const QString &id);
     Q_INVOKABLE QSize clipboardPixels() const;
+    Q_INVOKABLE bool pasteImage(bool newCanvas);
+    Q_INVOKABLE bool dropImage(const QByteArray &bytes,bool newCanvas);
     Q_INVOKABLE QString presetData() const;
     Q_INVOKABLE bool storePresetData(const QString &data);
     Q_INVOKABLE QString newCanvas(int width,int height,bool transparent,const QString &name,int dpi);
@@ -51,6 +68,7 @@ public:
     Q_INVOKABLE void registerTarget(const QString &host,QQuickItem *item);
     Q_INVOKABLE void beginDrag(const QString &id,bool whole=false);
 signals:
+    void liveChanged();
     void recentFilesChanged();
     void focusHostRequested(const QString &host);
     void recentByDateChanged();
@@ -82,6 +100,7 @@ private:
     WindowDrag m_drag;
     bool m_quitting=false;
     bool m_syncProgressDelay=false;
+    bool importImage(const QImage &image,bool newCanvas);
     bool m_interactionBlocked=false;
     int index(const QString &id) const;
     QString add(PaintCoreClient *client);

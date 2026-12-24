@@ -440,7 +440,7 @@ fn encode_layer(w: &mut impl Write, index: usize, layer: &Layer) -> io::Result<(
         coordinate(w, *coord)?;
         encode_tile(w, Some(tile))?;
     }
-    put_u8(w, u8::from(layer.placed.is_some()))?;
+    put_u8(w, if layer.text_source().is_some() {2} else {u8::from(layer.placed.is_some())})?;
     if let Some(image) = &layer.placed {
         for value in image.bounds {
             put_u64(w, value.to_bits())?;
@@ -453,6 +453,10 @@ fn encode_layer(w: &mut impl Write, index: usize, layer: &Layer) -> io::Result<(
             put_u64(w, value.to_bits())?;
         }
         encode_layer(w, 0, &image.source)?;
+        if let Some(text)=&image.text {
+            put_u32(w,text.len() as u32)?;
+            w.write_all(text.as_bytes())?;
+        }
     }
     Ok(())
 }
@@ -503,7 +507,9 @@ fn decode_layer_depth<R: Read>(r: &mut CheckedReader<R>, depth: usize) -> Result
             return Err(invalid());
         }
     }
-    if r.image_model && boolean(r)? {
+    let image_kind=if r.image_model {u8_value(r)?} else {0};
+    if image_kind>2 {return Err(invalid());}
+    if image_kind!=0 {
         if depth != 0 || layer.group || layer.mask {
             return Err(invalid());
         }
@@ -539,7 +545,15 @@ fn decode_layer_depth<R: Read>(r: &mut CheckedReader<R>, depth: usize) -> Result
         if source.group || source.mask {
             return Err(invalid());
         }
+        let text=if image_kind==2 {
+            let len=u32_value(r)? as usize;
+            if len==0 || len>1048576 {return Err(invalid());}
+            let mut bytes=vec![0;len];
+            r.read_exact(&mut bytes).map_err(storage_error)?;
+            Some(String::from_utf8(bytes).map_err(storage_error)?.into())
+        } else {None};
         layer.placed = Some(Arc::new(crate::PlacedImage {
+            text,
             source,
             bounds,
             geometry,

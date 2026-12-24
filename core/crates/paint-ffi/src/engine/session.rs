@@ -61,6 +61,7 @@ pub(crate) enum Operation {
     CutLayers(Vec<u64>, bool),
     CopySelectedPixels(Vec<u64>),
     ClearSelectedPixels(Vec<u64>),
+    TextLayer(Vec<u8>, u64),
     PasteLayers(Vec<u8>, u64),
     DuplicateLayers(Vec<u64>),
     MergeLayers(Vec<u64>),
@@ -106,6 +107,8 @@ struct Command {
     operation: Operation,
 }
 pub(crate) struct LayerState {
+    pub text: Option<Arc<str>>,
+    pub text_placement:Option<[f64;3]>,
     pub image: bool,
     pub mask_linked: bool,
     pub info: PaintLayerInfo,
@@ -1026,6 +1029,8 @@ fn publish(
         .zip(doc.layer_hierarchies())
         .zip(doc.layer_clipping_bases())
         .map(|((layer, (parent, depth, locks)), base)| LayerState {
+            text: layer.text_source(),
+            text_placement:layer.text_placement(),
             mask_linked: layer.mask_linked(),
             image: layer.is_image(),
             clipping: PaintLayerClipping {
@@ -1403,6 +1408,7 @@ impl Engine {
                     | Operation::Drop(..)
                     | Operation::DropBatch(..)
                     | Operation::RemoveBatch(..)
+                    | Operation::TextLayer(..)
                     | Operation::PasteLayers(..)
                     | Operation::DuplicateLayers(..)
                     | Operation::MergeLayers(..)
@@ -1856,6 +1862,10 @@ impl Engine {
             }
             Operation::ClearSelectedPixels(ids) => {
                 self.modified |= self.document.clear_selected_pixels(&ids)?;
+            }
+            Operation::TextLayer(bytes,target) => {
+                self.document.set_text_layer(&bytes,target)?;
+                self.modified=true;
             }
             Operation::PasteLayers(bytes, target) => {
                 self.document.paste_layers(&bytes, target)?;

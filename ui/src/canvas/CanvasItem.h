@@ -80,6 +80,7 @@ public:
     qreal initialFitRatio() const { return m_initialFitRatio; }
     void setInitialFitRatio(qreal ratio);
     QPointF documentPoint(QPointF local) const;
+    Q_INVOKABLE void setSyncActive(bool active);
     Q_INVOKABLE void fitToView();
     Q_INVOKABLE void actualSize();
     Q_INVOKABLE void zoomBy(qreal factor);
@@ -240,6 +241,7 @@ private:
     void updateCursorPoll();
     bool m_selecting = false;
     bool m_resizeNavigation = false;
+    bool m_syncPassive = false;
     bool m_interactive = true, m_space = false, m_panning = false, m_stroke = false, m_tablet = false, m_fitPending = true;
     QElapsedTimer m_clock;
 };

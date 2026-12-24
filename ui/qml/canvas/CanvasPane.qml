@@ -75,6 +75,7 @@ Rectangle {
         Loader {id:transformAbove;anchors.fill:parent;active:canvas.forwardPreview;sourceComponent:PaintCanvas {previewPart:2;interactive:false;client:root.ownClient;anchors.fill:parent;presentationRect:canvas.documentRect;opacity:0;layer.enabled:true;layer.textureSize:canvas.layer.textureSize}}
         PaintCanvas {
             id:canvas;initialFitRatio:.76;objectName:root.initialDocument?"mainCanvas":"documentCanvas:"+root.documentId;anchors.fill:parent;client:root.ownClient;focus:true;enabled:!root.savingBlocked && !resizeOverlay.visible
+            readonly property var typeEditor:lettering
             readonly property var canvasResizeEditor:resizeOverlay.visible?resizeOverlay:null
             resizeNavigation:resizeOverlay.visible
             layer.enabled:forwardPreview
@@ -600,7 +601,11 @@ Rectangle {
             }
         }
     }
-    TransformOverlay {id:transformOverlay;anchors.fill:parent;z:15;controller:root.ownClient;canvasView:canvas}
+    TextCanvas {
+        id:lettering;anchors.fill:parent;z:14;canvas:canvas;controller:root.ownClient
+        enabled:canvas.interactive && canvas.enabled && !root.editing
+    }
+    TransformOverlay {id:transformOverlay;enabled:canvas.interactive;opacity:canvas.interactive?1:0;anchors.fill:parent;z:15;controller:root.ownClient;canvasView:canvas}
     Shortcut {sequence: ShortcutSettings.bindings.transform;context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && canvas.Window.window!==root.mainWindow && !root.editing;onActivated:root.ownClient.beginTransform()}
     Shortcut {
         sequence: "Esc"
@@ -614,8 +619,7 @@ Rectangle {
     Shortcut {sequences:["Return","Enter"];context:Qt.ApplicationShortcut;enabled:root.visible && !root.ownClient.textInputFocused && root.ownClient.liquifyActive && !root.ownClient.drawing && !root.ownClient.liquifyBusy;onActivated:root.ownClient.finishLiquify(true)}
     Shortcut {sequence: ShortcutSettings.bindings.smaller;context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && !root.ownClient.drawing;onActivated:{if(root.ownClient.liquifyActive)root.ownClient.liquifySize=Math.max(1,Math.min(root.ownClient.liquifySize-1,Math.round(root.ownClient.liquifySize/1.15)));else root.ownClient.brushRadius=Math.max(0.5,root.ownClient.brushRadius/1.15)}}
     Shortcut {sequence: ShortcutSettings.bindings.larger;context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && !root.ownClient.drawing;onActivated:{if(root.ownClient.liquifyActive)root.ownClient.liquifySize=Math.min(15000,Math.max(root.ownClient.liquifySize+1,Math.round(root.ownClient.liquifySize*1.15)));else root.ownClient.brushRadius=Math.min(1000,root.ownClient.brushRadius*1.15)}}
-    TaskProgressOverlay {anchors.fill:parent;z:30;controller:root.ownClient}
-    BusyIndicator {objectName:"canvasBusy";anchors.centerIn:parent;running:!root.ownClient.ready;visible:running}
+    TaskProgressOverlay {anchors.fill:parent;z:60;controller:root.ownClient}
     Shortcut {sequence: ShortcutSettings.bindings.undo;context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && canvas.Window.window!==root.mainWindow && !root.ownClient.drawing;onActivated:if(resizeOverlay.visible)resizeOverlay.undo();else root.ownClient.undo()}
     Shortcut {sequence:ShortcutSettings.bindings.redo;context:Qt.ApplicationShortcut;enabled:root.visible && canvas.activeFocus && canvas.Window.window!==root.mainWindow && !root.ownClient.drawing;onActivated:if(resizeOverlay.visible)resizeOverlay.redo();else root.ownClient.redo()}
     Shortcut { context:Qt.ApplicationShortcut; sequence:ShortcutSettings.bindings.bucket; enabled:root.visible && canvas.activeFocus && !root.ownClient.drawing; onActivated:root.ownClient.activateBucket() }

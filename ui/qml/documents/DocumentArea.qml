@@ -28,7 +28,7 @@ Rectangle {
     Component.onDestruction:releaseCanvas()
     Connections {target:root.documents;function onGroupsChanged(){root.refresh()}function onDocumentsChanged(){root.refresh()}}
     Rectangle {
-        id:tabs;objectName:"documentTitleRow:"+root.hostId;height:groupData.documents.length?28:0;width:parent.width;color:Theme.documentStrip
+        id:tabs;objectName:"documentTitleRow:"+root.hostId;height:groupData.documents.length?(root.singleFloating?30:28):0;width:parent.width;color:root.singleFloating?Theme.strip:Theme.documentStrip
         Flickable {
             anchors.left:parent.left;anchors.leftMargin:root.singleFloating?0:8;anchors.right:parent.right;anchors.rightMargin:root.titleControlsWidth;height:parent.height;contentWidth:tabRow.width;clip:true
             Row {
@@ -39,11 +39,12 @@ Rectangle {
                         required property string modelData
                         property var docClient:root.documents.client(modelData)
                         objectName:"documentTab:"+modelData
-                        width:root.singleFloating?tabs.width-root.titleControlsWidth:Math.max(100,Math.min(320,titleMetrics.advanceWidth+28));height:25;y:3;radius:root.singleFloating?0:Theme.documentTabRadius
-                        color:root.singleFloating?Theme.strip:Theme.raised
+                        width:root.singleFloating?tabs.width-root.titleControlsWidth:Math.max(100,Math.min(320,titleMetrics.advanceWidth+36));height:root.singleFloating?tabs.height:25;y:root.singleFloating?0:3;radius:root.singleFloating?0:Theme.documentTabRadius
+                        color:root.singleFloating?Theme.strip:root.hostId==="main" || root.groupData.active===modelData?Theme.raised:Theme.documentStrip
                         Rectangle {anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom;height:parent.radius;color:parent.color}
                         TextMetrics {id:titleMetrics;font:title.font;text:title.text}
-                        Text {id:title;x:10;anchors.verticalCenter:parent.verticalCenter;width:parent.width-30;elide:Text.ElideRight;font.pixelSize:9;color:Theme.text;text:docClient?docClient.documentName+(docClient.modified?" *":"")+"  @ "+Math.round((root.presentation.paneFor(modelData)?root.presentation.paneFor(modelData).canvasView.zoom:1)*100)+"% · "+docClient.documentWidth+" × "+docClient.documentHeight:""}
+                        Icon {visible:root.singleFloating;name:"layoutGrid";x:10;width:14;height:14;anchors.verticalCenter:parent.verticalCenter;color:Theme.muted}
+                        Text {id:title;x:root.singleFloating?32:10;anchors.verticalCenter:parent.verticalCenter;width:parent.width-x-20;elide:Text.ElideMiddle;font.pixelSize:root.singleFloating?11:root.hostId==="main"?9:10;color:root.singleFloating || (root.hostId!=="main" && root.groupData.active===modelData)?Theme.strongText:Theme.text;text:docClient?docClient.documentName+(docClient.modified?" *":"")+"  @ "+Math.round((root.presentation.paneFor(modelData)?root.presentation.paneFor(modelData).canvasView.zoom:1)*100)+"% · "+docClient.documentWidth+" × "+docClient.documentHeight:""}
                         MouseArea {
                             objectName:root.singleFloating?"documentWindowGrip":root.presentation.isInitial(modelData)?"canvasGrip":"documentGrip:"+modelData
                             anchors.fill:parent;anchors.rightMargin:root.singleFloating?0:20;property point start

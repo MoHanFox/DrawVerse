@@ -64,6 +64,16 @@ impl Layer {
         }
     }
 
+    pub fn text_placement(&self) -> Option<[f64;3]> {
+        let image=self.placed.as_ref()?;
+        image.text.as_ref()?;
+        let [x,y]=image.geometry.points[0];
+        let [a,b]=image.geometry.points[12];
+        Some([x,y,(a-x).hypot(b-y)/image.bounds[3]])
+    }
+    pub fn text_source(&self) -> Option<Arc<str>> {
+        self.placed.as_ref()?.text.clone()
+    }
     pub fn is_image(&self) -> bool {
         self.placed.is_some()
     }
