@@ -104,14 +104,29 @@ QColor ColorWheelItem::shiftHue(QColor source,qreal hue,bool lock) {
         endHueDrag();
         return QColor::fromHsvF(hue,source.hsvSaturationF(),source.valueF(),source.alphaF());
     }
+    // Keep the original saturation even after gamut clipping.
+    return solveLightness(source,hue,m_anchor.isValid()?m_anchor.hsvSaturationF():source.hsvSaturationF());
+}
+QColor ColorWheelItem::shiftSaturation(QColor source,qreal hue,qreal saturation) {
+    if(!source.isValid() || !std::isfinite(hue) || !std::isfinite(saturation))return source;
+    return solveLightness(source,std::clamp(hue,0.,1.),std::clamp(saturation,0.,1.));
+}
+void ColorWheelItem::pickSaturation(qreal saturation) {
+    if(!QGuiApplication::keyboardModifiers().testFlag(Qt::ControlModifier)) {
+        endHueDrag();
+        pickHsv(m_hue,saturation,value());
+        return;
+    }
+    const auto next=shiftSaturation(m_color,m_hue,saturation);
+    pickHsv(m_hue,next.hsvSaturationF(),next.valueF());
+}
+QColor ColorWheelItem::solveLightness(QColor source,qreal hue,double s) {
     if(!m_anchor.isValid()) {
         m_anchor=source;
         m_lightness=lightness(source);
     }
-    // Use the original saturation throughout a drag, even after gamut clipping.
-    const double s=m_anchor.hsvSaturationF();
     const auto at=[&](double sat,double v){return QColor::fromHsvF(hue,sat,v,m_anchor.alphaF());};
-    if(s==0 || m_lightness==0)return at(s,m_anchor.valueF());
+    if(m_lightness==0 || (s==0 && m_anchor.hsvSaturationF()==0))return at(s,m_anchor.valueF());
     const bool relax=lightness(at(s,1))<m_lightness;
     const auto candidate=[&](double t){return relax?at(s*(1-t),1):at(s,t);};
     double lo=0,hi=1;
@@ -138,7 +153,10 @@ void ColorWheelItem::pick(QPointF point,bool lock) {
     } else {
         const auto uv=barycentric(nearestTriangle(p));
         const qreal value=std::clamp(uv[0]+uv[1],qreal(0),qreal(1));
-        color=QColor::fromHsvF(m_hue,value>0?std::clamp(uv[0]/value,qreal(0),qreal(1)):0,value);
+        const auto sat=value>0?std::clamp(uv[0]/value,qreal(0),qreal(1)):0;
+        if(!lock)endHueDrag();
+        color=lock?shiftSaturation(m_color,m_hue,sat):QColor::fromHsvF(m_hue,sat,value);
+        emit hueGesture(lock?2:0);
     }
     setColor(color); update(); emit picked(color);
 }
@@ -149,7 +167,7 @@ void ColorWheelItem::mousePressEvent(QMouseEvent *event) {
     pick(event->position(),event->modifiers().testFlag(Qt::ControlModifier)); event->accept();
 }
 void ColorWheelItem::mouseUngrabEvent() {
-    if(m_ring)emit hueGesture(0);
+    emit hueGesture(0);
     m_ring=false;
     endHueDrag();
 }

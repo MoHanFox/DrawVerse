@@ -940,7 +940,8 @@ void CanvasItem::mousePressEvent(QMouseEvent *e) {
     stopNavigation();
     forceActiveFocus(); m_last = e->position();
     m_cursorInside=contains(e->position());m_cursorPosition=e->position();setCursorSample(mouseSample(e->position(),e->buttons()),e->pointingDevice(),e->type()==QEvent::MouseButtonPress);refreshBrushCursor();
-    if (e->button() == Qt::MiddleButton || m_space || spaceHeld) { beginPan(e->position());e->accept(); return; }
+    const bool filterPan=(m_client->adjustmentActive() || m_client->liquifyActive()) && spaceDown();
+    if (e->button() == Qt::MiddleButton || spacePanning() || filterPan) { beginPan(e->position());e->accept(); return; }
     if(m_client->liquifyActive()) {
         if(e->button()==Qt::LeftButton) {m_stroke=m_client->beginStroke(mouseSample(e->position(),e->buttons()));if(m_stroke)m_liquifyTimer.start();}
         e->accept();return;
@@ -1146,7 +1147,12 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event) {
         if(key->key()==Qt::Key_Space && !key->isAutoRepeat()) {
             auto *focused=qobject_cast<QQuickWindow*>(QGuiApplication::focusWindow());
             auto *item=focused?focused->activeFocusItem():nullptr;
-            if(event->type()==QEvent::KeyPress && item && item->flags().testFlag(QQuickItem::ItemAcceptsInputMethod))return false;
+            if(event->type()==QEvent::KeyPress && item && item->flags().testFlag(QQuickItem::ItemAcceptsInputMethod)) {
+                // Numeric filter fields cannot consume spaces. Keep normal typing in preset names.
+                constexpr int numeric=int(Qt::ImhDigitsOnly) | int(Qt::ImhFormattedNumbersOnly);
+                if(!m_client || !(m_client->adjustmentActive() || m_client->liquifyActive()) ||
+                   !(item->property("inputMethodHints").toInt() & numeric))return false;
+            }
             if(tabletCursorOwner && tabletCursorOwner!=this)return false;
             setKeySpace(event->type()==QEvent::KeyPress);setSpacePanning(event->type()==QEvent::KeyPress);applyShortcutCursor();key->accept();return true;
         }
@@ -1215,7 +1221,9 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event) {
     // Qt Quick may deliver tablet input to an item, whose position is item-local.
     // The global position is shared by both native-window and item delivery paths.
     const QPointF local = mapFromGlobal(e->globalPosition());
-    if(!m_tablet && !contains(local)) {
+    // Let Quick handle pen controls over the canvas. A stroke already in progress keeps its grab.
+    const bool onLiquifyBar=m_client->liquifyActive() && property("liquifyBarRect").toRectF().contains(local);
+    if(!m_tablet && (!contains(local) || onLiquifyBar)) {
         if(m_cursorInside || tabletCursorOwner==this){setTabletWindowCursor(false);resetCursorSample();m_cursorInside=false;refreshBrushCursor();}
         return false;
     }

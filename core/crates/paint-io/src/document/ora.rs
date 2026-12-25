@@ -540,6 +540,7 @@ pub(crate) fn decode(
         (sw, sh, standard_specs, standard_selection, standard_version)
     };
     let active = specs.iter().position(|l| l.selected).unwrap_or(0);
+    let embedded_active = specs.get(active).map_or(0, |l|l.explicit_id);
     let mut layers = Vec::new();
     let mut appearances = Vec::new();
     let mut has_extension = false;
@@ -626,7 +627,7 @@ pub(crate) fn decode(
             w,
             h,
             &model,
-            document.active_layer(),
+            if embedded_active==0 {document.active_layer()}else{embedded_active},
             options,
             storage,
         )?;
@@ -675,7 +676,7 @@ pub(crate) fn encode(
     )?;
     zip.write_all(b"image/openraster")?;
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    if snapshot.layers().iter().any(|l| l.is_image()) {
+    if snapshot.layers().iter().any(|l| l.is_image() || l.adjustment_filter().is_some()) {
         zip.start_file("drawverse/layers.bin", options)?;
         zip.write_all(&snapshot.embedded_layers()?)?;
     }
@@ -683,7 +684,7 @@ pub(crate) fn encode(
         .layers()
         .iter()
         .any(|l| l.is_mask() && !l.mask_linked());
-    let model_version = match (snapshot.layers().iter().any(|l| l.is_image()), unlinked) {
+    let model_version = match (snapshot.layers().iter().any(|l| l.is_image() || l.adjustment_filter().is_some()), unlinked) {
         (false, false) => 4,
         (true, false) => 5,
         (false, true) => 6,
@@ -789,7 +790,7 @@ pub(crate) fn encode(
     let extended = snapshot
         .layers()
         .iter()
-        .any(|l| l.is_mask() || l.is_clipped() || l.white_extent() != (0, 0));
+        .any(|l| l.adjustment_filter().is_some() || l.is_mask() || l.is_clipped() || l.white_extent() != (0, 0));
     zip.start_file(
         if extended {
             "drawverse/stack.xml"

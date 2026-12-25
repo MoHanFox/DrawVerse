@@ -189,6 +189,27 @@ pub fn save(
     options: ExportOptions,
     token: &CancellationToken,
 ) -> Result<()> {
+    write_snapshot(path, snapshot, active, options, token, true)
+}
+
+/// Recovery must never replace a good file, even if the path changes during encoding.
+pub fn save_recovery(path: &Path, snapshot: &DocumentSnapshot, active: u64) -> Result<()> {
+    let options = ExportOptions {
+        format: Format::OpenRaster,
+        quality: 95,
+        background: [1.0; 3],
+    };
+    write_snapshot(path, snapshot, active, options, &CancellationToken::default(), false)
+}
+
+fn write_snapshot(
+    path: &Path,
+    snapshot: &DocumentSnapshot,
+    active: u64,
+    options: ExportOptions,
+    token: &CancellationToken,
+    replace: bool,
+) -> Result<()> {
     options.validate()?;
     dimensions(snapshot.width, snapshot.height)?;
     check(token)?;
@@ -208,7 +229,11 @@ pub fn save(
     temporary.as_file().sync_all()?;
     check(token)?;
     // Persist is the commit point. A subsequent cancellation cannot undo the file.
-    temporary.persist(path).map_err(|e| Error::Io(e.error))?;
+    if replace {
+        temporary.persist(path)
+    } else {
+        temporary.persist_noclobber(path)
+    }.map_err(|e| Error::Io(e.error))?;
     Ok(())
 }
 

@@ -92,7 +92,7 @@ impl Document {
                 },
         )?;
         let source = self.layer(id).ok_or(Error::LayerNotFound(id))?.clone();
-        if source.group || source.mask {
+        if source.group || source.mask || source.filter.is_some() {
             return Err(Error::InvalidArgument(
                 "selection operation requires a content layer",
             ));

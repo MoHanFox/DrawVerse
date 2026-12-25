@@ -15,7 +15,7 @@ pub const PAINT_INTERNAL_ERROR: PaintStatus = 9;
 pub const PAINT_BUFFER_TOO_SMALL: PaintStatus = 10;
 
 pub const PAINT_ABI_MAJOR: u32 = 1;
-pub const PAINT_ABI_MINOR: u32 = 101;
+pub const PAINT_ABI_MINOR: u32 = 105;
 
 #[path = "api_composition.rs"]
 mod composition;
@@ -1095,6 +1095,8 @@ pub const PAINT_HISTORY_NOISE: u32 = 59;
 pub const PAINT_HISTORY_PIXELATE: u32 = 60;
 pub const PAINT_HISTORY_FIND_EDGES: u32 = 61;
 pub const PAINT_HISTORY_TEXT_LAYER: u32 = 62;
+pub const PAINT_HISTORY_COLOR_BALANCE: u32 = 63;
+pub const PAINT_HISTORY_BLACK_WHITE: u32 = 64;
 
 /// ABI1.93: integer canvas bounds, metadata DPI, destructive crop flag and linear straight fill.
 #[repr(C)]

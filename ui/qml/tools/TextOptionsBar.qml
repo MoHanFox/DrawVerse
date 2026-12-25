@@ -4,6 +4,7 @@ import QtQuick.Window
 import QtQuick.Layouts
 import DrawVerse 1.0
 import "../theme"
+import "../color/Lab.js" as Lab
 import "../controls"
 import "../preferences"
 import "../windows"
@@ -137,7 +138,7 @@ RowLayout {
             property real sat:0
             property real value:1
             readonly property color tint:Qt.hsva(hue,sat,value,1)
-            readonly property var channels:[hue*360,sat*100,value*100,tint.r*255,tint.g*255,tint.b*255]
+            readonly property var channels:[hue*360,sat*100,value*100,tint.r*255,tint.g*255,tint.b*255].concat(Lab.fromColor(tint))
             function readColor(c){
                 if(c.hsvHue>=0)hue=c.hsvHue
                 sat=c.hsvSaturation
@@ -147,10 +148,11 @@ RowLayout {
                 if(i===0)hue=n/360
                 else if(i===1)sat=n/100
                 else if(i===2)value=n/100
+                else if(i>=6)readColor(Lab.withChannel(channels.slice(6),i-6,n))
                 else readColor(Qt.rgba(i===3?n/255:tint.r,i===4?n/255:tint.g,i===5?n/255:tint.b,1))
             }
             flags:Qt.Dialog|Qt.FramelessWindowHint;modality:Qt.ApplicationModal
-            transientParent:bar.Window.window;width:470;height:398;color:"transparent";title:"拾色器"
+            transientParent:bar.Window.window;width:542;height:470;color:"transparent";title:"拾色器"
             function updatePreview(){
                 if(bar.editor)bar.editor.previewColor(visible && preview.checked,tint)
             }
@@ -176,7 +178,7 @@ RowLayout {
                 RowLayout {
                     spacing:15
                     Rectangle {
-                        Layout.preferredWidth:276;Layout.preferredHeight:276
+                        Layout.preferredWidth:348;Layout.preferredHeight:348
                         gradient:Gradient {
                             orientation:Gradient.Horizontal
                             GradientStop {position:0;color:"white"}
@@ -198,15 +200,25 @@ RowLayout {
                             anchors.fill:parent;cursorShape:Qt.CrossCursor
                             function pick(m){
                                 picker.contentItem.forceActiveFocus()
-                                picker.sat=Math.max(0,Math.min(1,m.x/width))
-                                picker.value=Math.max(0,Math.min(1,1-m.y/height))
+                                const saturation=Math.max(0,Math.min(1,m.x/width))
+                                if(m.modifiers & Qt.ControlModifier){
+                                    const next=hueSolver.shiftSaturation(picker.tint,picker.hue,saturation)
+                                    picker.sat=next.hsvSaturation
+                                    picker.value=next.hsvValue
+                                }else{
+                                    hueSolver.endHueDrag()
+                                    picker.sat=saturation
+                                    picker.value=Math.max(0,Math.min(1,1-m.y/height))
+                                }
                             }
-                            onPressed:m=>pick(m)
+                            onPressed:m=>{hueSolver.endHueDrag();pick(m)}
+                            onReleased:hueSolver.endHueDrag()
+                            onCanceled:hueSolver.endHueDrag()
                             onPositionChanged:m=>{if(pressed)pick(m)}
                         }
                     }
                     Rectangle {
-                        Layout.preferredWidth:18;Layout.preferredHeight:276
+                        Layout.preferredWidth:18;Layout.preferredHeight:348
                         gradient:Gradient {
                             GradientStop {position:0;color:"#ff0000"}
                             GradientStop {position:1/6;color:"#ff00ff"}
@@ -220,15 +232,10 @@ RowLayout {
                         Label {x:parent.width+2;y:(1-picker.hue)*parent.height-height/2;text:"◀";color:Theme.strongText;font.pixelSize:Theme.controlSize}
                         MouseArea {
                             anchors.fill:parent
-                            hoverEnabled:true
-                            ToolTip.delay:500
-                            ToolTip.visible:containsMouse && !pressed
-                            ToolTip.text:"按住 Ctrl 保持视觉明度"
                             function pick(m){
                                 picker.contentItem.forceActiveFocus()
                                 const h=Math.max(0,Math.min(1,1-m.y/height))
                                 const lock=!!(m.modifiers & Qt.ControlModifier)
-                                Workspace.hueDrag=lock?2:1
                                 const next=hueSolver.shiftHue(picker.tint,h,lock)
                                 picker.hue=h
                                 if(lock){
@@ -237,8 +244,8 @@ RowLayout {
                                 }
                             }
                             onPressed:m=>{hueSolver.endHueDrag();pick(m)}
-                            onReleased:{Workspace.hueDrag=0;hueSolver.endHueDrag()}
-                            onCanceled:{Workspace.hueDrag=0;hueSolver.endHueDrag()}
+                            onReleased:hueSolver.endHueDrag()
+                            onCanceled:hueSolver.endHueDrag()
                             onPositionChanged:m=>{if(pressed)pick(m)}
                         }
                     }
@@ -254,15 +261,15 @@ RowLayout {
                         }
                         Label {text:"当前";color:Theme.muted;Layout.alignment:Qt.AlignHCenter}
                         Repeater {
-                            model:6
+                            model:9
                             delegate:RowLayout {
                                 required property int index
-                                Label {text:"HSBRGB"[index];color:Theme.text;Layout.preferredWidth:16}
+                                Label {text:"HSBRGBLab"[index];color:Theme.text;Layout.preferredWidth:16}
                                 TextField {
                                     id:channel
                                     Layout.preferredHeight:23;Layout.preferredWidth:58
                                     padding:2;horizontalAlignment:Text.AlignHCenter;selectByMouse:true;color:Theme.strongText
-                                    validator:IntValidator {bottom:0;top:index===0?360:index<3?100:255}
+                                    validator:IntValidator {bottom:index>=7?-128:0;top:index===0?360:index<3 || index===6?100:index>=7?127:255}
                                     function refresh(){text=String(Math.round(picker.channels[index]))}
                                     Component.onCompleted:refresh()
                                     Connections {target:picker;function onChannelsChanged(){if(!channel.activeFocus)channel.refresh()}}
@@ -295,9 +302,7 @@ RowLayout {
                 }
                 RowLayout {
                     Layout.fillWidth:true;spacing:6
-                    Icon {visible:Workspace.hueDrag===2;name:"layerLock";width:13;height:13;color:"#75adff"}
-                    Label {visible:Workspace.hueDrag>0;text:Workspace.hueDrag===2?"已锁定视觉明度":"Ctrl  保持视觉明度";color:Workspace.hueDrag===2?"#75adff":Theme.text}
-                    CompactCheckBox {id:preview;visible:!Workspace.hueDrag;text:"预览";checked:true;onToggled:picker.updatePreview()}
+                    CompactCheckBox {id:preview;text:"预览";checked:true;onToggled:picker.updatePreview()}
                     Item {Layout.fillWidth:true}
                     SettingsButton {text:"重置";flatAction:true;Layout.preferredWidth:66;Layout.preferredHeight:28;onClicked:picker.readColor(picker.original)}
                     SettingsButton {text:"取消";Layout.preferredWidth:66;Layout.preferredHeight:28;onClicked:picker.hide()}

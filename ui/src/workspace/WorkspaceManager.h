@@ -15,6 +15,7 @@ class QWindow;
 class WorkspaceManager final : public QObject, public QAbstractNativeEventFilter {
     Q_OBJECT
     Q_PROPERTY(int interfaceScale READ interfaceScale WRITE setInterfaceScale NOTIFY interfaceScaleChanged)
+    Q_PROPERTY(QVariantMap panelOptions READ panelOptions NOTIFY panelOptionsChanged)
     Q_PROPERTY(int hueDrag MEMBER m_hueDrag NOTIFY hueDragChanged)
     Q_PROPERTY(QStringList layoutNames READ layoutNames NOTIFY layoutNamesChanged)
     Q_PROPERTY(bool canvasAdjusting READ canvasAdjusting WRITE setCanvasAdjusting NOTIFY canvasAdjustingChanged)
@@ -42,6 +43,8 @@ class WorkspaceManager final : public QObject, public QAbstractNativeEventFilter
     Q_PROPERTY(int toolStripX READ toolStripX NOTIFY toolStripChanged)
     Q_PROPERTY(int toolStripY READ toolStripY NOTIFY toolStripChanged)
 public:
+    QVariantMap panelOptions() const {return m_panelOptions;}
+    Q_INVOKABLE void setPanelOption(const QString &key,bool enabled);
     bool canvasAdjusting() const {return m_canvasAdjusting;}
     void setCanvasAdjusting(bool value);
     bool developerConsole() const;
@@ -133,6 +136,7 @@ public:
 
 signals:
     void interfaceScaleChanged();
+    void panelOptionsChanged();
     void hueDragChanged();
     void layoutNamesChanged();
     void canvasAdjustingChanged();
@@ -146,6 +150,7 @@ signals:
 protected:
     bool eventFilter(QObject *, QEvent *event) override;
 private:
+    QVariantMap m_panelOptions;
     int m_hueDrag=0;
     bool m_canvasAdjusting=false;
     QSet<QString> m_canvasSavedIcons;

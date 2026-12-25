@@ -1,4 +1,5 @@
 import QtQuick
+import DrawVerse 1.0
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -11,6 +12,19 @@ ColumnLayout {
     objectName: "layersPanel"
     spacing: 3
     property int panelInset: 0
+    component FilterMenu: GlassMenu {
+        id:menu
+        title:"创建滤镜图层"
+        property bool clipToTarget:false
+        function create(kind){
+            PaintClient.filterEditorRequested(kind,clipToTarget?root.control.id:0,0,{})
+        }
+        GlassMenuItem {text:"曲线";onTriggered:menu.create(0)}
+        GlassMenuItem {text:"色阶";onTriggered:menu.create(1)}
+        GlassMenuItem {text:"色相 / 饱和度 / 明度";onTriggered:menu.create(2)}
+        GlassMenuItem {text:"色彩平衡";onTriggered:menu.create(11)}
+        GlassMenuItem {text:"黑白";onTriggered:menu.create(12)}
+    }
     component PanelRule: Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 1
@@ -140,7 +154,7 @@ ColumnLayout {
             objectName: "layerBlendMode"
             Layout.fillWidth: true; Layout.minimumWidth: 48; implicitHeight: 20
             enabled: root.unlocked
-            readonly property var regularModes: ["正常","溶解","变暗","正片叠底","颜色加深","线性加深","深色","变亮","滤色","颜色减淡","线性减淡（添加）","浅色","叠加","柔光","强光","亮光","线性光","点光","实色混合","差值","排除","减去","划分","色相","饱和度","颜色","明度"]
+            readonly property var regularModes: blending.regularModes
             model:root.control.group?["穿透"].concat(regularModes):regularModes
             currentIndex: root.control.group?(root.control.blendMode===27?0:root.control.blendMode+1):root.control.blendMode
             function modeAt(index) {return root.control.group?(index===0?27:index-1):index}
@@ -258,6 +272,10 @@ ColumnLayout {
                     property bool active: PaintClient.activeLayer===modelData.id || (maskNode!==null && PaintClient.activeLayer===maskNode.id)
                     // Row background shows selection; the thumbnail frame shows the edit target.
                     property bool multiSelected: PaintClient.selectedLayers.indexOf(modelData.id)>=0
+                    readonly property bool isFilter:!!modelData.filter && modelData.filter.kind!==undefined
+                    function editFilter(){
+                        if(isFilter && !(modelData.effectiveLocks&4))PaintClient.filterEditorRequested(modelData.filter.kind,0,modelData.id,modelData.filter)
+                    }
                     property bool renaming:false
                     property bool renameRequested:false
                     function beginRename(){if(!PaintClient.ready || PaintClient.drawing || PaintClient.liquifyActive || PaintClient.transformActive || PaintClient.fileBusy)return;renameRequested=true;tryBeginRename()}
@@ -285,7 +303,7 @@ ColumnLayout {
                             if(mouse.button===Qt.RightButton)root.openLayerContext(row.modelData.id,row,mouse.x,mouse.y,false)
                             else if(!clippingGesture && !dragging){root.forceActiveFocus();PaintClient.selectLayers(row.modelData.id,Number(mouse.modifiers))}
                         }
-                        onDoubleClicked:mouse=>{if(mouse.button===Qt.LeftButton && nameCell.contains(nameCell.mapFromItem(row,mouse.x,mouse.y)))row.beginRename()}
+                        onDoubleClicked:mouse=>{if(mouse.button===Qt.LeftButton && row.isFilter && !nameCell.contains(nameCell.mapFromItem(row,mouse.x,mouse.y)))row.editFilter();else if(mouse.button===Qt.LeftButton && nameCell.contains(nameCell.mapFromItem(row,mouse.x,mouse.y)))row.beginRename()}
                     }
                     MouseArea {
                         id: clippingBoundary
@@ -356,6 +374,14 @@ ColumnLayout {
                         Icon {objectName:"clippingArrow:"+row.modelData.id;visible:row.modelData.clipped;name:"layerClip";color:Theme.muted;Layout.preferredWidth:12;Layout.preferredHeight:14}
                         LayerThumbnail {
                             id:contentThumbnail
+                            onEditFilter:row.editFilter()
+                            Rectangle {
+                                anchors.fill:parent;anchors.margins:1;visible:row.isFilter;color:Theme.input
+                                Icon {
+                                    anchors.centerIn:parent;width:17;height:17
+                                    name:row.isFilter?({0:"filterCurves",1:"filterLevels",2:"filterHue",11:"filterBalance",12:"filterLayer"})[row.modelData.filter.kind]:"filterLayer"
+                                }
+                            }
                             onEditType:if(root.canvasView && root.canvasView.typeEditor && !row.modelData.effectiveLocks)root.canvasView.typeEditor.editLayer(row.modelData.id)
                             objectName:"contentLayerThumbnail:"+row.modelData.id
                             visible:!row.modelData.group
@@ -425,6 +451,12 @@ ColumnLayout {
     PanelRule { color: Theme.input }
     RowLayout {
         Label { text: root.layerIndex.rows.length+" 图层"; font.pixelSize:Theme.controlSize; color: Theme.muted; Layout.fillWidth: true }
+        IconButton {
+            objectName:"addFilterLayer";glyph:"filterLayer";tooltip:"创建滤镜图层"
+            implicitHeight:20;implicitWidth:26;padding:2;enabled:root.editable
+            onClicked:topFilters.popup()
+            FilterMenu {id:topFilters;objectName:"topFilterMenu"}
+        }
         IconButton { objectName:"addLayerMask";glyph:"mask";tooltip:"添加白色蒙版";implicitHeight:20;padding:2.5;implicitWidth:26;enabled:root.unlocked && !root.selected.mask && !PaintClient.layers.some(function(l){return l.mask && l.parent===root.selected.id});onClicked:PaintClient.addMask(root.selected.id);ToolTip.delay:1000;ToolTip.visible:hovered;ToolTip.text:"添加白色蒙版（黑隐藏，白显示）" }
         IconButton { objectName: "groupLayer"; glyph: "layerFolder"; tooltip: "新建图层组"; implicitHeight: 20; padding: 2.5; implicitWidth: 26; enabled: root.unlocked && !root.selected.mask; onClicked: PaintClient.groupSelectedLayers("组 "+(PaintClient.layers.filter(function(layer) { return layer.group }).length+1)); ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: "将所选图层或组放入新组" }
         IconButton { objectName: "layerGroupMenu"; glyph: "menu"; tooltip: "图层菜单"; implicitWidth: 26; implicitHeight: 20; padding: 2.5; enabled: root.unlocked; onClicked: groupMenu.popup() }
@@ -434,12 +466,12 @@ ColumnLayout {
     BlendingWindow {id:blending;transientParent:root.Window.window}
     GlassMenu {
         id: layerContextMenu; objectName: "layerContextMenu"
-        GlassMenuItem {objectName:"contextBlending";text:"混合设置…";enabled:root.unlocked;onTriggered:blending.openFor(root.control,blend.regularModes)}
+        GlassMenuItem {objectName:"contextBlending";text:"混合设置…";shortcutLabel:ShortcutSettings.bindings.blending;enabled:root.unlocked;onTriggered:blending.openFor(root.control)}
         MenuRule {}
         GlassMenuItem {objectName:"contextMergeLayers";text:PaintClient.mergeLayersText;enabled:PaintClient.canMergeLayers;onTriggered:PaintClient.mergeSelectedLayers()}
         MenuRule {}
         GlassMenuItem {objectName:"contextClipLayers";text:root.control.clipped?"释放剪切蒙版":"创建剪切蒙版";enabled:root.unlocked && root.canClip(root.control);onTriggered:PaintClient.toggleActiveClipping()}
-        GlassMenuItem {objectName:"contextFilterLayer";text:"创建滤镜图层（待支持）";enabled:false}
+        FilterMenu {objectName:"contextFilterLayer";clipToTarget:true;cascadeParent:layerContextMenu;enabled:root.editable && !!root.control.id}
         GlassMenuItem {objectName:"contextRasterizeImage";height:PaintClient.activeImage?Theme.menuRowHeight:0;text:root.selected.lettering && root.selected.lettering.body?"栅格化文字":"栅格化图片";visible:PaintClient.activeImage;enabled:root.editable;onTriggered:PaintClient.rasterizeImage()}
         GlassMenuItem {objectName:"contextFreeTransform";text:"自由变换";enabled:root.editable;onTriggered:PaintClient.beginTransform()}
         GlassMenuItem {objectName:"contextDuplicateLayers";text:"复制图层";enabled:root.editable;onTriggered:PaintClient.duplicateSelectedLayers()}
@@ -450,7 +482,7 @@ ColumnLayout {
     GlassMenu {
         id: groupMenu
         objectName: "groupOperationsMenu"
-        GlassMenuItem {text:"混合设置…";enabled:root.unlocked;onTriggered:blending.openFor(root.control,blend.regularModes)}
+        GlassMenuItem {text:"混合设置…";shortcutLabel:ShortcutSettings.bindings.blending;enabled:root.unlocked;onTriggered:blending.openFor(root.control)}
         GlassMenuItem { objectName:"toggleLayerClipping";text:root.control.clipped ? "释放剪贴蒙版" : "创建剪贴蒙版";enabled:root.unlocked && root.canClip(root.control);onTriggered:PaintClient.setLayerClipping(root.control.id,!root.control.clipped) }
         GlassMenuItem { objectName:"disableLayerMask";text:root.masksByOwner[root.control.id] && root.masksByOwner[root.control.id].visible ? "停用图层蒙版" : "启用图层蒙版";enabled:root.unlocked && root.masksByOwner[root.control.id]!==undefined;onTriggered:{const m=root.masksByOwner[root.control.id];PaintClient.setLayerProperties(m.id,!m.visible,m.opacity)} }
         GlassMenuItem { objectName:"deleteLayerMask";text:"删除图层蒙版";enabled:root.unlocked && root.masksByOwner[root.control.id]!==undefined;onTriggered:PaintClient.removeLayer(root.masksByOwner[root.control.id].id) }

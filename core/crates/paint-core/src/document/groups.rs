@@ -115,7 +115,7 @@ pub(super) fn composite_samples(
 ) -> Result<Vec<Pixel>> {
     if layers
         .iter()
-        .any(|l| l.appearance.advanced != [0;9] || l.appearance.blend == crate::BlendMode::PassThrough)
+        .any(|l| l.filter.is_some() || l.appearance.advanced != [0;9] || l.appearance.blend == crate::BlendMode::PassThrough)
     {
         return pass_through::composite_samples(layers, samples, y);
     }
@@ -289,7 +289,7 @@ impl DocumentSnapshot {
     pub fn has_groups(&self) -> bool {
         self.layers
             .iter()
-            .any(|l| l.group || l.mask || l.clipped || l.appearance.advanced != [0;9] || l.white != (0, 0))
+            .any(|l| l.group || l.mask || l.clipped || l.filter.is_some() || l.appearance.advanced != [0;9] || l.white != (0, 0))
     }
     pub fn visible_pixel_layers(&self) -> Vec<usize> {
         if self.has_groups() {
@@ -460,7 +460,7 @@ impl Document {
                 node
             })
             .collect();
-        debug_assert!(previous.values().all(|l| l.group && l.tiles.is_empty()));
+        debug_assert!(previous.values().all(|l| (l.group || l.mask || l.filter.is_some()) && l.tiles.is_empty()));
     }
     pub(crate) fn commit_structure(&mut self, after: Vec<Layer>) -> Result<()> {
         let action = Command::Structure {
@@ -625,6 +625,64 @@ impl Document {
     pub fn mask_for(&self, id: u64) -> Option<&Layer> {
         self.layers.iter().find(|l| l.mask && l.parent == id)
     }
+    /// Both insertion and the default white mask belong to one undo record.
+    pub fn set_filter_layer(&mut self, edit_id:u64, clip_target:u64, settings:crate::Adjustment,
+                            controls:String, name:String) -> Result<()> {
+        self.idle()?;
+        if controls.len()>1024*1024 || !matches!(settings.kind,0..=2|11|12) || settings.lut.len()!=4097 {
+            return Err(Error::InvalidArgument("invalid filter settings"));
+        }
+        settings.validate()?;
+        let mut nodes=self.structure();
+        if edit_id!=0 {
+            self.check_ancestors(edit_id,crate::LOCK_ALL)?;
+            let index=self.layer_index(edit_id)?;
+            let layer=&mut nodes[index];
+            if !layer.adjustment_filter().is_some_and(|f|f.kind==settings.kind) {
+                return Err(Error::InvalidArgument("different filter layer"));
+            }
+            if layer.filter_controls()==controls && layer.adjustment_filter().is_some_and(|f|f.parameters==settings.parameters && f.lut==settings.lut) {return Ok(());}
+            let action=match settings.kind {
+                0=>crate::HistoryAction::Curves,1=>crate::HistoryAction::Levels,2=>crate::HistoryAction::HueSaturation,
+                11=>crate::HistoryAction::ColorBalance,_=>crate::HistoryAction::BlackWhite,
+            };
+            layer.filter=Some(Arc::new(settings));
+            layer.filter_controls=controls.into();
+            return self.commit_structure_entry(nodes,action);
+        }
+        if name.is_empty() || name.len()>1024 || name.contains('\0') {return Err(Error::InvalidArgument("filter name"));}
+        let id=self.next_layer_id;
+        let next=id.checked_add(2).ok_or(Error::ResourceLimit("layer IDs"))?;
+        let mut layer=Layer::new(id,name);
+        layer.filter=Some(Arc::new(settings));
+        layer.filter_controls=controls.into();
+        let mut pos=nodes.len();
+        if clip_target!=0 {
+            let index=self.layer_index(clip_target)?;
+            let target=&nodes[index];
+            if target.mask {return Err(Error::InvalidArgument("cannot clip to mask"));}
+            self.check_ancestors(target.parent,crate::LOCK_ALL)?;
+            layer.parent=target.parent;
+            layer.clipped=true;
+            pos=index+1;
+            // Layers are stored bottom-up, with each group's descendants first.
+            for (i, sibling) in nodes.iter().enumerate().skip(pos) {
+                if sibling.id==target.parent {break;}
+                if sibling.parent!=target.parent || sibling.mask {continue;}
+                if !sibling.clipped {break;}
+                pos=i+1;
+            }
+        }
+        let mut mask=Layer::new(id+1,"蒙版".into());
+        mask.parent=id;
+        mask.mask=true;
+        nodes.splice(pos..pos,[mask,layer]);
+        self.commit_structure_entry(nodes,crate::HistoryAction::AddLayer)?;
+        self.next_layer_id=next;
+        self.active_layer=id;
+        Ok(())
+    }
+
     pub fn add_mask(&mut self, id: u64) -> Result<u64> {
         self.idle()?;
         self.check_ancestors(id, crate::LOCK_ALL)?;

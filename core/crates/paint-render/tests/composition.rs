@@ -559,6 +559,15 @@ fn root_blends_and_fixed_masks_match_authoritative_pixels_and_old_caps_reject() 
 
 #[test]
 fn full_clipping_chains_match_authoritative_groups_and_dissolve() {
+    check_clip_chain([0; 9]);
+}
+
+#[test]
+fn separate_clips_with_split_ranges_match_core() {
+    check_clip_chain([32, 120 << 8, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+fn check_clip_chain(advanced: [u32; 9]) {
     for base_mode in [
         BlendMode::Normal,
         BlendMode::Multiply,
@@ -575,6 +584,7 @@ fn full_clipping_chains_match_authoritative_groups_and_dissolve() {
                 base,
                 LayerAppearance {
                     blend: base_mode,
+                    advanced,
                     fill: 0.71,
                     dissolve_seed: 0x80000001,
                     ..Default::default()
@@ -813,4 +823,60 @@ fn blend_channels_and_split_thresholds_preserve_backdrop() {
     assert_ne!(gpu.required_features & ADVANCED, 0);
     assert_eq!(gpu.try_pixel(48,40,&CancellationToken::default()).unwrap(), d.snapshot().pixel(48,40));
     assert_eq!(d.snapshot().pixel(48,40).components(),[0.,0.,1.,1.]);
+}
+
+#[test]
+fn nested_knockouts_match_document() {
+    for mode in [BlendMode::PassThrough, BlendMode::Normal] {
+        for flag in [8,16] {
+            let mut d=Document::new(130,90).unwrap();
+            dab(&mut d,(48.,40.),[0.,0.,1.,1.]);
+            let lower=d.add_layer("lower").unwrap();
+            dab(&mut d,(48.,40.),[1.,0.,0.,1.]);
+            let inner=d.group_layer(lower,"inner").unwrap();
+            let outer=d.group_layer(inner,"outer").unwrap();
+            d.set_blending(inner,mode,0.8,1.,[0;9]).unwrap();
+            d.set_blending(outer,mode,0.9,1.,[0;9]).unwrap();
+            let cut=d.add_layer("cut").unwrap();
+            dab(&mut d,(48.,40.),[0.,1.,0.,0.9]);
+            d.reparent_layer(cut,inner).unwrap();
+            d.set_blending(cut,BlendMode::Normal,0.7,0.,[flag,0,0,0,0,0,0,0,0]).unwrap();
+            let p=plan(&d,&mut ContentIdentities::default());
+            for x in 25..72 {
+                let actual=p.try_pixel(x,40,&CancellationToken::default()).unwrap().components();
+                let expected=d.snapshot().pixel(x,40).components();
+                for i in 0..4 {
+                    assert!((actual[i]-expected[i]).abs()<1e-5,"{mode:?} {flag} {actual:?} {expected:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn adjustment_layers_transform_the_stack_and_clipped_backdrop() {
+    for clipped in [false, true] {
+        let mut doc = Document::new(130, 90).unwrap();
+        dab(&mut doc, (48., 40.), [0.05, 0.3, 0.85, 0.55]);
+        let id = doc.add_layer("source").unwrap();
+        dab(&mut doc, (60., 40.), [0.7, 0.4, 0.1, 0.6]);
+        let filter = Adjustment {
+            kind: 0,
+            parameters: [0.; 4],
+            lut: (0..=4096).map(|i| {
+                let v = i as f32 / 4096.;
+                [1.-v, v*v, v, 1.]
+            }).collect(),
+        };
+        let original = doc.snapshot().pixel(50,40);
+        doc.set_filter_layer(0, if clipped {id} else {0}, filter, "{}".into(), "curve".into()).unwrap();
+        let gpu = plan(&doc, &mut ContentIdentities::default());
+        assert_ne!(gpu.required_features & FILTERS, 0);
+        assert_ne!(original, doc.snapshot().pixel(50,40));
+        for x in 20..90 {
+            let a = gpu.try_pixel(x,40,&CancellationToken::default()).unwrap().components();
+            let b = doc.snapshot().pixel(x,40).components();
+            for i in 0..4 { assert!((a[i]-b[i]).abs()<1e-5,"{clipped} {x}: {a:?} {b:?}"); }
+        }
+    }
 }

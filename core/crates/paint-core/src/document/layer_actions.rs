@@ -219,7 +219,7 @@ impl Document {
             }
         }
         let (source, _) = crate::clipping::repair_changed_bases(&self.layers, &source);
-        let simple = source.iter().all(|l| !l.group && !l.mask && !l.clipped
+        let simple = source.iter().all(|l| l.filter.is_none() && !l.group && !l.mask && !l.clipped
             && l.appearance.offset_x == 0 && l.appearance.offset_y == 0
             && l.appearance.blend == crate::BlendMode::Normal);
         // A full opaque default below explicit tiles can remain implicit. Never

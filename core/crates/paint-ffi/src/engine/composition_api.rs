@@ -185,6 +185,7 @@ pub unsafe extern "C" fn paint_session_composition_node(
             } else {
                 0
             } | n.blend as u64
+                | if n.filter.is_some() { PAINT_COMPOSITION_NODE_FILTER } else { 0 }
                 | if n.fixed_mask {
                     PAINT_COMPOSITION_NODE_FIXED_MASK
                 } else {
@@ -197,6 +198,35 @@ pub unsafe extern "C" fn paint_session_composition_node(
                 },
         };
         service.publish_read(key, || pointers::write(out_node, node))
+    })
+}
+
+/// Read the filter of a leased composition node.
+/// # Safety
+/// The key must be valid and the output must point to a sized PaintAdjustment.
+#[no_mangle]
+pub unsafe extern "C" fn paint_session_composition_filter(
+    core: *mut PaintCore,
+    handle: *mut PaintSession,
+    expected: *const PaintCompositionKey,
+    index: u32,
+    out: *mut PaintAdjustment,
+) -> PaintStatus {
+    boundary(|| unsafe {
+        pointers::sized_pointer(out)?;
+        let key = key(expected)?;
+        let session = session(core, handle)?;
+        let service = session.composition();
+        let (lease, _) = service.get(key)?;
+        let filter = lease.plan.nodes.get(index as usize).and_then(|n| n.filter.as_ref())
+            .ok_or_else(|| ApiError::new(PAINT_NOT_FOUND, "composition filter"))?;
+        if filter.lut.len() > 4097 {return Err(ApiError::invalid("filter LUT size"));}
+        service.publish_read(key, || {
+            (*out).kind = filter.kind;
+            (*out).parameters = filter.parameters;
+            std::ptr::write_bytes(std::ptr::addr_of_mut!((*out).lut), 0, 1);
+            pointers::write_slice(std::ptr::addr_of_mut!((*out).lut).cast::<[f32;4]>(), &filter.lut)
+        })
     })
 }
 
@@ -444,4 +474,61 @@ pub unsafe extern "C" fn dv_qt_release_tile(owner: *const std::ffi::c_void) {
     if !owner.is_null() {
         unsafe { drop(Arc::from_raw(owner.cast::<Box<[paint_core::Pixel]>>())) };
     }
+}
+
+/// Recompile only the display operations for an immutable preview packet.
+/// # Safety
+/// Provide count nodes, count pairs (advanced flags, dissolve seed), capacity
+/// writable operations and three writable u32s for count, surfaces and output.
+#[no_mangle]
+pub unsafe extern "C" fn paint_composition_preview_ops(
+    input: *const PaintCompositionNode, flags: *const u32, count: u32,
+    output: *mut PaintCompositionOperation, capacity: u32, info: *mut u32,
+) -> PaintStatus {
+    use paint_render::composition::{Node, closures};
+    boundary(|| unsafe {
+        let invalid = || ApiError::new(PAINT_UNSUPPORTED, "invalid preview topology");
+        if count == 0 || count as usize > MAX_NODES { return Err(invalid()); }
+        pointers::valid_pointer(input)?;
+        pointers::valid_pointer(flags)?;
+        let mut nodes = Vec::with_capacity(count as usize);
+        for i in 0..count as usize {
+            let n = pointers::read_sized(input.add(i))?;
+            let parent = (((n.reserved >> 33) & 65535) as usize).checked_sub(1);
+            if parent.is_some_and(|j| j >= count as usize) { return Err(invalid()); }
+            let mut advanced = [0; 9];
+            advanced[0] = pointers::read(flags.add(2*i))?;
+            nodes.push(Node {
+                // A marker keeps filter-only rasters in the compiled preview.
+                filter: (n.reserved & PAINT_COMPOSITION_NODE_FILTER != 0).then(|| paint_core::Adjustment {
+                    kind:0, parameters:[0.;4], lut:Vec::new(),
+                }),
+                parent, advanced, clipped: n.reserved & PAINT_COMPOSITION_NODE_CLIPPED != 0,
+                dissolve_seed: pointers::read(flags.add(2*i+1))?,
+                blend: paint_core::BlendMode::from_id(n.reserved as u32).map_err(|_| invalid())?,
+                kind: match n.kind {0=>NodeKind::Raster,1=>NodeKind::Mask,2=>NodeKind::Group,_=>return Err(invalid())},
+                layer_id:n.layer_id, visible:n.visible!=0, opacity:n.opacity, fill:n.fill,
+                mask:(n.mask_index<count).then_some(n.mask_index as usize), fixed_mask:false,
+                offset:(n.offset_x,n.offset_y),white_extent:(n.white_width,n.white_height),
+                first_tile:0,tile_count:n.tile_count as usize,
+            });
+        }
+        for n in &nodes {
+            let mut parent = n.parent;
+            for _ in 0..16 {
+                let Some(j) = parent else {break};
+                parent = nodes[j].parent;
+            }
+            if parent.is_some() {return Err(invalid());}
+        }
+        let (ops, surfaces, last) = closures::compile(&nodes).map_err(|_|invalid())?;
+        if ops.len() > capacity as usize {return Err(invalid());}
+        let values: Vec<_> = ops.iter().map(|op| PaintCompositionOperation {
+            struct_size:size_of::<PaintCompositionOperation>() as u32,
+            kind:op.kind as u32,node_index:op.node,output:op.output,source:op.source,backdrop:op.backdrop,
+            reserved:[nodes[op.node as usize].dissolve_seed,op.coverage.map_or(0,|i|i+1)],
+        }).collect();
+        pointers::write_slice(output,&values)?;
+        pointers::write_slice(info,&[values.len() as u32,surfaces,last])
+    })
 }

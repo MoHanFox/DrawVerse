@@ -69,7 +69,7 @@ impl Document {
         if self.layers[index].is_image() {
             return Err(Error::InvalidArgument("rasterize image before filling"));
         }
-        if self.layers[index].group {
+        if self.layers[index].group || self.layers[index].filter.is_some() {
             return Err(Error::InvalidArgument("select a pixel layer to fill"));
         }
         self.check_ancestors(self.active_layer, crate::LOCK_ALL)?;

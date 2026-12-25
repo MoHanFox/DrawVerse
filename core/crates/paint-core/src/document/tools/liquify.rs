@@ -219,7 +219,7 @@ impl Document {
         if original.is_image() {
             return Err(Error::InvalidArgument("rasterize image before liquify"));
         }
-        if original.group {
+        if original.group || original.filter.is_some() {
             return Err(Error::InvalidArgument("liquify needs raster layer or mask"));
         }
         let mut state = LiquifyState {

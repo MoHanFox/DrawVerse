@@ -9,10 +9,12 @@ pub const PAINT_COMPOSITION_BLEND_MODES: u64 = 16;
 /// ABI1.85: ordered group operations and plan-local intermediate surfaces.
 pub const PAINT_COMPOSITION_GROUPS: u64 = 32;
 pub const PAINT_COMPOSITION_DISSOLVE: u64 = 64;
+pub const PAINT_COMPOSITION_FILTERS: u64 = 1024;
 pub const PAINT_COMPOSITION_ADVANCED: u64 = 512;
 pub const PAINT_COMPOSITION_CLIPPING: u64 = 128;
 /// ABI1.89: request.revision is a lower bound; READY key identifies the captured snapshot.
 pub const PAINT_COMPOSITION_LATEST_SNAPSHOT: u64 = 256;
+pub const PAINT_COMPOSITION_NODE_FILTER: u64 = 0x4_0000_0000_0000;
 pub const PAINT_COMPOSITION_NODE_CLIPPED: u64 = 1 << 49;
 /// Node.reserved low32 = blend ID when BLEND_MODES is required.
 /// Bit32 marks an unlinked mask when FIXED_MASK is required. With GROUPS,
@@ -36,6 +38,9 @@ pub const PAINT_COMPOSITION_CLIP_RASTER: u32 = 7;
 pub const PAINT_COMPOSITION_CLIP_SURFACE: u32 = 8;
 pub const PAINT_COMPOSITION_CLIP_INFLUENCE: u32 = 9;
 pub const PAINT_COMPOSITION_APPLY_PREPARED: u32 = 10;
+pub const PAINT_COMPOSITION_HOLE_RASTER: u32 = 11;
+pub const PAINT_COMPOSITION_HOLE_SURFACE: u32 = 12;
+pub const PAINT_COMPOSITION_PUNCH: u32 = 13;
 
 /// Fixed-size immutable group/clipping work. For CLEAR, source/backdrop are unused;
 /// COPY reads backdrop, DRAW_RASTER reads node/backdrop, BLEND_SURFACE and

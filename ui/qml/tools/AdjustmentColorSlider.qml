@@ -11,6 +11,7 @@ ColumnLayout {
     property real from: -100
     property real to: 100
     property int spectrum: 0
+    property color opposite: "black"
     property color tint: "#ff3030"
     signal edited(real number)
     spacing:6
@@ -22,6 +23,14 @@ ColumnLayout {
     Item {
         Layout.fillWidth:true;Layout.preferredHeight:22
         Rectangle {id:track;x:7;y:8;width:parent.width-14;height:6
+            Rectangle {
+                anchors.fill:parent; visible:root.spectrum>=3
+                gradient:Gradient {
+                    orientation:Gradient.Horizontal
+                    GradientStop {position:0;color:root.opposite}
+                    GradientStop {position:1;color:root.tint}
+                }
+            }
             gradient:Gradient {orientation:Gradient.Horizontal
                 GradientStop {position:0;color:root.spectrum===0?"#ff6666":root.spectrum===1?"#858585":"black"}
                 GradientStop {position:1/6;color:root.spectrum===0?"#ffff66":root.spectrum===1?Qt.tint("#858585",Qt.rgba(root.tint.r,root.tint.g,root.tint.b,.16)):Qt.darker(root.tint,4)}

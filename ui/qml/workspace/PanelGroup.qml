@@ -190,6 +190,18 @@ Rectangle {
                 GlassMenu {
                     id: panelMenu
                     objectName: "panelOperationsMenu:"+root.groupData.id
+                    Instantiator {
+                        model:contents.menuOptions
+                        delegate:GlassMenuItem {
+                            required property var modelData
+                            text:modelData.title
+                            checked:contents.optionEnabled(modelData)
+                            onTriggered:Workspace.setPanelOption(modelData.key,!contents.optionEnabled(modelData))
+                        }
+                        onObjectAdded:(index,object)=>panelMenu.insertItem(index,object)
+                        onObjectRemoved:(index,object)=>panelMenu.removeItem(object)
+                    }
+                    MenuRule {visible:contents.menuOptions.length>0;height:visible?implicitHeight:0}
                     GlassMenuItem { text: "浮动当前面板"; onTriggered: Qt.callLater(() => Workspace.detachPanel(root.groupData.id,root.selected)) }
                     GlassMenuItem { text: root.groupData.location==="floating" ? "返回工作区" : "浮动整个面板组"; onTriggered: Qt.callLater(() => { if(root.groupData.location==="floating") Workspace.returnGroup(root.groupData.id); else Workspace.detachGroup(root.groupData.id) }) }
                     MenuRule {}

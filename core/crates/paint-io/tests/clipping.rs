@@ -172,3 +172,42 @@ fn blend_ranges_undo_group_and_reopen() {
     assert_eq!(reopened.layer(reopened.active_layer()).unwrap().appearance().advanced,ranges);
     assert_eq!(reopened.snapshot().pixel(32,32),after);
 }
+
+#[test]
+fn adjustment_layer_mask_chain_and_history_survive_ora() {
+    let temp = tempfile::tempdir().unwrap();
+    let token = CancellationToken::default();
+    let mut d = Document::new(64, 64).unwrap();
+    paint(&mut d, [0.,1.,0.,1.], 24.);
+    let base=d.active_layer();
+    let existing=d.add_layer("clipped").unwrap();
+    paint(&mut d,[1.,0.,0.,1.],16.);
+    d.set_layer_clipping(existing,true).unwrap();
+    let above=d.add_layer("above").unwrap();
+    d.set_layer_clipping(above,false).unwrap();
+    let settings=Adjustment {
+        kind:0,parameters:[0.;4],lut:vec![[0.,0.,1.,1.];4097],
+    };
+    d.set_filter_layer(0,base,settings.clone(),"{}".into(),"Curves".into()).unwrap();
+    let filter=d.active_layer();
+    let mask=d.mask_for(filter).unwrap().id();
+    assert_eq!(d.layers().iter().map(|l|l.id()).collect::<Vec<_>>(),[base,existing,mask,filter,above]);
+    assert_eq!(d.pixel(32,32).components(),[0.,0.,1.,1.]);
+    d.undo().unwrap();
+    assert_eq!(d.pixel(32,32).components(),[1.,0.,0.,1.]);
+    d.redo().unwrap();
+    d.set_active_layer(mask).unwrap();
+    paint(&mut d,[0.,0.,0.,1.],5.);
+    assert_eq!(d.pixel(32,32).components(),[1.,0.,0.,1.]);
+    assert_eq!(d.pixel(42,32).components(),[0.,0.,1.,1.]);
+    let path=temp.path().join("filter.ora");
+    save(&path,&d.snapshot(),filter,options(Format::OpenRaster),&token).unwrap();
+    let mut restored=load(&path,&token).unwrap();
+    assert_eq!(restored.active_layer(),filter);
+    assert_eq!(restored.layer(filter).unwrap().filter_controls(),"{}");
+    assert_eq!(restored.pixel(32,32),d.pixel(32,32));
+    assert_eq!(restored.pixel(42,32),d.pixel(42,32));
+    restored.set_filter_layer(0,0,settings,"{}".into(),"Curves".into()).unwrap();
+    assert_eq!(restored.layers().last().unwrap().id(),restored.active_layer());
+    assert_eq!(restored.pixel(32,32).components(),[0.,0.,1.,1.]);
+}

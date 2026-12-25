@@ -1,4 +1,4 @@
-//! Serial document ownership and immutable publication. No caller pointers are retained.
+//! Serial document ownership and immutable publication. Wake registrations are explicitly revoked.
 use super::move_trace::{self, Context as TraceContext};
 
 #[path = "session_input_paging.rs"]
@@ -87,6 +87,7 @@ pub(crate) enum Operation {
     PickLayer(u32, u32, i32, i32),
     Properties(u64, LayerProperties),
     Appearance(u64, paint_core::LayerAppearance),
+    FilterLayer(u64,u64,paint_core::Adjustment,String,String),
     Blending(u64,paint_core::BlendMode,f32,f32,[u32;9]),
     Translate(u64, i32, i32),
     Group(u64, String),
@@ -108,6 +109,7 @@ struct Command {
     operation: Operation,
 }
 pub(crate) struct LayerState {
+    pub filter: Option<Arc<str>>,
     pub text: Option<Arc<str>>,
     pub text_placement:Option<[f64;3]>,
     pub image: bool,
@@ -118,7 +120,30 @@ pub(crate) struct LayerState {
     pub hierarchy: PaintLayerHierarchy,
     pub clipping: PaintLayerClipping,
 }
+impl LayerState {
+    // Tile allocation changes during painting, but is not a layer panel property.
+    fn same_panel(&self, other: &Self) -> bool {
+        self.info.layer_id == other.info.layer_id
+            && self.info.visible == other.info.visible
+            && self.info.opacity == other.info.opacity
+            && self.appearance == other.appearance
+            && self.name == other.name
+            && self.text == other.text
+            && self.text_placement == other.text_placement
+            && self.filter == other.filter
+            && self.image == other.image
+            && self.mask_linked == other.mask_linked
+            && self.hierarchy.kind == other.hierarchy.kind
+            && self.hierarchy.depth == other.hierarchy.depth
+            && self.hierarchy.parent_id == other.hierarchy.parent_id
+            && self.hierarchy.effective_locks == other.hierarchy.effective_locks
+            && self.clipping.enabled == other.clipping.enabled
+            && self.clipping.base_layer_id == other.clipping.base_layer_id
+    }
+}
 pub(crate) struct Publication {
+    pub panel_version: u64,
+    pub selection_version: u64,
     pub dpi: u32,
     pub adjustment_histogram: Option<Arc<Vec<f32>>>,
     pub committed_strokes: Arc<VecDeque<u64>>,
@@ -155,6 +180,7 @@ impl Publication {
 }
 struct ViewSlot {
     preview_layer: u64,
+    filter_preview: Option<(u64,paint_core::Adjustment)>,
     blend_preview: Option<(u64, paint_core::BlendMode,Option<(f32,f32,[u32;9])>)>,
     request_id: u64,
     generation: u64,
@@ -192,7 +218,24 @@ struct TransformAssetPacket {
     max_bytes: u64,
     bytes: Arc<Vec<u8>>,
 }
+type Wake = (extern "C" fn(u64), u64);
+impl Shared {
+    fn notify(&self) {
+        // Serialize with unregister. The callback may only enqueue a wake.
+        let guard = self.wake.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((wake, token)) = *guard {
+            wake(token);
+        }
+    }
+}
+struct Recovery {
+    generation: u64,
+    active: u64,
+    snapshot: paint_core::DocumentSnapshot,
+}
 struct Shared {
+    recovery: Mutex<Recovery>,
+    wake: Mutex<Option<Wake>>,
     display_sender: std::sync::OnceLock<SerialSender<Command>>,
     composition: super::composition::Service,
     task_progress: Mutex<Option<TaskProgressState>>,
@@ -291,6 +334,12 @@ impl Session {
             Document::with_storage(width, height, storage.options, storage.space.clone())?;
         let initial = publish(&document, 1, 1, 0, None, false);
         let shared = Arc::new(Shared {
+            recovery: Mutex::new(Recovery {
+                generation: 1,
+                active: document.active_layer(),
+                snapshot: document.snapshot(),
+            }),
+            wake: Mutex::default(),
             display_sender: Default::default(),
             composition: super::composition::Service::default(),
             task_progress: Mutex::new(None),
@@ -306,6 +355,7 @@ impl Session {
             clipboard: Mutex::new(None),
             views: Mutex::new(std::array::from_fn(|_| ViewSlot {
                 preview_layer: 0,
+                filter_preview: None,
                 blend_preview: None,
                 request_id: 0,
                 generation: 1,
@@ -842,6 +892,21 @@ impl Session {
         }
         result
     }
+    pub fn recover_to(&self, path: &std::path::Path) -> ApiResult<()> {
+        if self.sender.state() != WorkerState::Panicked {
+            return Err(ApiError::new(PAINT_BUSY, "session is not quarantined"));
+        }
+        let saved = self.shared.recovery.lock().unwrap_or_else(|e| e.into_inner());
+        if saved.generation != self.publication().info.document_generation {
+            return Err(ApiError::new(PAINT_BUSY, "no checkpoint for this document"));
+        }
+        paint_io::save_recovery(path, &saved.snapshot, saved.active)
+            .map_err(crate::file_job::io_error)
+    }
+    pub fn set_wake(&self, wake: Option<extern "C" fn(u64)>, token: u64) {
+        *self.shared.wake.lock().unwrap_or_else(|e| e.into_inner()) =
+            wake.map(|callback| (callback, token));
+    }
     pub fn info(&self) -> PaintSessionInfo {
         let mut info = self.publication().info;
         info.queue_length = self.sender.pending() as u32;
@@ -873,7 +938,7 @@ impl Session {
         self.viewport_for_layer(view, 0)
     }
     pub fn viewport_for_layer(&self, view: PaintViewport, layer: u64) -> ApiResult<u64> {
-        self.viewport_options(view, layer, None)
+        self.viewport_options(view, layer, None, None)
     }
     pub fn blend_preview(
         &self,
@@ -897,17 +962,22 @@ impl Session {
                 "blend preview layer not found",
             ));
         }
-        self.viewport_options(view, 0, Some((layer, blend,None)))
+        self.viewport_options(view, 0, None, Some((layer, blend,None)))
     }
     pub fn blending_preview(&self,view:PaintViewport,layer:u64,blend:paint_core::BlendMode,settings:(f32,f32,[u32;9]))->ApiResult<u64>{
         if view.view_id>1 || layer==0{return Err(ApiError::invalid("invalid preview"));}
-        self.viewport_options(view,0,Some((layer,blend,Some(settings))))
+        self.viewport_options(view,0,None,Some((layer,blend,Some(settings))))
+    }
+    pub fn filter_preview(&self,view:PaintViewport,id:u64,settings:paint_core::Adjustment)->ApiResult<u64>{
+        if view.view_id>1 || id==0{return Err(ApiError::invalid("invalid filter preview"));}
+        self.viewport_options(view,0,Some((id,settings)),None)
     }
     fn viewport_options(
         &self,
         view: PaintViewport,
         layer: u64,
-        blend_preview: Option<(u64, paint_core::BlendMode,Option<(f32,f32,[u32;9])>)>,
+        filter_preview: Option<(u64,paint_core::Adjustment)>,
+    blend_preview: Option<(u64, paint_core::BlendMode,Option<(f32,f32,[u32;9])>)>,
     ) -> ApiResult<u64> {
         if layer != 0 && (view.view_id < 2 || view.pixel_width > 96 || view.pixel_height > 96) {
             return Err(ApiError::invalid(
@@ -952,6 +1022,7 @@ impl Session {
             .ok_or_else(ApiError::internal)?;
         slot.generation = view.document_generation;
         slot.preview_layer = layer;
+        slot.filter_preview = filter_preview;
         slot.blend_preview = blend_preview;
         slot.request = (view.enabled == 1).then_some(request);
         let old = slot.frame.take();
@@ -1034,6 +1105,7 @@ fn publish(
         .zip(doc.layer_hierarchies())
         .zip(doc.layer_clipping_bases())
         .map(|((layer, (parent, depth, locks)), base)| LayerState {
+            filter: layer.adjustment_filter().map(|_|Arc::from(layer.filter_controls())),
             text: layer.text_source(),
             text_placement:layer.text_placement(),
             mask_linked: layer.mask_linked(),
@@ -1070,6 +1142,8 @@ fn publish(
         })
         .collect();
     Publication {
+        panel_version: publication,
+        selection_version: publication,
         dpi: doc.dpi(),
         adjustment_histogram: doc.adjustment_histogram(),
         committed_strokes: Arc::new(VecDeque::new()),
@@ -1219,6 +1293,8 @@ impl Engine {
                     source: assets.as_ref().map(|_| source),
                     assets,
                 }));
+                drop(preparation);
+                shared.notify();
                 Ok(())
             })
             .map_err(|error| ApiError::new(PAINT_BUSY, error.to_string()))?;
@@ -1264,6 +1340,7 @@ impl Engine {
             slot.generation = self.generation;
             slot.request = None;
             slot.preview_layer = 0;
+            slot.filter_preview = None;
             slot.blend_preview = None;
             removed.push(slot.frame.take());
         }
@@ -1427,6 +1504,7 @@ impl Engine {
                     | Operation::Remove(_)
                     | Operation::Properties(..)
                     | Operation::Appearance(..)
+                    | Operation::FilterLayer(..)
                     | Operation::Blending(..)
                     | Operation::Translate(..)
                     | Operation::PickLayer(..)
@@ -2096,6 +2174,11 @@ impl Engine {
                 self.document.pick_layer(x, y, dx, dy)?;
                 self.modified |= revision != self.document.revision();
             }
+            Operation::FilterLayer(id,target,settings,controls,name)=>{
+                let revision=self.document.revision();
+                self.document.set_filter_layer(id,target,settings,controls,name)?;
+                self.modified |= revision!=self.document.revision();
+            }
             Operation::Blending(id,mode,opacity,fill,advanced)=>{
                 let revision=self.document.revision();
                 self.document.set_blending(id,mode,opacity,fill,advanced)?;
@@ -2154,6 +2237,35 @@ impl Engine {
                 self.modified,
             );
             publication.committed_strokes = Arc::clone(&self.committed_strokes);
+            {
+                let previous = self.shared.publication.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                if previous.info.document_generation == self.generation {
+                    if previous.layers.len() == publication.layers.len()
+                        && previous.layers.iter().zip(&publication.layers).all(|(a,b)| a.same_panel(b))
+                    {
+                        publication.panel_version = previous.panel_version;
+                    }
+                    if previous.selection == publication.selection {
+                        publication.selection_version = previous.selection_version;
+                    }
+                }
+            }
+            // Keep only the latest committed tile references. Never checkpoint
+            // a partially painted stroke or a temporary editing preview.
+            let transient = PAINT_SESSION_LAYER_MOVE | PAINT_SESSION_TRANSFORM
+                | PAINT_SESSION_ADJUSTMENT | PAINT_SESSION_LIQUIFY;
+            if publication.info.stroke_active == 0 && publication.info.flags & transient == 0 {
+                let mut saved = self.shared.recovery.lock().unwrap_or_else(|e| e.into_inner());
+                if saved.generation != self.generation || saved.snapshot.revision != publication.info.revision {
+                    *saved = Recovery {
+                        generation: self.generation,
+                        active: self.document.active_layer(),
+                        snapshot: self.document.snapshot(),
+                    };
+                } else {
+                    saved.active = self.document.active_layer();
+                }
+            }
             let publication = Arc::new(publication);
             if publication.resident_preview.is_none() {
                 self.shared
@@ -2181,6 +2293,7 @@ impl Engine {
                 publication,
             );
             drop(old);
+            self.shared.notify();
             self.dirty = false;
             move_trace::point(
                 "metadata.published",
@@ -2274,6 +2387,7 @@ impl Engine {
             self.shared
                 .composition
                 .complete(&request, self.publication, result);
+            self.shared.notify();
         }
         for index in 0..4 {
             let revision = self.document.revision();
@@ -2294,6 +2408,7 @@ impl Engine {
                     revision,
                     frame: Arc::clone(&frame.frame),
                 }));
+                self.shared.notify();
             }
             let obsolete = self.jobs[index].as_ref().is_some_and(|job| {
                 job.request_id != slot.request_id
@@ -2337,6 +2452,7 @@ impl Engine {
                                 },
                                 frame: Arc::new(frame),
                             }));
+                            self.shared.notify();
                             let published = slot.frame.as_ref().expect("just published");
                             move_trace::point(
                                 "frame.published",
@@ -2404,6 +2520,7 @@ impl Engine {
             }
             let request_id = slot.request_id;
             let preview_layer = slot.preview_layer;
+            let filter_preview = slot.filter_preview.clone();
             let blend_preview = slot.blend_preview;
             if self.failed_views[index]
                 == Some((request_id, self.generation, self.document.revision()))
@@ -2434,7 +2551,7 @@ impl Engine {
                     Err(_) => continue, // deleted layer; caller disables/replaces this slot
                 }
             };
-            let snapshot = if let Some((layer, blend,settings)) = blend_preview {
+            let snapshot = if let Some((id, settings)) = filter_preview { snapshot.with_filter_preview(id,settings) } else if let Some((layer, blend,settings)) = blend_preview {
                 match snapshot.with_blending(layer,blend,settings) {
                     Ok(snapshot) => snapshot,
                     Err(_) => continue,
@@ -2954,8 +3071,16 @@ mod actor_tests {
     #[test]
     fn panicked_session_reports_failure_and_remains_releasable() {
         let session = Session::new(64, 64).unwrap();
-        session.submit(Operation::PanicForTest).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
+        let seq = session.submit(Operation::Add("unsaved".into())).unwrap();
+        while session.info().completed_sequence < seq {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recover.ora");
+        assert!(session.recover_to(&path).is_err());
+        session.submit(Operation::PanicForTest).unwrap();
         while session.sender.state() != WorkerState::Panicked {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(1));
@@ -2972,6 +3097,10 @@ mod actor_tests {
             session.submit(Operation::New(32, 32)).unwrap_err().status,
             PAINT_INTERNAL_ERROR
         );
+        session.recover_to(&path).unwrap();
+        assert!(session.recover_to(&path).is_err());
+        let restored = paint_io::load(&path, &Default::default()).unwrap();
+        assert!(restored.layers().iter().any(|layer| layer.name() == "unsaved"));
         assert_eq!(session.frame(0).unwrap_err().status, PAINT_INTERNAL_ERROR);
         assert_eq!(
             session

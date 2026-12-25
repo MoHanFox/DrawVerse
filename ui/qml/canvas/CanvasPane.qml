@@ -76,6 +76,7 @@ Rectangle {
         PaintCanvas {
             id:canvas;initialFitRatio:.76;objectName:root.initialDocument?"mainCanvas":"documentCanvas:"+root.documentId;anchors.fill:parent;client:root.ownClient;focus:true;enabled:!lettering.visible && !root.savingBlocked && !resizeOverlay.visible
             readonly property var typeEditor:lettering
+            readonly property rect liquifyBarRect:liquifyPanel.active ? Qt.rect(liquifyPanel.x,liquifyPanel.y,liquifyPanel.width,liquifyPanel.height) : Qt.rect(0,0,0,0)
             readonly property var canvasResizeEditor:resizeOverlay.visible?resizeOverlay:null
             resizeNavigation:resizeOverlay.visible || lettering.visible
             layer.enabled:forwardPreview
@@ -268,6 +269,22 @@ Rectangle {
     }
     SelectionEditWindow {id:selectionEditWindow;controller:root.ownClient;transientParent:root.Window.window}
     CanvasResizeOverlay {id:resizeOverlay;anchors.fill:parent;z:25;controller:root.ownClient;canvasView:canvas;visible:root.mainWindow && root.mainWindow.canvasResizeTarget===root;onFinished:root.mainWindow.endCanvasResize()}
+    component FilterBar: Rectangle {
+        height:46;radius:7;color:Theme.surface;border.color:Theme.controlEdge
+        MouseArea {anchors.fill:parent;hoverEnabled:true;acceptedButtons:Qt.AllButtons;onWheel:event=>event.accepted=true}
+    }
+    Loader {
+        id:liquifyPanel
+        active:root.ownClient.liquifyActive
+        anchors.horizontalCenter:parent.horizontalCenter;y:14;z:40
+        sourceComponent:FilterBar {
+            width:Math.max(0,Math.min(root.width-16,liquifyBar.implicitWidth+24))
+            LiquifyOptionsBar {
+                id:liquifyBar;anchors.fill:parent;anchors.leftMargin:12;anchors.rightMargin:12
+                controller:root.ownClient
+            }
+        }
+    }
     Item {
         id:blur
         anchors.fill:parent; z:40
@@ -441,7 +458,7 @@ Rectangle {
         MouseArea {
             id:dragBlur
             anchors.fill:parent;preventStealing:true;hoverEnabled:true
-            cursorShape:Qt.ArrowCursor
+            cursorShape:canvas.spacePanning ? Qt.OpenHandCursor : Qt.ArrowCursor
             property point start
             property int initial
             property int hit:-1
@@ -453,6 +470,8 @@ Rectangle {
                 return Qt.point(Math.max(0,Math.min(1,(m.x-r.x)/r.width)),Math.max(0,Math.min(1,(m.y-r.y)/r.height)))
             }
             onPressed:m=>{
+                // Give the canvas the whole gesture, including release after Space is lifted.
+                if(canvas.spacePanning || canvas.spaceDown()){m.accepted=false;return}
                 blur.forceActiveFocus()
                 start=Qt.point(m.x,m.y);initial=blur.radius
                 hit=-1;curve=false;moved=false
@@ -473,6 +492,7 @@ Rectangle {
                 }
             }
             onDoubleClicked:m=>{
+                if(canvas.spacePanning || canvas.spaceDown()){m.accepted=false;return}
                 if(blur.kind!==5 || blur.ending || hit>=0)return
                 const r=blur.frame
                 if(m.x<r.x || m.x>r.x+r.width || m.y<r.y || m.y>r.y+r.height)return
@@ -502,11 +522,9 @@ Rectangle {
                 blur.schedule()
             }
         }
-        Rectangle {
+        FilterBar {
             anchors.horizontalCenter:parent.horizontalCenter;y:14
-            width:controls.implicitWidth+24;height:46;radius:7
-            color:Theme.surface;border.color:Theme.controlEdge
-            MouseArea { anchors.fill:parent }
+            width:controls.implicitWidth+24
             Row {
                 id:controls;anchors.centerIn:parent;spacing:10
                 Label {
@@ -535,6 +553,7 @@ Rectangle {
                 }
                 TextField {
                     id:radiusField
+                    inputMethodHints:Qt.ImhDigitsOnly
                     width:60;height:28;text:"0";enabled:!blur.ending
                     padding:2;horizontalAlignment:TextInput.AlignHCenter;verticalAlignment:TextInput.AlignVCenter
                     color:Theme.strongText;selectByMouse:true

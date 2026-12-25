@@ -28,7 +28,27 @@ vec4 lutEntry(int i){return texelFetch(adjustmentLut,ivec2(i%1024,i/1024),0);}
 vec4 adjustSource(vec4 p){
     if(adjustmentMode.x==0.0 || p.a==0.0)return p;
     vec3 c=clamp(vec3(adjustEncode(p.r/p.a),adjustEncode(p.g/p.a),adjustEncode(p.b/p.a)),0.0,1.0);
-    if(adjustmentMode.y<.5){
+    if(adjustmentMode.y>11.5){
+        vec3 primary=max(c-max(c.gbr,c.brg),vec3(0));
+        vec3 secondary=max(min(c,c.gbr)-c.brg,vec3(0));
+        float y=adjustEncode(dot(p.rgb/p.a,vec3(.2126,.7152,.0722)));
+        float gray=clamp(y+dot(vec3(primary.r,secondary.r,primary.g),lutEntry(0).rgb)
+            +dot(vec3(secondary.g,primary.b,secondary.b),lutEntry(1).rgb),0.0,1.0);
+        c=vec3(gray)+min(gray,1.0-gray)*lutEntry(2).rgb;
+    }else if(adjustmentMode.y>10.5){
+        vec3 weights=vec3(.2126,.7152,.0722);
+        float y=dot(c,weights),t=clamp((y-.2)/.6,0.0,1.0);
+        c+=mix(mix(lutEntry(0).rgb,lutEntry(1).rgb,t),mix(lutEntry(1).rgb,lutEntry(2).rgb,t),t);
+        if(adjustmentSettings.y>0.0){
+            c+=y-dot(c,weights);
+            float scale=1.0;
+            for(int i=0;i<3;i++){
+                if(c[i]>1.0)scale=min(scale,(1.0-y)/(c[i]-y));
+                if(c[i]<0.0)scale=min(scale,y/(y-c[i]));
+            }
+            c=mix(vec3(y),c,scale);
+        }
+    }else if(adjustmentMode.y<.5){
         for(int k=0;k<3;k++){float x=c[k]*4096.0;int a=min(int(floor(x)),4095);float t=x-float(a);c[k]=lutEntry(a)[k]*(1.0-t)+lutEntry(a+1)[k]*t;}
     }else{
         float originalLight=(max(c.r,max(c.g,c.b))+min(c.r,min(c.g,c.b)))*.5;
@@ -256,6 +276,7 @@ vec4 rasterSample(ivec2 point){
         precise vec4 old=sampleSource(point,sourceInfo,sourceOrigin.xy,originalMap)*(1.0-coverage);
         return moved+old*(1.0-moved.a);
     }
+    if(adjustmentMode.y>=11.0)return adjustSource(sampleSource(point,sourceInfo,sourceOrigin.xy,sourceMap));
     if(adjustmentMode.x>0.0 && adjustmentMode.y>=7.0)return previewEffect(point);
     if(adjustmentMode.x>0.0 && adjustmentMode.y>=3.0)return previewBlur(point);
     return adjustSource(sampleSource(point,sourceInfo,sourceOrigin.xy,sourceMap));
@@ -290,7 +311,10 @@ vec4 finishBlend(vec4 s,vec4 d,vec4 result){
 }
 vec4 compositeLayer(vec4 s,vec4 d,ivec2 point){
     vec4 under=d;
-    if((blendFlags.x&24u)!=0u)under=pixelMix(d,vec4(0),s.a*factors.z);
+    if((blendFlags.x&24u)!=0u){
+        vec4 entry=maskOrigin.z!=0?texelFetch(coverageMap,point-page.xy,0):vec4(0);
+        under=pixelMix(d,entry,s.a*factors.z);
+    }
     precise vec4 weighted=s*factors.x;
     return finishBlend(s,d,blend(weighted,under,sourceOrigin.z,point,uint(sourceOrigin.w)));
 }
@@ -298,10 +322,19 @@ void main(){
     if(factors.w>4.5){
         ivec2 p=ivec2(uv*vec2(page.zw))+page.xy;vec4 d=texelFetch(backdrop,p-page.xy,0);
         int op=int(factors.w);if(op==5){color=d;return;}
-        bool raster=op==8 || op==10;
-        precise vec4 s=raster?rasterSample(p):texelFetch(sourceMap,p-page.xy,0);
+        bool raster=op==8 || op==10 || op==14;
+        precise vec4 s;
+        if(blendFlags.z!=0u){
+            if(d.a==0.0){color=d;return;}
+            s=adjustSource(vec4(clamp(d.rgb/d.a,0.0,1.0),1.0));
+        }else s=raster?rasterSample(p):texelFetch(sourceMap,p-page.xy,0);
         precise float mask=1.0-(factors.y>0.0?maskSample(p)*factors.y:0.0);
-        if(op==8 || op==9){color=s*mask;return;}
+        if(op==14 || op==15){
+            float hole=s.a*factors.z*mask;
+            color=vec4(0,0,0,d.a+(1.0-d.a)*hole);return;
+        }
+        if(op==16){color=d*(1.0-s.a*mask*factors.x);return;}
+        if(op==8 || op==9){color=s*mask;if((blendFlags.x&32u)!=0u)color*=factors.x;return;}
         if(op==6 || op==13){if(op==6)s*=mask;color=compositeLayer(s,d,p);return;}
         if(op==7){color=all(equal(d,s))?d:finishBlend(s,d,pixelMix(d,s,factors.x*mask));return;}
         float coverage=maskOrigin.z!=0?texelFetch(coverageMap,p-page.xy,0).a:1.0;

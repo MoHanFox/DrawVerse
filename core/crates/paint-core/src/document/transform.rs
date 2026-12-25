@@ -540,7 +540,7 @@ impl Document {
             .layer(self.active_layer)
             .ok_or(Error::LayerNotFound(self.active_layer))?
             .clone();
-        if original.group {
+        if original.group || original.filter.is_some() {
             return self.begin_transform_layers(&[original.id]);
         }
         let mut source = if let Some(p) = &original.placed {
@@ -718,7 +718,7 @@ impl Document {
     fn place_source(&mut self,mut source:Layer,width:u32,height:u32,name:String,
         lettering:Option<(Arc<str>,TransformGeometry)>) -> Result<u64> {
         self.idle()?;
-        if source.group || source.mask || source.placed.is_some() || width == 0 || height == 0 {
+        if source.group || source.mask || source.filter.is_some() || source.placed.is_some() || width == 0 || height == 0 {
             return Err(Error::InvalidArgument("placed raster source"));
         }
         if name.is_empty() || name.len() > 1024 || name.contains('\0') || self.layers.len() >= 4096

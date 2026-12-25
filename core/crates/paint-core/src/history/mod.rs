@@ -69,6 +69,8 @@ pub enum HistoryAction {
     Pixelate = 60,
     FindEdges = 61,
     TextLayer = 62,
+    ColorBalance = 63,
+    BlackWhite = 64,
     /// Automatic release of clipped layers whose base went away.
     ReleaseClipping = 23,
 }
@@ -242,7 +244,7 @@ impl StoredCommand {
                 let mut managed = true;
                 for layer in before.iter().chain(after) {
                     // Layer/placed geometry, map nodes and page identities; no pixel pins.
-                    bytes = bytes.saturating_add(2048).saturating_add(layer.name.len());
+                    bytes = bytes.saturating_add(2048).saturating_add(layer.name.len() + layer.filter_bytes());
                     for tile in layer
                         .tiles
                         .values()
@@ -262,7 +264,7 @@ impl StoredCommand {
                 for layer in before.iter().chain(after) {
                     pixel_bytes = pixel_bytes
                         .saturating_add(layer.retained_tile_count().saturating_mul(TILE_BYTES));
-                    reference_bytes = reference_bytes.saturating_add(layer.name.len());
+                    reference_bytes = reference_bytes.saturating_add(layer.name.len() + layer.filter_bytes());
                     for tile in layer
                         .tiles
                         .values()
@@ -479,7 +481,7 @@ impl Command {
                 .iter()
                 .chain(after)
                 .map(|l| {
-                    l.name.len()
+                    l.name.len() + l.filter_bytes()
                         + 128
                         + l.placed
                             .as_ref()
@@ -500,7 +502,7 @@ impl Command {
                     .iter()
                     .chain(after)
                     .map(|l| {
-                        l.name.len()
+                        l.name.len() + l.filter_bytes()
                             + 128
                             + l.placed
                                 .as_ref()
@@ -509,16 +511,16 @@ impl Command {
                     .sum::<usize>()
                     + removed
                         .iter()
-                        .map(|l| l.retained_tile_count() * TILE_BYTES + l.name.len() + 128)
+                        .map(|l| l.retained_tile_count() * TILE_BYTES + l.name.len() + l.filter_bytes() + 128)
                         .sum::<usize>()
             }
             Self::RemoveTree { layers, .. } => layers
                 .iter()
-                .map(|l| l.retained_tile_count() * TILE_BYTES + l.name.len() + 128)
+                .map(|l| l.retained_tile_count() * TILE_BYTES + l.name.len() + l.filter_bytes() + 128)
                 .sum(),
             Self::Stroke { changes, .. } => changes.len() * (2 * TILE_BYTES + 128),
             Self::AddLayer { layer, .. } | Self::RemoveLayer { layer, .. } => {
-                layer.retained_tile_count() * TILE_BYTES + layer.name.len()
+                layer.retained_tile_count() * TILE_BYTES + layer.name.len() + layer.filter_bytes()
             }
             Self::Properties { .. } | Self::Appearance { .. } => 0,
         };

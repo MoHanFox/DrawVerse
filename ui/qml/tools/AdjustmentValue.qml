@@ -13,6 +13,7 @@ TextField {
     color: Theme.text; font.pixelSize: 10
     horizontalAlignment: TextInput.AlignHCenter
     selectByMouse: true
+    inputMethodHints: Qt.ImhFormattedNumbersOnly
     text: Number(value).toFixed(decimals)
     rightPadding: unit.length ? 24 : 6; leftPadding: 6
     validator: DoubleValidator {bottom: root.from; top: root.to; decimals: root.decimals; locale: "C"}

@@ -392,7 +392,12 @@ void DocumentManager::beginDrag(const QString &id,bool whole) {
     const auto cursor=QCursor::pos();
     QTimer::singleShot(0,this,[this,host,cursor] {
         for(auto *window:QGuiApplication::allWindows())if(window->objectName()=="documentWindow:"+host) {
-            const auto offset=m_dragGroups.contains(host)?cursor-m_dragGroups.value(host).geometry.topLeft():QPoint(24,12);
+            auto offset=m_dragGroups.contains(host)?cursor-m_dragGroups.value(host).geometry.topLeft():QPoint(24,12);
+            if(window->visibility()==QWindow::Maximized){
+                const double fraction=double(cursor.x()-window->x())/qMax(1,window->width());
+                window->showNormal();
+                offset=QPoint(qBound(12,qRound(fraction*window->width()),qMax(12,window->width()-112)),12);
+            }
             m_drag.start(window,cursor,offset,QGuiApplication::mouseButtons().testFlag(Qt::LeftButton));break;
         }
     });
@@ -470,7 +475,7 @@ QVariantList DocumentManager::liveOutputs() const {
     QVariantList outputs;
     for (auto *p : m_outputs) {
         QVariantMap item;
-        for (auto key : {"id","name","overview","percent","fps","stopping"})
+        for (auto key : {"id","name","overview","navigator","percent","fps","stopping"})
             item.insert(QString::fromLatin1(key),p->property(key));
         item.insert(QStringLiteral("pid"),p->processId());
         outputs.append(item);
@@ -502,6 +507,13 @@ void DocumentManager::setLiveOverview(int id, bool overview) {
     }
 }
 
+void DocumentManager::setLiveNavigator(int id,bool navigator) {
+    if(auto *p=m_outputs.value(id)){
+        p->setProperty("navigator",navigator);
+        emit liveChanged();
+    }
+}
+
 void DocumentManager::setLiveFps(int id,int fps) {
     auto *process = m_outputs.value(id);
     if (!process || fps<1 || fps>1000) return;
@@ -511,7 +523,7 @@ void DocumentManager::setLiveFps(int id,int fps) {
     emit liveChanged();
 }
 
-bool DocumentManager::startLive(QQuickItem *canvas, int percent, bool overview, int fps) {
+bool DocumentManager::startLive(QQuickItem *canvas, int percent, bool overview, int fps, bool navigator) {
     if (fps<1 || fps>1000) return false;
     QPointer<PaintCoreClient> source = activeClient();
     if (!source || !canvas || percent < 1 || percent > 100) return false;
@@ -532,9 +544,10 @@ bool DocumentManager::startLive(QQuickItem *canvas, int percent, bool overview, 
     p->setProperty("size",size);
     p->setProperty("source",QVariant::fromValue(source.data()));
     p->setProperty("overview",overview);
+    p->setProperty("navigator",navigator);
     p->setProperty("stopping",false);
     auto env = QProcessEnvironment::systemEnvironment();
-    env.insert(QStringLiteral("DRAWVERSE_TITLE"),QStringLiteral("DrawVerseLive.exe - ")+name);
+    env.insert(QStringLiteral("DRAWVERSE_TITLE"),QStringLiteral("drawVerseLive.exe - ")+name);
     p->setProcessEnvironment(env);
     connect(p,&QProcess::started,this,&DocumentManager::liveChanged);
     auto finish = [this,p,source,id](bool failed) {
@@ -542,7 +555,7 @@ bool DocumentManager::startLive(QQuickItem *canvas, int percent, bool overview, 
         if (source) updateOutputSize(source);
         emit liveChanged();
         if (failed && !p->property("stopping").toBool())
-            emit fileFailed(QStringLiteral("直播输出失败，请检查 DrawVerseLive.exe 和显卡，或降低输出比例"));
+            emit fileFailed(QStringLiteral("直播输出失败，请检查 drawVerseLive.exe 和显卡，或降低输出比例"));
         p->deleteLater();
     };
     connect(p,&QProcess::finished,this,[finish](int code,QProcess::ExitStatus status){
@@ -591,6 +604,9 @@ bool DocumentManager::startLive(QQuickItem *canvas, int percent, bool overview, 
         QRect region = QTransform::fromScale(double(base.width())/doc.width(),
             double(base.height())/doc.height()).mapRect(area).toAlignedRect();
         const QImage frame = capture->compose(base,region);
+        // An empty viewport suppresses only the overlay in overview mode.
+        // Keep the actual region above for compositing live brush updates.
+        if(nav && !p->property("navigator").toBool())region=QRect();
         if (frame.cacheKey()==lastKey && region==lastView && nav==lastOverview && lastFps==p->property("fps").toInt()) return;
         const bool changed = frame.cacheKey()!=lastKey;
         const QImage image = changed ? frame.convertToFormat(QImage::Format_RGBA8888_Premultiplied) : QImage();
@@ -609,7 +625,7 @@ bool DocumentManager::startLive(QQuickItem *canvas, int percent, bool overview, 
     });
     updateOutputSize(source);
     emit liveChanged();
-    p->start(QCoreApplication::applicationDirPath()+QStringLiteral("/DrawVerseLive.exe"),
+    p->start(QCoreApplication::applicationDirPath()+QStringLiteral("/drawVerseLive.exe"),
              QStringList{QString::number(size.width()),QString::number(size.height())});
     timer->setTimerType(Qt::PreciseTimer);
     timer->setInterval(std::chrono::nanoseconds(1000000000LL/fps));

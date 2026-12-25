@@ -440,6 +440,15 @@ fn encode_layer(w: &mut impl Write, index: usize, layer: &Layer) -> io::Result<(
         coordinate(w, *coord)?;
         encode_tile(w, Some(tile))?;
     }
+    if let Some(filter)=layer.adjustment_filter() {
+        put_u8(w,3)?;
+        put_u32(w,filter.kind)?;
+        for v in filter.parameters.iter().chain(filter.lut.iter().flatten()) {
+            put_u32(w,v.to_bits())?;
+        }
+        put_u32(w,layer.filter_controls.len() as u32)?;
+        return w.write_all(layer.filter_controls.as_bytes());
+    }
     put_u8(w, if layer.text_source().is_some() {2} else {u8::from(layer.placed.is_some())})?;
     if let Some(image) = &layer.placed {
         for value in image.bounds {
@@ -508,6 +517,23 @@ fn decode_layer_depth<R: Read>(r: &mut CheckedReader<R>, depth: usize) -> Result
         }
     }
     let image_kind=if r.image_model {u8_value(r)?} else {0};
+    if image_kind==3 {
+        if depth!=0 || layer.group || layer.mask || count!=0 || layer.white!=(0,0) {return Err(invalid());}
+        let kind=u32_value(r)?;
+        if !matches!(kind,0..=2|11|12) {return Err(invalid());}
+        let mut settings=crate::Adjustment{kind,parameters:[0.;4],lut:vec![[0.;4];4097]};
+        for v in settings.parameters.iter_mut().chain(settings.lut.iter_mut().flatten()) {
+            *v=f32::from_bits(u32_value(r)?);
+        }
+        settings.validate()?;
+        let len=u32_value(r)? as usize;
+        if len>1024*1024 {return Err(invalid());}
+        let mut buf=vec![0;len];
+        r.read_exact(&mut buf).map_err(storage_error)?;
+        layer.filter_controls=String::from_utf8(buf).map_err(storage_error)?.into();
+        layer.filter=Some(Arc::new(settings));
+        return Ok((index,layer));
+    }
     if image_kind>2 {return Err(invalid());}
     if image_kind!=0 {
         if depth != 0 || layer.group || layer.mask {

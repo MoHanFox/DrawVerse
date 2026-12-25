@@ -116,9 +116,17 @@ Item {
                     onClicked:root.newCanvasRequested()
                 }
                 SettingsButton {
+                    id:openRecentFile
                     text:"打开文件"; enabled:root.ready
                     width:parent.width; height:35; font.pixelSize:13
                     onClicked:root.openRequested()
+                }
+                Label {
+                    width:parent.width
+                    horizontalAlignment:Text.AlignHCenter
+                    text:root.error || (!root.ready ? root.stage : "")
+                    color:root.error ? "#efb2ab" : Theme.muted
+                    wrapMode:Text.Wrap
                 }
             }
         }
@@ -131,11 +139,6 @@ Item {
                 topPadding:Math.min(56,root.height*.06); bottomPadding:12
                 horizontalAlignment:Text.AlignHCenter
                 text:"欢迎使用 DrawVerse"; font.pixelSize:24; font.weight:Font.Medium; color:Theme.strongText
-            }
-            Label {
-                Layout.fillWidth:true; visible:text.length>0
-                text:root.error || (!root.ready ? root.stage : "")
-                color:root.error ? "#efb2ab" : Theme.muted; wrapMode:Text.Wrap
             }
             RowLayout {
                 Layout.fillWidth:true

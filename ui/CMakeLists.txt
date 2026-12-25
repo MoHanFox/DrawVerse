@@ -44,7 +44,7 @@ set(_drawverse_ui_resources
     qml/brushes/BrushLibraryPanel.qml qml/brushes/BrushSettingsPanel.qml qml/brushes/PressureCurveEditor.qml qml/brushes/SpeedCurveEditor.qml
     qml/brushes/BrushResourceThumbnail.qml qml/brushes/BrushResourcePicker.qml qml/brushes/BrushTipShapeControl.qml
     qml/layers/LayersPanel.qml qml/layers/BlendingWindow.qml qml/layers/LayerLock.qml qml/layers/LayerThumbnail.qml
-    qml/color/HsvSlider.qml
+    qml/color/HsvSlider.qml qml/color/Lab.js
     qml/tools/SelectionEditWindow.qml
     qml/tools/AdjustmentWindow.qml
     qml/tools/AdjustmentValue.qml
@@ -151,11 +151,11 @@ endforeach()
 
 qt_add_executable(drawverse src/app/main.cpp src/app/PaintingBenchmark.h src/app/PaintingBenchmark.cpp)
 if(WIN32)
-    add_executable(DrawVerseLive WIN32 src/app/LiveOutput.cpp)
-    target_link_libraries(DrawVerseLive PRIVATE Qt6::Gui d3d11 dxgi)
-    qt_add_resources(DrawVerseLive "live_grid" PREFIX "/" FILES qml/assets/transparency.png)
-    set_target_properties(DrawVerseLive PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
-    add_dependencies(drawverse DrawVerseLive)
+    add_executable(drawVerseLive WIN32 src/app/LiveOutput.cpp)
+    target_link_libraries(drawVerseLive PRIVATE Qt6::Gui d3d11 dxgi)
+    qt_add_resources(drawVerseLive "live_grid" PREFIX "/" FILES qml/assets/transparency.png)
+    set_target_properties(drawVerseLive PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
+    add_dependencies(drawverse drawVerseLive)
 endif()
 target_link_libraries(drawverse PRIVATE drawverse_ui)
 set_target_properties(drawverse PROPERTIES WIN32_EXECUTABLE TRUE RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
@@ -317,11 +317,11 @@ if(WIN32)
     add_custom_target(drawverse_qml_preview_runtime
         COMMAND "${qt_deploy}" "$<IF:$<CONFIG:Debug>,--debug,--release>" --no-translations --qmldir "${CMAKE_CURRENT_SOURCE_DIR}/qml"
                 "$<TARGET_FILE:drawverse_qml_preview>"
-        DEPENDS drawverse_qml_preview VERBATIM)
+        DEPENDS drawverse_qml_preview drawVerseLive VERBATIM)
     add_custom_target(drawverse_runtime
         COMMAND "${qt_deploy}" "$<IF:$<CONFIG:Debug>,--debug,--release>" --no-translations --qmldir "${CMAKE_CURRENT_SOURCE_DIR}/qml"
                 "$<TARGET_FILE:drawverse>"
-        DEPENDS drawverse drawverse_license VERBATIM)
+        DEPENDS drawverse drawVerseLive drawverse_license VERBATIM)
     add_custom_target(deploy_qt ALL
         COMMAND "${qt_deploy}" "$<IF:$<CONFIG:Debug>,--debug,--release>" --no-translations --qmldir "${CMAKE_CURRENT_SOURCE_DIR}/qml"
                 "$<TARGET_FILE:qt_ui_tests>"

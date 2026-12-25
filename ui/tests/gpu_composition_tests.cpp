@@ -213,6 +213,105 @@ private slots:
         QTRY_VERIFY(client.compositionPacket()->pixels==requestedPixels(*canvas,window));
         QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);
     }
+    void liveFilterLayers(){
+        QTemporaryDir temp;
+        PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        client.newDocument(256,256);
+        QTRY_VERIFY(client.documentWidth()==256 && !client.layerEditBusy());
+        QQuickWindow window;window.resize(384,384);window.setColor(Qt::black);
+        auto *canvas=new CanvasItem(window.contentItem());
+        canvas->setSize({384,384});canvas->setClient(&client);window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Direct3D11)QSKIP("D3D11 required");
+        QTRY_VERIFY(client.compositionPacket() && canvas->compositionStatistics()["adoptions"].toULongLong()>0);
+        auto center=[&](){const auto img=window.grabWindow();return img.pixelColor(img.width()/2,img.height()/2);};
+        const auto base=client.activeLayer();
+        QVariantMap red{{"tones",QVariantList{0,0,0,0,0,0,0,-100,-100}},{"preserve",false}};
+        QVERIFY(client.createFilterLayer(base,11,"balance",red));
+        QTRY_VERIFY(!client.layerEditBusy() && client.layers().size()==3);
+        const auto id=client.activeLayer();
+        QVERIFY(id!=base);
+        QTRY_VERIFY2(client.compositionPacket() && client.compositionPacket()->filters.contains(id),qPrintable(client.compositionFallback()));
+        QTRY_VERIFY(center().red()>240 && center().green()<90);
+        QVERIFY(client.beginFilterEdit(id));
+        QVERIFY(client.adjustmentGpuPreview());
+        auto green=red;green["tones"]=QVariantList{0,0,0,0,0,0,-100,0,-100};
+        QVERIFY(client.updateAdjustmentControls(11,green));
+        QTRY_VERIFY(center().green()>240 && center().red()<90);
+        QVERIFY(client.finishAdjustment(false));
+        QTRY_VERIFY(center().red()>240 && center().green()<90);
+        QVERIFY(client.beginFilterEdit(id));
+        QVERIFY(client.updateAdjustmentControls(11,green));
+        QVERIFY(client.finishAdjustment(true));
+        QTRY_VERIFY(!client.layerEditBusy() && !client.adjustmentActive());
+        QTRY_VERIFY(center().green()>240 && center().red()<90);
+        QVERIFY(client.createFilterLayer(0,12,"gray",{{"tones",QVariantList{51,92,75,83,32,58}}}));
+        QTRY_VERIFY(!client.layerEditBusy() && client.layers().size()==5);
+        QTRY_VERIFY(client.compositionPacket() && client.compositionPacket()->filters.size()==2);
+        QTRY_VERIFY(std::abs(center().red()-center().green())<=1 && center().red()>100 && center().red()<240);
+    }
+    void toneAdjustmentGpu(){
+        QTemporaryDir temp;
+        PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        client.newDocument(256,256);
+        QTRY_VERIFY(client.documentWidth()==256 && !client.layerEditBusy());
+        QQuickWindow window;window.resize(384,384);
+        auto *canvas=new CanvasItem(window.contentItem());
+        canvas->setSize({384,384});canvas->setClient(&client);window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        if(window.rendererInterface()->graphicsApi()!=QSGRendererInterface::Direct3D11)QSKIP("D3D11 required");
+        QTRY_VERIFY(client.compositionPacket() && canvas->compositionStatistics()["adoptions"].toULongLong()>0);
+        auto center=[&](){const auto img=window.grabWindow();return img.pixelColor(img.width()/2,img.height()/2);};
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("PaintClient",&client);
+        QQmlComponent component(&engine,QUrl("qrc:/qml/tools/AdjustmentWindow.qml"));
+        QScopedPointer<QObject> popup(component.create());
+        QVERIFY2(popup,qPrintable(component.errorString()));
+        for(int kind:{11,12}){
+            QVERIFY(client.beginAdjustment(kind));
+            QTRY_VERIFY(!client.adjustmentBusy());
+            QVariantList values=kind==11?QVariantList{0,0,0,0,0,0,0,-100,-100}:QVariantList{51,92,75,83,32,58};
+            QVERIFY(client.updateAdjustmentControls(kind,{{"tones",values}}));
+            QVERIFY(client.compositionPacket() && client.compositionPacket()->adjustment);
+            QTRY_VERIFY(kind==11?center().green()<100:std::abs(center().red()-center().green())<=1);
+            const auto preview=center();
+            QVERIFY(client.finishAdjustment(true));
+            QTRY_VERIFY(!client.adjustmentActive() && !client.layerEditBusy());
+            QTRY_VERIFY(client.compositionPacket() && !client.compositionPacket()->preview);
+            const auto applied=center();
+            QVERIFY(std::abs(applied.red()-preview.red())<=1 && std::abs(applied.green()-preview.green())<=1);
+        }
+        for(int kind:{11,12}){
+            QVariant k=kind;
+            QVERIFY(QMetaObject::invokeMethod(popup.data(),"openFor",Q_ARG(QVariant,k)));
+            QTRY_VERIFY(popup->property("visible").toBool() && !client.adjustmentBusy());
+            QTest::qWait(100);
+            auto *body=popup->findChild<QQuickItem*>("adjustmentBody");
+            QVERIFY(body);
+            QVERIFY(body->y()+body->height()<=popup->property("height").toDouble()-40);
+            if(kind==12){
+                auto manage=[&](QString action){QVariant arg=action;return QMetaObject::invokeMethod(popup.data(),"manage",Q_ARG(QVariant,arg));};
+                QVERIFY(manage("delete"));
+                QVERIFY(!popup->property("managing").toBool());
+                auto *field=popup->findChild<QObject*>("bwPresetName");
+                QVERIFY(field);
+                for(const QString action:{QString("add"),QString("rename"),QString("delete")}){
+                    QVERIFY(manage(action));
+                    QVERIFY(popup->property("managing").toBool());
+                    if(action!="delete")QVERIFY(field->setProperty("text",action));
+                    QVERIFY(QMetaObject::invokeMethod(popup.data(),"savePreset"));
+                    QVERIFY(QMetaObject::invokeMethod(popup.data(),"loadPresets"));
+                    if(action=="delete")QCOMPARE(client.blackWhitePresets(),QString("[]"));
+                    else QVERIFY(client.blackWhitePresets().contains(action));
+                }
+            }
+            QVERIFY(popup->setProperty("ending",3));
+            QVERIFY(QMetaObject::invokeMethod(popup.data(),"process"));
+            QTRY_VERIFY(!client.adjustmentActive() && !popup->property("visible").toBool());
+        }
+    }
     void advancedBlendingGpu(){
         QTemporaryDir temp;
         PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
@@ -221,6 +320,7 @@ private slots:
         QTRY_VERIFY(client.documentWidth()==256 && !client.layerEditBusy());
         QQuickWindow window;
         window.resize(384,384);
+        window.setColor(Qt::black);
         auto *canvas=new CanvasItem(window.contentItem());
         canvas->setSize({384,384});canvas->setClient(&client);window.show();
         QVERIFY(QTest::qWaitForWindowExposed(&window));
@@ -241,6 +341,29 @@ private slots:
         QTRY_COMPARE(center(),QColor(Qt::magenta));
         client.undo();
         QTRY_COMPARE(center(),QColor(Qt::white));
+        QTRY_VERIFY(!client.layerEditBusy());
+        QVERIFY(client.groupLayer(id,"inner"));
+        QTRY_VERIFY(!client.layerEditBusy() && client.activeLayer()!=id);
+        const auto inner=client.activeLayer();
+        QVERIFY(client.groupLayer(inner,"outer"));
+        QTRY_VERIFY(!client.layerEditBusy() && client.activeLayer()!=inner);
+        QVERIFY(client.setLayerBlend(inner,0));
+        QTRY_VERIFY(!client.layerEditBusy() && client.compositionPacket() && client.compositionPacket()->info.key.revision==client.revision());
+        words[0]=1;
+        QVERIFY(client.configureBlending(inner,27,1,1,words,true));
+        QVERIFY(client.compositionPacket() && client.compositionPacket()->preview);
+        QTRY_COMPARE(center(),QColor(Qt::cyan));
+        client.clearLayerBlendPreview();
+        QTRY_COMPARE(center(),QColor(Qt::white));
+        words[0]=16;
+        QVERIFY(client.configureBlending(id,0,1,0,words,true));
+        QVERIFY(client.compositionPacket() && client.compositionPacket()->preview);
+        QTRY_COMPARE(center(),QColor(Qt::black));
+        client.clearLayerBlendPreview();
+        QTRY_COMPARE(center(),QColor(Qt::white));
+        QVERIFY(client.configureBlending(id,0,1,0,words,false));
+        QTRY_VERIFY(!client.layerEditBusy() && client.compositionPacket() && client.compositionPacket()->info.key.revision==client.revision());
+        QTRY_COMPARE(center(),QColor(Qt::black));
     }
     void blendingWindowTransaction(){
         QTemporaryDir temp;

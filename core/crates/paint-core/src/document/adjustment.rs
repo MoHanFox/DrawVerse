@@ -18,7 +18,27 @@ pub(super) struct AdjustmentState {
     histogram: Arc<Vec<f32>>,
 }
 impl Adjustment {
+    pub fn filter_pixel(&self, p: Pixel) -> Result<Pixel> {
+        if p.alpha() == 0. { return Ok(p); }
+        let c = p.components();
+        let value = match self.kind {
+            0..=2 if self.lut.len()==4097 => paint_ops::AdjustmentOp::pixel_with(u32::from(self.kind==2), self.parameters, &self.lut, c),
+            11 | 12 if self.lut.len()>=3 => {
+                if self.parameters[0]==0. { return Ok(p); }
+                self.tone_pixel(c)
+            }
+            _ => return Err(Error::InvalidArgument("filter layer kind")),
+        };
+        Pixel::from_premultiplied(value)
+    }
+
     pub fn validate(&self) -> Result<()> {
+        if matches!(self.kind,11|12) {
+            if self.lut.len()<3 || !self.lut[..3].iter().flatten().chain(self.parameters.iter()).all(|x|x.is_finite() && x.abs()<=4.) {
+                return Err(Error::InvalidArgument("tone parameters"));
+            }
+            return Ok(());
+        }
         if self.kind >= 7 {
             let [amount, mode, color, _] = self.parameters;
             let limit = match self.kind {
@@ -76,7 +96,42 @@ impl Adjustment {
             lut: self.lut.clone(),
         }
     }
+    // Same display-space tonal weights and hue basis as composition.frag.
+    fn tone_pixel(&self, p:[f32;4]) -> [f32;4] {
+        let a=p[3];
+        if a==0. {return p;}
+        let encode=|v:f32|if v<=0.0031308 {12.92*v}else{1.055*v.powf(1./2.4)-0.055};
+        let linear=[p[0]/a,p[1]/a,p[2]/a];
+        let luma=|v:[f32;3]|v[0]*0.2126+v[1]*0.7152+v[2]*0.0722;
+        let mut c=linear.map(encode);
+        if self.kind==11 {
+            let y=luma(c);
+            let t=((y-0.2)/0.6).clamp(0.,1.);
+            let w=[(1.-t)*(1.-t),2.*t*(1.-t),t*t];
+            for (i,v) in c.iter_mut().enumerate(){
+                *v+=(0..3).map(|j|w[j]*self.lut[j][i]).sum::<f32>();
+            }
+            if self.parameters[1]>0. {
+                let delta=y-luma(c);
+                let mut scale=1f32;
+                for v in &mut c {
+                    *v+=delta;
+                    if *v>1. {scale=scale.min((1.-y)/(*v-y));}
+                    if *v<0. {scale=scale.min(y/(y-*v));}
+                }
+                c=c.map(|v|y+(v-y)*scale);
+            }
+        } else {
+            let [r,g,b]=c;
+            let basis=[r-g.max(b),r.min(g)-b,g-r.max(b),g.min(b)-r,b-r.max(g),b.min(r)-g];
+            let gray=(encode(luma(linear))+(0..6).map(|i|basis[i].max(0.)*self.lut[i/3][i%3]).sum::<f32>()).clamp(0.,1.);
+            c=std::array::from_fn(|i|gray+gray.min(1.-gray)*self.lut[2][i]);
+        }
+        let rgb=c.map(|v|{let v=v.clamp(0.,1.);a*if v<=0.04045 {v/12.92}else{((v+0.055)/1.055).powf(2.4)}});
+        [rgb[0],rgb[1],rgb[2],a]
+    }
     fn neutral(&self) -> bool {
+        if self.kind>=11 { return self.parameters[0]==0.; }
         if self.kind == 2 {
             return self.parameters == [0.; 4];
         }
@@ -95,17 +150,17 @@ impl Document {
     }
     pub fn begin_adjustment(&mut self, kind: u32) -> Result<()> {
         self.idle()?;
-        if kind > 10 || kind == 4 {
+        if kind > 12 || kind == 4 {
             return Err(Error::InvalidArgument("adjustment kind"));
         }
         self.check_ancestors(self.active_layer, crate::LOCK_ALL)?;
         let layer = self
             .layer(self.active_layer)
             .ok_or(Error::InvalidArgument("adjustment target"))?;
-        if layer.group || layer.mask || layer.placed.is_some() {
+        if layer.filter.is_some() || layer.group || layer.mask || layer.placed.is_some() {
             return Err(Error::InvalidArgument("adjustment requires a raster layer"));
         }
-        if kind >= 3 {
+        if kind >= 3 && kind != 12 {
             self.adjustment = Some(AdjustmentState {
                 original: layer.clone(),
                 candidate: layer.clone(),
@@ -192,7 +247,7 @@ impl Document {
         let original = state.original.clone();
         let mut candidate = original.clone();
         let mut changed = false;
-        if settings.kind >= 3 {
+        if (3..=10).contains(&settings.kind) {
             if settings.parameters[0] >= 1. {
                 changed = self.blur_layer(&original, &mut candidate, settings)?;
             }
@@ -233,12 +288,14 @@ impl Document {
                         }
                     }
                 }
-                let output = self
+                let output = if settings.kind>=11 {
+                    source.iter().copied().map(|p|settings.tone_pixel(p)).collect()
+                } else { self
                     .compute
                     .execute(&paint_ops::Operator::Adjustment(
                         settings.operator(source.clone()),
                     ))
-                    .map_err(|_| Error::ResourceLimit("adjustment execution"))?;
+                    .map_err(|_| Error::ResourceLimit("adjustment execution"))? };
                 if output.len() != source.len() {
                     return Err(Error::InvalidArgument("adjustment output size"));
                 }
@@ -330,6 +387,8 @@ impl Document {
                 8 => crate::HistoryAction::Noise,
                 9 => crate::HistoryAction::Pixelate,
                 10 => crate::HistoryAction::FindEdges,
+                11 => crate::HistoryAction::ColorBalance,
+                12 => crate::HistoryAction::BlackWhite,
                 _ => crate::HistoryAction::HueSaturation,
             };
             if let Err(e) = self.commit_with_action(

@@ -21,6 +21,8 @@ public:
     Q_INVOKABLE void pickHsv(qreal hue,qreal saturation,qreal value);
     Q_INVOKABLE QColor shiftHue(QColor source, qreal hue, bool lock);
     Q_INVOKABLE void endHueDrag() { m_anchor = QColor(); }
+    Q_INVOKABLE QColor shiftSaturation(QColor source, qreal hue, qreal saturation);
+    Q_INVOKABLE void pickSaturation(qreal saturation);
     Q_INVOKABLE void pickHue(qreal hue);
     void paint(QPainter *painter) override;
 signals:
@@ -34,6 +36,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
 private:
     void pick(QPointF point, bool lock);
+    QColor solveLightness(QColor source, qreal hue, double saturation);
     QColor m_anchor;
     double m_lightness = 0;
     void rebuildTriangle();

@@ -142,7 +142,18 @@ impl Rows<'_> {
                 *dst = finish(l,src,*dst,dst.mix(color, weight * mask * coverage))?;
             }
         } else {
-            let source = self.source(l)?;
+            // An adjustment transforms the composited backdrop and never adds
+            // opacity. A clipped one sees just its chain's prepared colors.
+            let source = if let Some(filter)=l.adjustment_filter() {
+                let mut values=Vec::with_capacity(pixels.len());
+                for (dst,mask) in pixels.iter().zip(self.mask(l)?) {
+                    let [r,g,b,a]=filter.filter_pixel(*dst)?.components();
+                    values.push(if a==0. { Pixel::TRANSPARENT } else {
+                        Pixel::from_straight([(r/a).clamp(0.,1.),(g/a).clamp(0.,1.),(b/a).clamp(0.,1.),mask])?
+                    });
+                }
+                values
+            } else { self.source(l)? };
             for (i, ((dst, src), coverage)) in
                 pixels.iter_mut().zip(source).zip(coverage).enumerate()
             {
@@ -207,7 +218,13 @@ impl Rows<'_> {
                 continue;
             }
             let weight = base.properties.opacity * base.appearance.fill;
-            if base.appearance.blend == crate::BlendMode::PassThrough {
+            if base.filter.is_some() {
+                let full=vec![1.;output.len()];
+                self.clipped(base,&mut output,&full)?;
+                for clip in &children[at+1..end] {
+                    self.clipped(clip,&mut output,&full)?;
+                }
+            } else if base.appearance.blend == crate::BlendMode::PassThrough {
                 let mut after = self.stack(base.id, output.clone())?;
                 if end > at + 1 {
                     let coverage: Vec<_> = self.raw(base)?.iter().map(|p| p.alpha()).collect();

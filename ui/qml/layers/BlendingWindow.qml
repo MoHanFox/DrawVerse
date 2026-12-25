@@ -21,13 +21,14 @@ PanelWindow {
     property real fillValue: 1
     property var words: [0,0,0,0,0,0,0,0,0]
     property bool preview: true
-    function openFor(layer, modes) {
+    readonly property var regularModes: ["正常","溶解","变暗","正片叠底","颜色加深","线性加深","深色","变亮","滤色","颜色减淡","线性减淡（添加）","浅色","叠加","柔光","强光","亮光","线性光","点光","实色混合","差值","排除","减去","划分","色相","饱和度","颜色","明度"]
+    function openFor(layer) {
         target=layer
         mode=layer.blendMode
         opacityValue=layer.opacity
         fillValue=layer.fill
         words=Array.from(layer.ranges)
-        blend.model=layer.group?["穿透"].concat(modes):modes
+        blend.model=layer.group?["穿透"].concat(regularModes):regularModes
         blend.currentIndex=layer.group?(mode===27?0:mode+1):mode
         channel.currentIndex=0
         knockout.currentIndex=(words[0]>>3)&3
@@ -185,20 +186,6 @@ PanelWindow {
             }
         }
         Flag {text:"将剪贴图层混合成组";bit:32;Layout.leftMargin:83}
-        ToolButton {
-            id:effects
-            Layout.leftMargin:78
-            checkable:true
-            text:(checked?"▾  ":"▸  ")+"图层效果选项（暂不支持）"
-            contentItem:Label {text:effects.text;color:Theme.muted;font.pixelSize:10}
-        }
-        GridLayout {
-            Layout.leftMargin:12;columns:2;visible:effects.checked;enabled:false;columnSpacing:12
-            CompactCheckBox {text:"将内部效果混合成组"}
-            CompactCheckBox {text:"透明形状图层";checked:true}
-            CompactCheckBox {text:"图层蒙版隐藏效果"}
-            CompactCheckBox {text:"矢量蒙版隐藏效果"}
-        }
         Section {text:"混合颜色带"}
         RowLayout {
             CompactComboBox {id:channel;model:["灰色","红","绿","蓝"];Layout.preferredWidth:96;currentIndex:0}

@@ -148,6 +148,9 @@ bool WorkspaceManager::setMenuBarBlur(QWindow *window,bool enabled,int height) {
 #endif
 }
 WorkspaceManager::WorkspaceManager(const QString &settingsFile, QObject *parent) : QObject(parent), m_settingsFile(settingsFile),m_windowDrag(this) {
+    m_panelOptions=m_settingsFile.isEmpty()
+        ? QSettings(QSettings::NativeFormat,QSettings::UserScope,"DrawVerse","DrawVerse").value("panelOptions").toMap()
+        : QSettings(m_settingsFile,QSettings::IniFormat).value("panelOptions").toMap();
     qApp->installEventFilter(this);
     qApp->installNativeEventFilter(this);
     connect(&m_windowDrag,&WindowDrag::moved,this,[this](QPoint global,bool suppressed) {
@@ -690,6 +693,15 @@ void WorkspaceManager::setLeftCollapsed(bool value) { if(m_leftCollapsed==value)
 void WorkspaceManager::setRightCollapsed(bool value) { if(m_rightCollapsed==value) return; m_rightCollapsed=value; emit dockMetricsChanged(); }
 void WorkspaceManager::setLeftDockWidth(int value) { value=std::clamp(value,150,520); if(value==m_leftWidth)return; m_leftWidth=value;for(const auto &g:m_groups)if(g.location=="left")m_retainedWidths.remove(g.id);emit dockMetricsChanged(); }
 void WorkspaceManager::setRightDockWidth(int value) { value=std::clamp(value,190,520); if(value==m_rightWidth)return; m_rightWidth=value;for(const auto &g:m_groups)if(g.location=="right")m_retainedWidths.remove(g.id);emit dockMetricsChanged(); }
+void WorkspaceManager::setPanelOption(const QString &key,bool enabled) {
+    if(key.isEmpty() || (m_panelOptions.contains(key) && m_panelOptions.value(key).toBool()==enabled))return;
+    m_panelOptions.insert(key,enabled);
+    if(m_settingsFile.isEmpty())
+        QSettings(QSettings::NativeFormat,QSettings::UserScope,"DrawVerse","DrawVerse").setValue("panelOptions",m_panelOptions);
+    else
+        QSettings(m_settingsFile,QSettings::IniFormat).setValue("panelOptions",m_panelOptions);
+    emit panelOptionsChanged();
+}
 QVariantMap WorkspaceManager::panelDefinition(const QString &id) const {
     if(id=="__canvas") return {{"title",QStringLiteral("画布")},{"kind","canvas"}};
     if(id=="__toolstrip") return {{"title",QStringLiteral("工具条")},{"kind","tools"}};

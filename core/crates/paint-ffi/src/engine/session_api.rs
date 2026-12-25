@@ -581,3 +581,64 @@ pub unsafe extern "C" fn paint_session_task_progress(
         pointers::write(out_progress, session(core, handle)?.task_progress())
     })
 }
+
+/// Register a coalescible wakeup. Null unregisters and waits for in-flight callbacks.
+/// # Safety
+/// Keep the callback and token alive until unregistered. Never reenter the API
+/// or block from the callback, which may execute on any producer thread.
+#[no_mangle]
+pub unsafe extern "C" fn paint_session_set_wake(
+    core: *mut PaintCore,
+    handle: *mut PaintSession,
+    wake: Option<extern "C" fn(u64)>,
+    token: u64,
+) -> PaintStatus {
+    boundary(|| {
+        session(core, handle)?.set_wake(wake, token);
+        Ok(())
+    })
+}
+
+/// Read presentation identities and history kinds from one exact publication.
+/// # Safety
+/// Output pointers must be writable and nonoverlapping, with capacity u32 slots for kinds.
+#[no_mangle]
+pub unsafe extern "C" fn paint_session_panel_snapshot(
+    core: *mut PaintCore,
+    handle: *mut PaintSession,
+    expected: u64,
+    layers: *mut u64,
+    selection: *mut u64,
+    kinds: *mut u32,
+    capacity: u32,
+) -> PaintStatus {
+    boundary(|| unsafe {
+        let state = publication(core, handle, expected)?;
+        if state.history.len() != capacity as usize {
+            return Err(ApiError::new(PAINT_BUFFER_TOO_SMALL, "history length mismatch"));
+        }
+        pointers::valid_pointer(kinds)?;
+        pointers::write(layers, state.panel_version)?;
+        pointers::write(selection, state.selection_version)?;
+        for (i, entry) in state.history.iter().enumerate() {
+            kinds.add(i).write(entry.kind);
+        }
+        Ok(())
+    })
+}
+
+/// Write the last stable publication to a new OpenRaster file off the UI thread.
+/// # Safety
+/// The handle must remain live; path must contain length readable UTF-8 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn paint_session_recover_ora(
+    core: *mut PaintCore,
+    handle: *mut PaintSession,
+    path: *const u8,
+    length: u64,
+) -> PaintStatus {
+    boundary(|| {
+        let name = unsafe { pointers::utf8(path, length)? };
+        session(core, handle)?.recover_to(std::path::Path::new(&name))
+    })
+}

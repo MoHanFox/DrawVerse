@@ -8,6 +8,7 @@ Item {
     readonly property bool solidLayerIcon: name==="layerEye" || name==="layerFolder" || name==="layerAlpha"
     readonly property bool toolGlyph: ["pressure","move","rectangleSelection","ellipseSelection","lassoSelection","polygonSelection","wand","brush","eraser","bucket","smudge","eyedropper","undo","redo"].includes(name)
     readonly property string detailPath: ({
+        filterLayer:"M12 3C17.0 3 21 7 21 12C21 17 17 21 12 21Z",
         pressure:"M10 14L11.3 10.1L17.8 3.6L20.4 6.2L13.9 12.7ZM19 2.4L20.2 1.2Q20.8 .6 21.4 1.2L22.8 2.6Q23.4 3.2 22.8 3.8L21.6 5Z",
         brush:"M9 13C5 12 5 16 4.5 18Q4 20 2 21C7 22 12 20 11 15Z",
         bucket:"M3 12H20L12 20Q11 21 10 20ZM20 15Q16 21 20 21Q24 21 20 15Z",
@@ -83,7 +84,13 @@ Item {
         importBrush: "M12 3V15M7 10L12 15L17 10M4 14V20H20V14",
         folder: "M3 6H10L12 8H21V20H3ZM3 6V4H10L12 6H21V8",
         trash: "M3 6H21M9 6V3H15V6M5 6L6 21H18L19 6M10 10V17M14 10V17",
-        mask: "M3 5H21V19H3ZM16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12",
+        mask: "M2 5H22V19H2ZM16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12Z",
+        filterLayer:"M12 3A9 9 0 1 1 12 21A9 9 0 1 1 12 3Z",
+        filterCurves:"M3 3V21H21M4 17C14 17 8 6 20 5M10 10H14V14H10Z",
+        filterLevels:"M2 20H22M5 17V13M9 17V6M13 17V3M17 17V8M21 17V15",
+        filterHue:"M2 6H8M12 6H22M2 12H14M18 12H22M2 18H5M9 18H22M8 4H12V8H8ZM14 10H18V14H14ZM5 16H9V20H5Z",
+        filterBalance:"M12 3V21M6 21H18M3 6H21M6 6L2 15Q6 19 10 15ZM18 6L14 15Q18 19 22 15Z",
+        renamePreset: "M4 16L16 4Q17 3 18 4L20 6Q21 7 20 8L8 20L3 21ZM14 6L18 10M12 21H21",
         plus: "M12 4V20M4 12H20",
         minus: "M4 12H20",
         close: "M6 6L18 18M18 6L6 18",
@@ -108,7 +115,7 @@ Item {
         settings: "M4 6H20M4 12H20M4 18H20M8 3V9M16 9V15M10 15V21"
         ,minimize: "M5 12H19"
         ,maximize: "M5 5H19V19H5Z"
-        ,restore: "M8 4H20V16H16M4 8H16V20H4Z"
+        ,restore: "M8 8V4H20V16H16M4 8H16V20H4Z"
     })
     Item {
         width: 24; height: 24
@@ -118,7 +125,7 @@ Item {
             anchors.fill: parent
             id: glyphShape
             Component.onCompleted: {
-                if ((root.toolGlyph || root.name.startsWith("layer") || ["warning","search","imageImport","resetTip","removeTexture"].includes(root.name)) && "preferredRendererType" in glyphShape)
+                if ((root.toolGlyph || root.name.startsWith("layer") || ["filterLayer","mask","close","maximize","minimize","restore","warning","search","imageImport","resetTip","removeTexture"].includes(root.name)) && "preferredRendererType" in glyphShape)
                     glyphShape.preferredRendererType = Shape.CurveRenderer
             }
             ShapePath {
@@ -127,7 +134,7 @@ Item {
                 PathSvg {path:root.detailPath || "M3 3H16V9H9V16H3Z"}
             }
             ShapePath {
-                strokeColor: root.solidLayerIcon ? "transparent" : root.color; strokeWidth: root.name==="pressure" ? 1.25 : ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : root.toolGlyph ? 1.5 : 1.6
+                strokeColor: root.solidLayerIcon ? "transparent" : root.color; strokeWidth: ["filterLayer","mask","close","maximize","minimize","restore"].includes(root.name) ? 2 : root.name==="pressure" ? 1.25 : ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : root.toolGlyph ? 1.5 : 1.6
                 capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
                 fillColor: root.solidLayerIcon || root.name==="selectionNew" || root.name==="selectionAdd" ? root.color : "transparent"
                 PathSvg { path: root.paths[root.name] || root.paths.page }

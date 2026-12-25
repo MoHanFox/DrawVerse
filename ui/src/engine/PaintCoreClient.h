@@ -59,6 +59,7 @@ class PaintCoreClient final : public QObject {
     Q_PROPERTY(QString computeStatus READ computeStatus NOTIFY computeChanged)
     Q_PROPERTY(bool computeBusy READ computeBusy NOTIFY computeChanged)
     Q_PROPERTY(bool ready READ ready NOTIFY stateChanged)
+    Q_PROPERTY(bool backendFailed READ backendFailed NOTIFY stateChanged)
     Q_PROPERTY(bool brushLibraryReady READ brushLibraryReady NOTIFY brushLibraryReadyChanged)
     Q_PROPERTY(bool brushCatalogPrepared READ brushCatalogPrepared NOTIFY brushCatalogPreparedChanged)
     Q_PROPERTY(bool wetActionBusy READ wetActionBusy NOTIFY wetActionChanged)
@@ -250,6 +251,7 @@ public:
     Q_INVOKABLE bool saveStorageSettings(const QString &directory, int memoryMiB, int scratchGiB, int reserveMiB);
     Q_INVOKABLE QString localFolderPath(const QUrl &url) const { return url.toLocalFile(); }
     bool ready() const { return m_ready; }
+    bool backendFailed() const { return m_backendFailed; }
     bool drawing() const { return m_drawing; }
     bool committedOverviewReady() const {
         return !m_drawing && m_pendingMutation<=m_completedSequence && !transformActive() &&
@@ -443,7 +445,11 @@ public:
     bool adjustmentFailed() const {return m_adjustmentFailed;}
     bool adjustmentActive() const {return m_adjustmentActive;}
     bool adjustmentBusy() const {return m_pendingAdjustment!=0;}
+    Q_INVOKABLE QString blackWhitePresets() const;
+    Q_INVOKABLE bool saveBlackWhitePresets(const QString &json);
     Q_INVOKABLE bool beginAdjustment(int kind);
+    Q_INVOKABLE bool beginFilterEdit(quint64 id);
+    Q_INVOKABLE bool createFilterLayer(quint64 target,int kind,const QString &name,const QVariantMap &values);
     Q_INVOKABLE bool updateAdjustment(int kind,const QVariantList &lut,qreal hue,qreal saturation,qreal lightness,bool colorize=false);
     Q_INVOKABLE bool updateAdjustmentControls(int kind,const QVariantMap &values);
     Q_INVOKABLE bool finishAdjustment(bool commit);
@@ -542,6 +548,7 @@ public:
     Q_INVOKABLE void clearError();
     Q_INVOKABLE void shutdown();
 signals:
+    void filterEditorRequested(int kind,quint64 target,quint64 editId,QVariantMap controls);
     void brushCursorPreferencesChanged();
     void brushCursorImageChanged();
     void brushOutlineChanged();
@@ -593,6 +600,10 @@ private:
     void refreshCpuDisplayDemand();
     void observeInteractiveEdit(quint64 sequence=0);
     bool m_adjustmentActive=false,m_adjustmentFailed=false;
+    bool submitFilterLayer(quint64 target,const QString &name);
+    bool m_creatingFilter=false;
+    quint64 m_filterEdit=0;
+    QByteArray m_filterJson;
     quint64 m_pendingAdjustment=0,m_adjustmentFinalRevision=0;
     bool m_adjustmentMaterialized=false,m_adjustmentCommitRequested=false;
     QVariantList m_adjustmentHistogram;

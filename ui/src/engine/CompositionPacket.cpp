@@ -83,7 +83,7 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         request.viewport.pixel_width=quint32(view.pixels.width());request.viewport.pixel_height=quint32(view.pixels.height());
         auto caps=dto<PaintCompositionCapabilities>();
         if(paint_core_composition_capabilities(core,1,&caps)==PAINT_OK)
-            request.features|=caps.features & PAINT_COMPOSITION_LATEST_SNAPSHOT;
+            request.features|=caps.features & (PAINT_COMPOSITION_LATEST_SNAPSHOT|PAINT_COMPOSITION_FILTERS);
         request.revision=state.revision;request.request_id=++m_next;request.device_epoch=view.epoch;
         request.max_nodes=m_maxNodes=caps.max_nodes;request.max_tiles=std::min<quint32>(CompositionBudget::maxTiles,caps.max_tiles);
         request.max_pinned_bytes=std::min<quint64>(CompositionBudget::planPinLimit(),caps.max_pinned_bytes);
@@ -117,6 +117,21 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         for(quint32 i=0;i<info.node_count;++i){
             auto node=dto<PaintCompositionNode>();const auto result=paint_session_composition_node(core,session,&info.key,i,&node);
             if(result!=PAINT_OK)return abandon(result);m_packet->nodes.append(node);
+            if(node.reserved & PAINT_COMPOSITION_NODE_FILTER){
+                if(!(info.required_features & PAINT_COMPOSITION_FILTERS))return abandon(PAINT_UNSUPPORTED);
+                auto settings=std::make_unique<PaintAdjustment>();
+                settings->struct_size=sizeof(PaintAdjustment);
+                const auto read=paint_session_composition_filter(core,session,&info.key,i,settings.get());
+                if(read!=PAINT_OK)return abandon(read);
+                auto filter=std::make_shared<CompositionAdjustment>();
+                filter->node=int(i);
+                filter->kind=settings->kind==2?1:settings->kind<2?0:int(settings->kind);
+                std::copy_n(settings->parameters,4,filter->parameters.begin());
+                if(filter->kind!=1)
+                    filter->lut=QByteArray(reinterpret_cast<const char*>(settings->lut),sizeof(settings->lut));
+                filter->neutral=filter->kind>=11 && filter->parameters[0]==0;
+                m_packet->filters.insert(node.layer_id,std::move(filter));
+            }
             if(info.required_features & PAINT_COMPOSITION_ADVANCED){
                 std::array<quint32,9> words{};
                 const auto read=paint_session_composition_ranges(core,session,&info.key,i,words.data());
@@ -124,28 +139,30 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
                 m_packet->ranges.append(words);
             }
         }
-        if(info.required_features & (PAINT_COMPOSITION_GROUPS|PAINT_COMPOSITION_DISSOLVE|PAINT_COMPOSITION_CLIPPING)){
+        if(info.required_features & (PAINT_COMPOSITION_FILTERS|PAINT_COMPOSITION_GROUPS|PAINT_COMPOSITION_DISSOLVE|PAINT_COMPOSITION_CLIPPING)){
             const auto count=info.reserved[0],surfaces=info.reserved[1]>>32;const auto output=quint32(info.reserved[1]);
-            if(!count || count>quint64(info.node_count)*(info.required_features & PAINT_COMPOSITION_CLIPPING?16:4)+1 || surfaces<2 || surfaces>quint64(info.required_features & PAINT_COMPOSITION_CLIPPING?85:34) || output>1)return abandon(PAINT_LIMIT_EXCEEDED);
+            const bool advanced=info.required_features & PAINT_COMPOSITION_ADVANCED;
+            if(!count || count>quint64(info.node_count)*(advanced || (info.required_features & PAINT_COMPOSITION_CLIPPING)?16:4)+1 || surfaces<2 || surfaces>quint64(advanced || (info.required_features & PAINT_COMPOSITION_CLIPPING)?85:34) || output>1)return abandon(PAINT_LIMIT_EXCEEDED);
             m_packet->surfaceCount=int(surfaces);m_packet->outputSurface=int(output);
             QVector<bool> initialized(int(surfaces),false);
             for(quint32 i=0;i<quint32(count);++i){
                 auto op=dto<PaintCompositionOperation>();const auto result=paint_session_composition_operation(core,session,&info.key,i,&op);
                 if(result!=PAINT_OK)return abandon(result);
-                if(op.kind>PAINT_COMPOSITION_APPLY_PREPARED || op.node_index>=info.node_count || op.output>=surfaces ||
+                if(op.kind>quint32(advanced?PAINT_COMPOSITION_PUNCH:PAINT_COMPOSITION_APPLY_PREPARED) || op.node_index>=info.node_count || op.output>=surfaces ||
                    op.source>=surfaces || op.backdrop>=surfaces ||
                    (op.reserved[0] && !(info.required_features & PAINT_COMPOSITION_DISSOLVE)) ||
-                   (op.kind>=PAINT_COMPOSITION_MASKED_RASTER && !(info.required_features & PAINT_COMPOSITION_CLIPPING)))return abandon(PAINT_UNSUPPORTED);
+                   (op.kind>=PAINT_COMPOSITION_MASKED_RASTER && op.kind<=PAINT_COMPOSITION_APPLY_PREPARED && !(info.required_features & PAINT_COMPOSITION_CLIPPING)))return abandon(PAINT_UNSUPPORTED);
                 const bool readsBack=op.kind!=PAINT_COMPOSITION_CLEAR && op.kind!=PAINT_COMPOSITION_MASKED_RASTER && op.kind!=PAINT_COMPOSITION_MASK_SURFACE;
-                const bool readsSource=op.kind==PAINT_COMPOSITION_BLEND_SURFACE || op.kind==PAINT_COMPOSITION_INFLUENCE ||
+                const bool readsSource=op.kind>=PAINT_COMPOSITION_HOLE_SURFACE || op.kind==PAINT_COMPOSITION_BLEND_SURFACE || op.kind==PAINT_COMPOSITION_INFLUENCE ||
                     op.kind==PAINT_COMPOSITION_MASK_SURFACE || op.kind==PAINT_COMPOSITION_CLIP_SURFACE ||
                     op.kind==PAINT_COMPOSITION_CLIP_INFLUENCE || op.kind==PAINT_COMPOSITION_APPLY_PREPARED;
                 if(readsBack && (!initialized[int(op.backdrop)] || op.output==op.backdrop))return abandon(PAINT_UNSUPPORTED);
                 if(readsSource && (!initialized[int(op.source)] || op.output==op.source))return abandon(PAINT_UNSUPPORTED);
                 if(op.reserved[1]){
                     const auto coverage=op.reserved[1]-1;
-                    if(!(info.required_features & PAINT_COMPOSITION_CLIPPING) || coverage>=surfaces || !initialized[int(coverage)] || coverage==op.output ||
-                       (op.kind!=PAINT_COMPOSITION_CLIP_RASTER && op.kind!=PAINT_COMPOSITION_CLIP_SURFACE && op.kind!=PAINT_COMPOSITION_CLIP_INFLUENCE))return abandon(PAINT_UNSUPPORTED);
+                    const bool entry=advanced && (op.kind==PAINT_COMPOSITION_DRAW_RASTER || op.kind==PAINT_COMPOSITION_BLEND_SURFACE || op.kind==PAINT_COMPOSITION_APPLY_PREPARED);
+                    if((!entry && !(info.required_features & PAINT_COMPOSITION_CLIPPING)) || coverage>=surfaces || !initialized[int(coverage)] || coverage==op.output ||
+                       (!entry && op.kind!=PAINT_COMPOSITION_CLIP_RASTER && op.kind!=PAINT_COMPOSITION_CLIP_SURFACE && op.kind!=PAINT_COMPOSITION_CLIP_INFLUENCE))return abandon(PAINT_UNSUPPORTED);
                 }
                 const auto kind=m_packet->nodes[int(op.node_index)].kind;
                 if(((op.kind==PAINT_COMPOSITION_DRAW_RASTER || op.kind==PAINT_COMPOSITION_MASKED_RASTER || op.kind==PAINT_COMPOSITION_CLIP_RASTER) && kind!=PAINT_COMPOSITION_RASTER) ||

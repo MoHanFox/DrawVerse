@@ -325,6 +325,14 @@ pub struct DocumentSnapshot {
 }
 
 impl DocumentSnapshot {
+    pub fn with_filter_preview(mut self, id: u64, settings: Adjustment) -> Self {
+        if let Some(layer) = self.layers.iter_mut().find(|l|l.id==id) {
+            if layer.adjustment_filter().is_some_and(|f|f.kind==settings.kind) && settings.validate().is_ok() {
+                layer.filter=Some(Arc::new(settings));
+            }
+        }
+        self
+    }
     /// Temporary appearance override; shares all pixels and never changes the document/history.
     pub fn with_layer_blend(self, id: LayerId, blend: crate::BlendMode) -> Result<Self> {
         self.with_blending(id,blend,None)
@@ -610,7 +618,7 @@ pub type ResidentPreview = LiquifyPreview;
 pub type ResidentPreviewSource = LiquifyPreviewSource;
 
 fn composite(layers: &[Layer], x: u32, y: u32) -> Result<Pixel> {
-    if layers.iter().any(|l| l.group || l.mask || l.clipped || l.appearance.advanced != [0;9]) {
+    if layers.iter().any(|l| l.group || l.mask || l.clipped || l.filter.is_some() || l.appearance.advanced != [0;9]) {
         return Ok(composite_row(layers, x, y, 1)?[0]);
     }
     layers
@@ -636,7 +644,7 @@ fn composite_row(layers: &[Layer], x: u32, y: u32, count: u32) -> Result<Vec<Pix
 }
 
 fn composite_samples(layers: &[Layer], samples: RowSamples<'_>, y: u32) -> Result<Vec<Pixel>> {
-    if layers.iter().any(|l| l.group || l.mask || l.clipped || l.appearance.advanced != [0;9]) {
+    if layers.iter().any(|l| l.group || l.mask || l.clipped || l.filter.is_some() || l.appearance.advanced != [0;9]) {
         return groups::composite_samples(layers, samples, y);
     }
     let mut output = vec![Pixel::TRANSPARENT; samples.len()];
@@ -1463,7 +1471,7 @@ impl Document {
         {
             return Err(Error::InvalidArgument("rasterize image before painting"));
         }
-        if self.layer(self.active_layer).expect("active layer").group {
+        if self.layer(self.active_layer).is_some_and(|l|l.group || l.filter.is_some()) {
             return Err(Error::InvalidArgument("select a pixel layer to paint"));
         }
         self.check_ancestors(self.active_layer, crate::LOCK_ALL)?;

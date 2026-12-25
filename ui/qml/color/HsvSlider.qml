@@ -1,14 +1,19 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Shapes
+import "Lab.js" as Lab
 Slider {
     id: control
     property int axis: 0
     property real hue: 0
     property real saturation: 1
     property real brightness: 1
-    function stopColor(t) { return Qt.hsva(axis===0 ? t : hue,axis===1 ? t : axis===0 ? 1 : saturation,axis===2 ? t : axis===0 ? 1 : brightness,1) }
-    implicitHeight: 15; leftPadding: 0; rightPadding: 0
+    property var labChannels:null
+    function stopColor(t) {
+        if(labChannels)return Lab.withChannel(labChannels,axis,from+t*(to-from))
+        return Qt.hsva(axis===0 ? t : hue,axis===1 ? t : axis===0 ? 1 : saturation,axis===2 ? t : axis===0 ? 1 : brightness,1)
+    }
+    implicitHeight: 16; padding: 0
     background: Rectangle {
         x: control.leftPadding; y: control.topPadding+1
         width: control.availableWidth; height: 6

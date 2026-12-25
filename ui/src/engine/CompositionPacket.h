@@ -1,5 +1,4 @@
 #pragma once
-#include <array>
 #include <QMap>
 #include "paint_api.h"
 #include <QByteArray>
@@ -76,6 +75,17 @@ struct CompositionPacket {
     }
     PaintCompositionInfo info{};
     quint64 transportReadTiles=0;
+    QHash<quint64,std::shared_ptr<CompositionAdjustment>> filters;
+    bool sameFilters(const CompositionPacket &other) const {
+        if(filters.size()!=other.filters.size())return false;
+        for(auto it=filters.cbegin();it!=filters.cend();++it){
+            const auto &a=it.value();
+            const auto b=other.filters.value(it.key());
+            if(a!=b && (!b || a->kind!=b->kind || a->neutral!=b->neutral ||
+                        a->parameters!=b->parameters || a->lut!=b->lut))return false;
+        }
+        return true;
+    }
     QVector<PaintCompositionNode> nodes;
     QVector<std::array<quint32,9>> ranges;
     QVector<PaintCompositionOperation> operations;
@@ -157,6 +167,7 @@ class CompositionReader {
 public:
     ~CompositionReader();
     void reset(PaintCore *core,PaintSession *session,bool keepSources=false);
+    bool hasUnreadTiles() const { return bool(m_packet); }
     CompositionPacketPtr poll(PaintCore *core,PaintSession *session,const PaintSessionInfo &state,
                               const CompositionViewRequest &view,QString &fallback);
 private:
