@@ -1,4 +1,4 @@
-pub const MAX_BRUSH_RADIUS: f32 = 1000.;
+pub const MAX_BRUSH_RADIUS: f32 = 2500.;
 use crate::{Error, Pixel, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

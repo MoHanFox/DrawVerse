@@ -664,7 +664,7 @@ private:
     QSet<QString> m_pendingBrushResourcePreviews;
     bool m_brushResourcesBusy=false;
     int m_brushResourcePreviewRevision=0;
-    QStringList m_cursorImageDemand;
+    QStringList m_cursorImageDemand, m_outlineDemand;
     bool m_strokeSecondImageEligible=false;
     bool submit(int type, const InputSample &sample = {}, quint64 id = 0,
                 const QString &text = {}, qreal amount = 0, bool flag = false);

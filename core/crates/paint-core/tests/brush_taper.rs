@@ -51,7 +51,7 @@ fn relative_lengths_capture_diameter_and_keep_independent_values_and_opacity() {
             .with_relative_length(true, percent)
             .is_err());
     }
-    for diameter in [0., 2000.01, f64::NAN] {
+    for diameter in [0., 5000.01, f64::NAN] {
         assert!(StrokeTaper::default().compile(diameter).is_err());
     }
 }

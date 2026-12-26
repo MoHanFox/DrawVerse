@@ -205,6 +205,7 @@ struct Stroke {
     dual_index: u64,
     dual_last: InputPoint,
     airbrush_last_ns: u64,
+    paper_cache: Option<([u32; 2], Vec<f32>)>,
     airbrush_tick: bool,
     speed: f32,
     fade_index: u32,
@@ -287,6 +288,7 @@ mod layer_move;
 mod liquify;
 #[path = "tools/round_paint.rs"]
 mod round_paint;
+pub(crate) use round_paint::round_coverage;
 #[path = "tools/smudge.rs"]
 mod smudge;
 #[path = "stroke/document_wet.rs"]
@@ -510,7 +512,7 @@ impl Document {
             width,
             height,
             dpi: 72,
-            layers: vec![Layer::new(1, "背景".into())],
+            layers: vec![Layer::new(1, "鑳屾櫙".into())],
             active_layer: 1,
             next_layer_id: 2,
             options,
@@ -550,7 +552,7 @@ impl Document {
         if self.revision != 0 || self.layers.len() != 1 || self.tile_count() != 0 {
             return Err(Error::InvalidArgument("background requires new document"));
         }
-        self.layers[0].name = "背景".into();
+        self.layers[0].name = "鑳屾櫙".into();
         self.layers[0].white = (self.width, self.height);
         Ok(())
     }
@@ -1213,6 +1215,7 @@ impl Document {
             dual_index: 0,
             dual_last: first,
             airbrush_last_ns: first.timestamp_ns,
+            paper_cache: None,
             airbrush_tick: false,
             speed: 0.,
             fade_index: 0,
@@ -2477,6 +2480,146 @@ impl Document {
         if stroke.wet.is_none() && (x0 >= x1 || y0 >= y1) {
             return Ok(false);
         }
+        // Direct blending computes falloff in its shader. Only request a
+        // standalone raster for consumers that need the tip on the host.
+        let stamp_image = mask_dab
+            .as_ref()
+            .and_then(|m| m.raster_image())
+            .filter(|(_, _, bytes)| bytes.len() <= 4096 * 4096);
+        let finger = stroke.first_dab
+            && matches!(
+                stroke.brush.mode,
+                BrushMode::Smudge {
+                    finger_painting: true,
+                    ..
+                }
+            );
+        let simple_smear = matches!(
+            stroke.brush.mode,
+            BrushMode::Smudge {
+                all_layers: false,
+                ..
+            }
+        ) || finger;
+        let gpu_tip = (|| {
+            if radius < 128. || x1 <= x0 || y1 <= y0 {
+                return None;
+            }
+            let (rotation, aspect) = geometry.raster_axes();
+            if (simple_smear
+                || (!SELECTED
+                    && !alpha_locked
+                    && !matches!(stroke.brush.mode, BrushMode::Smudge { .. })))
+                && ((!IMAGED && aspect == 1.) || stamp_image.is_some())
+                && !DUAL
+                && !mask
+                && self.compute.stamp_supported()
+                && stroke.wet.is_none()
+                && (!TEXTURED || paper_texture)
+                && stroke.taper.is_none()
+                && stroke.outline.is_none()
+                && write_blend == crate::BlendMode::Normal
+                && !stroke.program.color.active()
+                && appearance.offset_x == 0
+                && appearance.offset_y == 0
+            {
+                return None;
+            }
+            let (profile, image, bytes) = if let Some(m) = &mask_dab {
+                m.raster_image()?
+            } else {
+                let (core, width) = stroke.program.procedural_shape(radius);
+                // The solid-tile writer is cheaper for a hard round tip.
+                if width == 0. && aspect == 1. && !TEXTURED && !DUAL {
+                    return None;
+                }
+                ([core as f32, width as f32], [0, 0], &[][..])
+            };
+            // Normalize a soft round tip across pressure changes. One
+            // quadrant covers even the extended tip-space texture envelope.
+            let round = !IMAGED && aspect == 1.;
+            // Erasing is bandwidth bound. For integer-aligned fixed tips a
+            // directly indexed quadrant replaces four interpolated reads.
+            let direct = erase
+                && round
+                && !stroke.program.tip.pressure_size
+                && point.x.fract() == 0.
+                && point.y.fract() == 0.
+                && extent_x.max(extent_y) <= 2046.;
+            let normalized = !direct && round && profile[0] == 0. && profile[1] > 0.;
+            let scale = if normalized {
+                256. / f64::from(profile[1])
+            } else {
+                1.
+            };
+            let profile = if normalized { [0., 256.] } else { profile };
+            let (hx, hy) = (extent_x.ceil() as i64 + 2, extent_y.ceil() as i64 + 2);
+            let whole = 4 * hx * hy <= 2 * (x1 - x0) * (y1 - y0);
+            let (left, top) = if whole {
+                (point.x.floor() as i64 - hx, point.y.floor() as i64 - hy)
+            } else {
+                (x0, y0)
+            };
+            let (size, origin) = if direct {
+                ([hx as u32, hy as u32], [0.5, 0.5])
+            } else if normalized {
+                ([1088, 1088], [0., 0.])
+            } else {
+                let size = if whole {
+                    [(2 * hx) as u32, (2 * hy) as u32]
+                } else {
+                    [(x1 - x0) as u32, (y1 - y0) as u32]
+                };
+                (
+                    size,
+                    [
+                        (left as f64 + 0.5 - point.x) as f32,
+                        (top as f64 + 0.5 - point.y) as f32,
+                    ],
+                )
+            };
+            let rotation = if !IMAGED && aspect == 1. {
+                [1., 0.]
+            } else {
+                rotation
+            };
+            let grid = paint_ops::TipGrid {
+                size,
+                origin,
+                rotation,
+                profile,
+                aspect,
+                image,
+            };
+            let raster = self.compute.raster_tip(grid, bytes)?;
+            if raster.len() != size[0] as usize * size[1] as usize {
+                return None;
+            }
+            Some(move |x: f64, y: f64| {
+                if direct {
+                    return raster[(y - point.y).abs() as usize * size[0] as usize
+                        + (x - point.x).abs() as usize];
+                }
+                if normalized {
+                    let u = (x - point.x).abs() * scale;
+                    let v = (y - point.y).abs() * scale;
+                    let stride = size[0] as usize;
+                    if u >= f64::from(size[0] - 1) || v >= f64::from(size[1] - 1) {
+                        return round_coverage(x - point.x, y - point.y, (0., 256. / scale));
+                    }
+                    let i = v as usize * stride + u as usize;
+                    let (a, b) = (
+                        (u - u as usize as f64) as f32,
+                        (v - v as usize as f64) as f32,
+                    );
+                    let s = raster[i] + (raster[i + 1] - raster[i]) * a;
+                    let t = raster[i + stride] + (raster[i + stride + 1] - raster[i + stride]) * a;
+                    return s + (t - s) * b;
+                }
+                let (ix, iy) = ((x as i64 - left) as usize, (y as i64 - top) as usize);
+                raster[iy * size[0] as usize + ix]
+            })
+        })();
         let wet = self.prepare_wet(stroke, point, radius, geometry, |x, y| {
             let mut coverage = if let Some(mask) = &mask_dab {
                 mask.coverage(x - point.x, y - point.y)
@@ -2537,61 +2680,199 @@ impl Document {
             )
         });
         let wet_smudge = wet.is_some() && matches!(stroke.brush.mode, BrushMode::Smudge { .. });
-        if !SELECTED
-            && !IMAGED
-            && !DUAL
-            && radius >= 64.
-            && !alpha_locked
+        // A page of workers reads one immutable dab plan. The same shape
+        // evaluator handles image tips, secondary tips and periodic spray.
+        #[cfg(test)]
+        let tiled = !self.reference_round_path && skip_saturated;
+        #[cfg(not(test))]
+        let tiled = true;
+        let circular = (!IMAGED)
+            .then(|| stroke.program.round_profile(radius, geometry))
+            .flatten();
+        let custom = IMAGED || DUAL || circular.is_none();
+        let smear = matches!(stroke.brush.mode, BrushMode::Smudge { .. });
+        if tiled
+            && (simple_smear || (!SELECTED && !alpha_locked))
             && !mask
             && stroke.wet.is_none()
             && stroke.taper.is_none()
             && stroke.outline.is_none()
-            && matches!(
-                stroke.brush.mode,
-                BrushMode::Smudge {
-                    all_layers: false,
-                    finger_painting: false,
-                    ..
-                }
-            )
             && appearance.offset_x == 0
             && appearance.offset_y == 0
-            && self.layers[index].white == (0, 0)
+            && (if smear {
+                simple_smear && (radius >= 64. || self.compute.stamp_supported())
+            } else {
+                radius >= 128.
+                    && !color_capped
+                    && write_blend == crate::BlendMode::Normal
+                    && (custom || TEXTURED || airbrush_tick || circular.is_some_and(|p| p.0 == 0.))
+            })
         {
-            let dx = point.x - stroke.last_carrier.x;
-            let dy = point.y - stroke.last_carrier.y;
-            #[cfg(test)]
-            let tiled = !self.reference_round_path;
-            #[cfg(not(test))]
-            let tiled = true;
-            if tiled {
-                if let Some(profile) = stroke.program.round_profile(radius, geometry) {
-                    stroke.first_dab = false;
-                    return self.smudge_round_tiles(
+            // Pin only intersecting secondary tiles. For oversized plans keep
+            // streaming individual tiles through the paged compositor below.
+            let stride = (x1 - 1) / 64 - x0 / 64 + 1;
+            let rows = (y1 - 1) / 64 - y0 / 64 + 1;
+            if !dual_path || (stride * rows) as usize <= self.options.max_resident_tiles / 2 {
+                let mut secondary = Vec::new();
+                if dual_path {
+                    for ty in y0 / 64..=(y1 - 1) / 64 {
+                        for tx in x0 / 64..=(x1 - 1) / 64 {
+                            let coord = TileCoord::from_signed(tx as i32, ty as i32);
+                            secondary.push(
+                                stroke
+                                    .dual_coverage
+                                    .get(&coord)
+                                    .map(|t| t.try_pixels())
+                                    .transpose()?,
+                            );
+                        }
+                    }
+                }
+                let profile = circular.unwrap_or((0., f64::INFINITY));
+                // Only depth varies between stamps in a document-anchored pattern.
+                let repeat = if paper_texture {
+                    texture_dab.as_ref().and_then(|t| {
+                        if stroke.paper_cache.is_none() {
+                            stroke.paper_cache = t.paper_repeat();
+                        }
+                        stroke.paper_cache.as_ref()
+                    })
+                } else {
+                    None
+                };
+                let shape = |x: f64, y: f64| {
+                    let mut value = if let Some(sample) = &gpu_tip {
+                        sample(x, y)
+                    } else if let Some(m) = &mask_dab {
+                        m.coverage(x - point.x, y - point.y)
+                    } else if circular.is_none() {
+                        stroke.program.procedural_coverage_with_geometry(
+                            x - point.x,
+                            y - point.y,
+                            radius,
+                            geometry,
+                        )
+                    } else {
+                        round_coverage(x - point.x, y - point.y, profile)
+                    };
+                    if let Some(d) = &dual_dab {
+                        value = d.combine(value, x, y);
+                    } else if dual_path {
+                        let (ix, iy) = (x as i64, y as i64);
+                        let k = ((iy / 64 - y0 / 64) * stride + ix / 64 - x0 / 64) as usize;
+                        let b = secondary[k]
+                            .as_ref()
+                            .map_or(0., |p| p[((iy % 64) * 64 + ix % 64) as usize].alpha());
+                        value = stroke
+                            .program
+                            .dual
+                            .as_ref()
+                            .expect("dual")
+                            .combine(value, b);
+                    }
+                    match &texture_dab {
+                        Some(t) if paper_texture => (
+                            value,
+                            repeat.map_or_else(
+                                || t.coverage(x, y),
+                                |([w, h], pixels)| {
+                                    let wrap = |v: usize, n: usize| {
+                                        if n.is_power_of_two() {
+                                            v & (n - 1)
+                                        } else {
+                                            v % n
+                                        }
+                                    };
+                                    let grain = pixels[wrap(y as usize, *h as usize) * *w as usize
+                                        + wrap(x as usize, *w as usize)];
+                                    1. - t.paper_depth() * (1. - grain)
+                                },
+                            ),
+                        ),
+                        Some(t) => (t.apply(value, x, y), 1.),
+                        None => (value, 1.),
+                    }
+                };
+                let pressure = pressure_opacity.unwrap_or(1.);
+                let device_stamp = ((!custom || (!DUAL && stamp_image.is_some()))
+                    && (!TEXTURED || repeat.is_some())
+                    && self.compute.stamp_supported())
+                .then(|| {
+                    let (period, paper) =
+                        repeat.map_or(([0, 0], &[][..]), |(dims, v)| (*dims, v.as_slice()));
+                    paint_ops::Stamp {
+                        selection: &[],
+                        white: [self.layers[index].white.0, self.layers[index].white.1],
+                        lock_alpha: alpha_locked,
+                        finger,
+                        smudge: smear.then_some((
+                            [self.width, self.height],
+                            [
+                                point.x - stroke.last_carrier.x,
+                                point.y - stroke.last_carrier.y,
+                            ],
+                        )),
+                        bounds: [x0 as u32, y0 as u32, x1 as u32, y1 as u32],
+                        center: [point.x as f32, point.y as f32],
+                        profile: stamp_image.map_or([profile.0 as f32, profile.1 as f32], |v| v.0),
+                        image: stamp_image.map_or([0, 0], |v| v.1),
+                        mask: stamp_image.map_or(&[][..], |v| v.2),
+                        rotation: geometry.raster_axes().0,
+                        paper_depth: texture_dab.as_ref().map_or(1., |t| t.paper_depth()),
+                        color: stroke.color_sample.components(),
+                        flow: if airbrush_tick {
+                            flow * stroke.brush.opacity * pressure
+                        } else {
+                            flow
+                        },
+                        erase,
+                        compact: false,
+                        cap: (!smear && capped && !airbrush_tick)
+                            .then_some((pressure, stroke.brush.opacity)),
+                        period,
+                        paper,
+                    }
+                });
+                if smear {
+                    if let Some(changed) = self.smudge_round_tiles(
                         &mut stroke.before,
                         index,
                         point,
-                        (dx, dy),
+                        (
+                            point.x - stroke.last_carrier.x,
+                            point.y - stroke.last_carrier.y,
+                        ),
                         flow,
                         profile,
                         (x0, y0, x1, y1),
-                        TEXTURED,
-                        |x, y, full| {
-                            let coverage = if full {
-                                1.
-                            } else {
-                                round_paint::round_coverage(x - point.x, y - point.y, profile)
-                            };
-                            if let Some(tex) = &texture_dab {
-                                if paper_texture {
-                                    coverage * flow * tex.coverage(x, y)
-                                } else {
-                                    tex.apply(coverage, x, y) * flow
-                                }
-                            } else {
-                                coverage * flow
-                            }
+                        TEXTURED || custom,
+                        device_stamp,
+                        SELECTED,
+                        alpha_locked,
+                        finger,
+                        |x, y, _| {
+                            let (value, paper) = shape(x, y);
+                            value * flow * paper
                         },
+                    )? {
+                        stroke.first_dab = false;
+                        return Ok(changed);
+                    }
+                } else {
+                    stroke.first_dab = false;
+                    return self.paint_round_tiles(
+                        &mut stroke.before,
+                        &mut stroke.coverage,
+                        index,
+                        (x0, y0, x1, y1),
+                        stroke.color_sample,
+                        erase,
+                        stroke.brush.mode == BrushMode::Erase,
+                        flow,
+                        (capped && !airbrush_tick).then_some((pressure, stroke.brush.opacity)),
+                        airbrush_tick.then_some((stroke.brush.opacity, pressure)),
+                        device_stamp,
+                        shape,
                     );
                 }
             }
@@ -2649,40 +2930,6 @@ impl Document {
         } else {
             round
         };
-        if let Some(profile) = round {
-            if !SELECTED
-                && !mask
-                && !alpha_locked
-                && smudge.is_none()
-                && (TEXTURED || profile.0 == 0.)
-                && radius >= 128.
-                && !airbrush_tick
-                && !color_capped
-                && skip_saturated
-                && write_blend == crate::BlendMode::Normal
-                && appearance.offset_x == 0
-                && appearance.offset_y == 0
-            {
-                return self.paint_round_tiles(
-                    &mut stroke.before,
-                    &mut stroke.coverage,
-                    index,
-                    point,
-                    profile,
-                    (x0, y0, x1, y1),
-                    stroke.color_sample,
-                    erase,
-                    stroke.brush.mode == BrushMode::Erase,
-                    flow,
-                    capped.then_some((pressure_opacity.unwrap_or(1.), stroke.brush.opacity)),
-                    |coverage, x, y| match &texture_dab {
-                        Some(t) if paper_texture => (coverage, t.coverage(x, y)),
-                        Some(t) => (t.apply(coverage, x, y), 1.),
-                        None => (coverage, 1.),
-                    },
-                );
-            }
-        }
         // Tip textures can add coverage outside the round silhouette.
         let round = round.filter(|_| !TEXTURED);
         let solid = skip_saturated
@@ -2858,7 +3105,12 @@ impl Document {
                                 continue;
                             }
                         }
-                        let mut coverage = if IMAGED {
+                        let mut coverage = if let Some(sample) = &gpu_tip {
+                            sample(
+                                x as f64 + 0.5 + f64::from(appearance.offset_x),
+                                y as f64 + 0.5 + f64::from(appearance.offset_y),
+                            )
+                        } else if IMAGED {
                             mask_dab
                                 .as_ref()
                                 .expect("compiled image dab")

@@ -92,3 +92,70 @@ fn secondary_paging_failure_rolls_back_pixels_history_and_field() {
     doc.end_stroke().unwrap();
     assert_eq!(doc.history_depth().0, history.0 + 1);
 }
+
+#[test]
+fn large_dual_tiles_match_reference() {
+    for mode in [
+        BrushMode::Paint,
+        BrushMode::Erase,
+        BrushMode::Smudge {
+            all_layers: false,
+            finger_painting: false,
+            pressure_strength: false,
+        },
+    ] {
+        let render = |reference| {
+            let mut doc = Document::new(260, 224).unwrap();
+            let mut point = InputPoint::new(112., 96., 1.);
+            doc.begin_stroke(
+                Brush {
+                    radius: 52.,
+                    color: Pixel::WHITE,
+                    ..Default::default()
+                },
+                point,
+            )
+            .unwrap();
+            doc.end_stroke().unwrap();
+            doc.reference_round_path = reference;
+            let tip = BrushTip {
+                hardness: 0.,
+                pressure_flow: false,
+                pressure_size: false,
+                ..Default::default()
+            };
+            let mut def = definition();
+            def.brush.mode = mode;
+            def.brush.radius = 2500.;
+            def.brush.spacing = 0.02;
+            def.tip = tip;
+            def.dual = DualBrush::new(
+                true,
+                DualMode::Multiply,
+                SecondaryTip::new(128., tip, None, BrushDynamics::default()).unwrap(),
+            );
+            if mode == BrushMode::Paint {
+                def.airbrush = crate::Airbrush::new(true, 50.).unwrap();
+            }
+            doc.begin_brush_stroke(def, point).unwrap();
+            point.timestamp_ns = 60_000_000;
+            if mode == BrushMode::Paint {
+                doc.airbrush_tick(point).unwrap();
+            }
+            point.x += 51.;
+            point.timestamp_ns += 30_000_000;
+            doc.stroke_to(point).unwrap();
+            doc.end_stroke().unwrap();
+            doc
+        };
+        let fast = render(false);
+        let slow = render(true);
+        assert_eq!(fast.layers[0].tiles.len(), slow.layers[0].tiles.len());
+        for (key, tile) in &fast.layers[0].tiles {
+            assert!(
+                tile.try_pixels().unwrap() == slow.layers[0].tiles[key].try_pixels().unwrap(),
+                "{mode:?}"
+            );
+        }
+    }
+}

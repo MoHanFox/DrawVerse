@@ -57,12 +57,12 @@ ColumnLayout {
     }
     function dualNominalDiameter() {
         const size=dualModule("sizing")
-        return size.mode!=="relative"?dual.diameter:Math.max(1,Math.min(2000,size.model==="relative-ratio-v1"?library.radius*2*size.diameterRatio:library.radius*2+size.diameterOffset))
+        return size.mode!=="relative"?dual.diameter:Math.max(1,Math.min(library.maxDiameter,size.model==="relative-ratio-v1"?library.radius*2*size.diameterRatio:library.radius*2+size.diameterOffset))
     }
     function setDualSizeMode(index) {
         let data=Object.assign({},dual),old=dualModule("sizing"),size=Object.assign({},old)
         if(index===1)size={model:"relative-ratio-v1",mode:"relative",diameterRatio:old.model==="relative-ratio-v1"?old.diameterRatio:dualNominalDiameter()/(library.radius*2),widthRule:old.widthRule}
-        else if(index===2)size={model:"relative-size-v1",mode:"relative",diameterOffset:old.model==="relative-size-v1"?old.diameterOffset:Math.max(-511,Math.min(511,dualNominalDiameter()-library.radius*2)),widthRule:old.widthRule}
+        else if(index===2)size={model:"relative-size-v1",mode:"relative",diameterOffset:old.model==="relative-size-v1"?old.diameterOffset:Math.max(1-library.maxDiameter,Math.min(library.maxDiameter-1,dualNominalDiameter()-library.radius*2)),widthRule:old.widthRule}
         else size.mode="independent"
         data.sizing=size;return library.setDualBrush(data)
     }
@@ -255,10 +255,10 @@ ColumnLayout {
                     RowLayout {
                         Layout.fillWidth:true
                         Label {id:sizeCaption; text:"大小";font.pixelSize:10;color:Theme.text;Layout.fillWidth:true}
-                        CompactSpinBox {scrubLabel: sizeCaption; objectName:"settingsBrushSize";implicitWidth:68;implicitHeight:20;editable:true;from:1;to:2000;value:Math.round(brushSizeSlider.pressed?brushSizeSlider.editedValue:root.library.radius*2);onValueModified:root.library.radius=value/2}
+                        CompactSpinBox {scrubLabel: sizeCaption; objectName:"settingsBrushSize";implicitWidth:68;implicitHeight:20;editable:true;from:1;to:root.library.maxDiameter;value:Math.round(brushSizeSlider.pressed?brushSizeSlider.editedValue:root.library.radius*2);onValueModified:root.library.radius=value/2}
                         Label {text:"px";font.pixelSize:9;color:Theme.muted}
                     }
-                    MappedSlider {id: brushSizeSlider;objectName:"settingsBrushSizeSlider";Layout.fillWidth:true;from:1;to:2000;exponential:true;value:root.library.radius*2;onMoved:root.library.radius=editedValue/2}
+                    MappedSlider {id: brushSizeSlider;objectName:"settingsBrushSizeSlider";Layout.fillWidth:true;from:1;to:root.library.maxDiameter;exponential:true;value:root.library.radius*2;onMoved:root.library.radius=editedValue/2}
                     TipField {enabled:!root.library.maskResource.length;title:"硬度";field:"hardness";from:0;to:100;factor:100;unit:"%";help:"实心中心占笔尖半径的比例；降低后形成柔软边缘。"}
                     BrushTipShapeControl {
                         objectName:"settingsBrushTipShape"
@@ -377,7 +377,7 @@ CompactComboBox {objectName:"settingsDualMode";Layout.fillWidth:true;readonly pr
                         }
                         Label {text:root.library.dualSourceName?"已复制笔尖和纹理，可调整下列设置。":"选择一个笔刷作为第二笔尖。";color:Theme.muted;font.pixelSize:9;wrapMode:Text.WordWrap;Layout.fillWidth:true}
                         ColumnLayout {visible:root.library.dualSourceName.length>0;Layout.fillWidth:true;spacing:5
-                            DualField {prefix:"settingsExistingDual";decimals:0;title:"大小";field:"diameter";from:1;to:2000;factor:1;unit:"px"}
+                            DualField {prefix:"settingsExistingDual";decimals:0;title:"大小";field:"diameter";from:1;to:root.library.maxDiameter;factor:1;unit:"px"}
                             DualField {prefix:"settingsExistingDual";decimals:0;title:"间距";field:"spacing";from:1;to:1000}
                             CompactCheckBox {objectName:"settingsExistingDualScatterEnabled";text:"启用散布";checked:root.dualModule("scatterDynamics").enabled;onToggled:root.setDualField("enabled",checked,"scatterDynamics")}
                             DualField {prefix:"settingsExistingDual";decimals:0;title:"散布";field:"amount";module:"scatterDynamics";to:1000}
@@ -398,9 +398,9 @@ CompactComboBox {objectName:"settingsDualMode";Layout.fillWidth:true;readonly pr
                         Label {visible:PaintClient.brushImportMessage.length>0;text:PaintClient.brushImportMessage;Layout.fillWidth:true;wrapMode:Text.WordWrap;color:Theme.muted;font.pixelSize:9}
                         Label {objectName:"settingsDualSizeModeLabel";text:"尺寸方式";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
                         CompactComboBox {objectName:"settingsDualSizeMode";Layout.fillWidth:true;model:["独立尺寸","相对主笔百分比","旧版像素偏移"];currentIndex:root.dualModule("sizing").mode!=="relative"?0:root.dualModule("sizing").model==="relative-ratio-v1"?1:2;onActivated:root.setDualSizeMode(currentIndex);tooltip:"百分比随主笔大小缩放；旧版像素偏移保持原文件语义。"}
-                        DualField {title:"大小";field:"diameter";from:1;to:2000;factor:1;unit:"px";visible:root.dualModule("sizing").mode!=="relative"}
-                        DualField {title:"直径偏移";field:"diameterOffset";module:"sizing";from:-511;to:511;factor:1;unit:"px";visible:root.dualModule("sizing").mode==="relative" && root.dualModule("sizing").model==="relative-size-v1"}
-                        ParameterSlider {title:"相对大小";sliderName:"settingsDualRatio";visible:root.dualModule("sizing").model==="relative-ratio-v1" && root.dualModule("sizing").mode==="relative";from:1;to:200000;sliderTo:400;decimals:0;unit:"%";value:root.dualModule("sizing").diameterRatio*100;onCommitted:value=>root.setDualField("diameterRatio",value/100,"sizing");tooltip:"主笔大小的百分比；输入框可输入超出滑条范围的比例。"}
+                        DualField {title:"大小";field:"diameter";from:1;to:root.library.maxDiameter;factor:1;unit:"px";visible:root.dualModule("sizing").mode!=="relative"}
+                        DualField {title:"直径偏移";field:"diameterOffset";module:"sizing";from:1-root.library.maxDiameter;to:root.library.maxDiameter-1;factor:1;unit:"px";visible:root.dualModule("sizing").mode==="relative" && root.dualModule("sizing").model==="relative-size-v1"}
+                        ParameterSlider {title:"相对大小";sliderName:"settingsDualRatio";visible:root.dualModule("sizing").model==="relative-ratio-v1" && root.dualModule("sizing").mode==="relative";from:100/root.library.maxDiameter;to:root.library.maxDiameter*100;sliderTo:400;decimals:2;unit:"%";value:root.dualModule("sizing").diameterRatio*100;onCommitted:value=>root.setDualField("diameterRatio",value/100,"sizing");tooltip:"主笔大小的百分比；输入框可输入超出滑条范围的比例。"}
                         Label {objectName:"settingsDualWidthRuleLabel";text:"相对尺寸响应";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true;visible:root.dualModule("sizing").mode==="relative"}
                         CompactComboBox {objectName:"settingsDualWidthRule";Layout.fillWidth:true;visible:root.dualModule("sizing").mode==="relative";model:["跟随尺寸压感","固定描边宽度"];currentIndex:root.dualModule("sizing").widthRule==="fixed-width"?1:0;onActivated:root.setDualField("widthRule",currentIndex===1?"fixed-width":"follow-pressure","sizing");tooltip:"固定宽度先计算主笔实际尺寸再加偏移，不重复执行第二大小压感和大小抖动；旧配置仍保留。"}
                         Label {objectName:"settingsDualEffectiveSize";text:"标称直径："+root.dualNominalDiameter().toFixed(1)+" px";Layout.fillWidth:true;wrapMode:Text.WordWrap;color:Theme.muted;font.pixelSize:9}
@@ -614,7 +614,7 @@ CompactComboBox {objectName:"settingsDualMode";Layout.fillWidth:true;readonly pr
                             onActivated:{root.choosingOutlineTexture=currentIndex===2;if(currentIndex===0)root.setOutlineField("source",{model:"self-brush"});else if(currentIndex===1)root.library.usePresetAsOutline(root.library.selectedId)}}
                         CompactComboBox {objectName:"settingsOutlinePreset";visible:root.outline.source.model==="existing-brush";Layout.fillWidth:true;model:root.library.presetRows();textRole:"name";currentIndex:-1;displayText:"选择笔刷并捕获快照";onActivated:{if(currentIndex>=0)root.library.usePresetAsOutline(model[currentIndex].id);currentIndex=-1}}
                         ColumnLayout {visible:root.outline.source.model==="existing-brush";Layout.fillWidth:true
-                            ParameterSlider {title:"大小";sliderName:"settingsOutlineBrushSize";from:1;to:2000;decimals:0;unit:"px";value:root.outline.source.brush?.diameter||24;onCommitted:value=>root.setOutlineBrush("diameter",value)}
+                            ParameterSlider {title:"大小";sliderName:"settingsOutlineBrushSize";from:1;to:root.library.maxDiameter;decimals:0;unit:"px";value:root.outline.source.brush?.diameter||24;onCommitted:value=>root.setOutlineBrush("diameter",value)}
                         }
                         ColumnLayout {visible:root.choosingOutlineTexture || root.outline.source.model==="texture" || root.outline.source.model==="self-brush";Layout.fillWidth:true
                             BrushResourcePicker {objectName:"settingsOutlineTexturePicker";Layout.fillWidth:true;resource:root.outline.source.texture?.resource||"";resourceRole:root.outline.source.model==="self-brush" && !root.choosingOutlineTexture?4:3;showActions:true;importName:"importOutlineTexture";resetName:"resetOutlineTexture";onImportRequested:{outlineTextureDialog.selfBrush=root.outline.source.model==="self-brush" && !root.choosingOutlineTexture;outlineTextureDialog.open()} onResetRequested:{root.choosingOutlineTexture=root.outline.source.model==="texture" || root.choosingOutlineTexture;root.setOutlineField("source",{model:"self-brush"})}}

@@ -993,7 +993,7 @@ public:
             if(m_brushQueue.isEmpty())return;
             m_brushJob=m_brushQueue.takeFirst().toMap();m_brushRequest=0;m_brushClock.restart();
             const auto tip=m_brushJob.value("tip").toMap();const auto dual=tip.value("dualBrush").toMap();const bool dualActive=dual.value("enabled").toBool();const bool wetActive=tip.value("wetMix").toMap().value("enabled").toBool();
-            const double primary=std::clamp(tip.value("presetRadius",24.).toDouble(),.5,1000.);const auto sizing=dual.value("sizing").toMap();const double secondary=sizing.value("mode").toString()=="relative"?std::clamp((sizing.value("model").toString()=="relative-ratio-v1"?primary*sizing.value("diameterRatio").toDouble():primary+sizing.value("diameterOffset").toDouble()/2.),.5,1000.):dual.value("diameter",24.).toDouble()/2.;
+            const double primary=std::clamp(tip.value("presetRadius",24.).toDouble(),.5,BrushLibrary::MaxRadius);const auto sizing=dual.value("sizing").toMap();const double secondary=sizing.value("mode").toString()=="relative"?std::clamp((sizing.value("model").toString()=="relative-ratio-v1"?primary*sizing.value("diameterRatio").toDouble():primary+sizing.value("diameterOffset").toDouble()/2.),.5,BrushLibrary::MaxRadius):dual.value("diameter",24.).toDouble()/2.;
             m_brushPreviewScale=dualActive?std::max(1.,std::max(primary,secondary)/8.4):1.;
             const double mainDiameter=primary*2.*(tip.value("maskResource").toString().isEmpty()?1.:std::sqrt(2.))+2.;
             const double childDiameter=secondary*2.*(dual.value("resource").toString().isEmpty()?1.:std::sqrt(2.))+2.;
@@ -1669,7 +1669,7 @@ bool PaintCoreClient::submit(int type, const InputSample &sample, quint64 id, co
             if(status==PAINT_OK){
                 m_strokeBasePose={false,m_radius,m_brushLibrary->angle(),m_brushLibrary->roundness()};
                 m_strokeOutlineResource=m_brushLibrary->maskResource();m_strokeOutlinePath=m_brushOutlinePath;m_strokeOutlineReady=m_brushOutlineReady;
-                m_strokeSecondOutlineResource=m_secondOutlineResource;m_strokeSecondOutlinePath=m_secondOutlinePath;m_strokeSecondOutlineReady=m_secondOutlineReady;requestBrushOutlines(false);
+                m_strokeSecondOutlineResource=m_secondOutlineResource;m_strokeSecondOutlinePath=m_secondOutlinePath;m_strokeSecondOutlineReady=m_secondOutlineReady;
                 if(!m_strokePose)paint_brush_pose_create(&m_strokePose);
                 m_strokePoseBound=m_strokePose && paint_brush_pose_bind_prepared(m_strokePose,m_brushCatalogConnection->library,m_brushCatalogConnection->preparation,reinterpret_cast<const uint8_t*>(presetId.constData()),quint64(presetId.size()),request.radius)==PAINT_OK;
             }
@@ -1680,6 +1680,7 @@ bool PaintCoreClient::submit(int type, const InputSample &sample, quint64 id, co
         if ((type == Move || type == AirbrushTick || type == End) && (status == PAINT_LIMIT_EXCEEDED || status == PAINT_CANCELLED)) m_dropStroke = true;
         showError(error); return false;
     }
+    if(type==Begin)requestBrushOutlines(false);
     if(type==Properties || type==Begin || type==End)observeInteractiveEdit();
     if(type==Undo || type==Redo)observeInteractiveEdit(sequence);
     if(type==End && m_strokeColor.isValid())m_pendingStrokeColors.insert(sequence,m_strokeColor);
@@ -1690,7 +1691,8 @@ bool PaintCoreClient::submit(int type, const InputSample &sample, quint64 id, co
         // the next metadata poll. Failed/no-op commands are reconciled by the actor.
         m_pendingMutation = sequence;
         if(type!=End) m_pendingLayer=sequence;
-        m_modified = true; emit stateChanged();
+        m_modified = true;
+        if(type!=End)emit stateChanged(); // endStroke publishes after resetting the cursor.
     }
     return true;
 }
@@ -1701,6 +1703,8 @@ void PaintCoreClient::requestBrushOutlines(bool updateImages) {
     const auto add=[&](const QString &id,bool ready){if(!id.isEmpty() && !ready && !identities.contains(id))identities.append(id);};
     add(m_outlineResource,m_brushOutlineReady || !m_brushOutlineMessage.isEmpty());if(m_brushLibrary->cursorComposite())add(m_secondOutlineResource,m_secondOutlineReady || !m_secondOutlineMessage.isEmpty());
     if(m_drawing){add(m_strokeOutlineResource,m_strokeOutlineReady);if(m_brushLibrary->cursorComposite())add(m_strokeSecondOutlineResource,m_strokeSecondOutlineReady);}
+    if(identities.isEmpty() && m_outlineDemand.isEmpty())return;
+    m_outlineDemand=identities;
     QMetaObject::invokeMethod(m_worker,[worker=m_worker,identities]{worker->queueBrushOutlines(identities);},Qt::QueuedConnection);
 }
 void PaintCoreClient::requestBrushCursorImages() {
@@ -1712,6 +1716,12 @@ void PaintCoreClient::requestBrushCursorImages() {
         const auto dual=m_brushLibrary->dualBrush();
         if(m_brushLibrary->cursorComposite() && !m_eraser && (!m_smudgeTool || m_smudgeFingerPainting) && dual.value("enabled").toBool())add(m_secondOutlineResource);
         if(m_drawing){add(m_strokeOutlineResource);if(m_brushLibrary->cursorComposite() && m_strokeSecondImageEligible)add(m_strokeSecondOutlineResource);}
+    }
+    // The worker already retries busy images. Binding a stroke can change which
+    // cached image is displayed without changing the set of required resources.
+    if(demand==m_cursorImageDemand){
+        if(!demand.isEmpty())emit brushCursorImageChanged();
+        return;
     }
     m_cursorImageDemand=demand;
     for(auto i=m_cursorImages.begin();i!=m_cursorImages.end();)if(!demand.contains(i.key()))i=m_cursorImages.erase(i);else ++i;

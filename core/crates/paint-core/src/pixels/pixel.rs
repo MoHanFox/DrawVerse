@@ -23,6 +23,9 @@ impl Pixel {
         Ok(Self([rgba[0] * a, rgba[1] * a, rgba[2] * a, a]))
     }
 
+    pub(crate) fn from_device(rgba:[f32;4])->Self {
+        Self(rgba)
+    }
     pub fn components(self) -> [f32; 4] {
         self.0
     }

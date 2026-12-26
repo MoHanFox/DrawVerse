@@ -107,7 +107,7 @@ fn fixed_width_uses_actual_primary_pressure_and_ignores_second_size_response() {
 }
 #[test]
 fn sizing_rejects_invalid_offsets_and_retains_inactive_options() {
-    for offset in [f32::NAN, f32::INFINITY, -511.01, 511.01] {
+    for offset in [f32::NAN, f32::INFINITY, -4999.01, 4999.01] {
         assert!(
             DualSizing::new(DualSizeMode::Relative, offset, DualWidthRule::FixedWidth).is_err()
         );
@@ -142,7 +142,7 @@ fn fixed_independent_path_is_split_invariant_with_primary_size_jitter() {
 #[test]
 fn ratio_sizes_match_explicit_geometry_pressure_paths_and_legacy_stays_distinct() {
     for path in [false, true] {
-        for ratio in [0.0005, 0.25, 1., 3., 2000.] {
+        for ratio in [0.0002, 0.25, 1., 3., 5000.] {
             for fixed in [false, true] {
                 for pressure in [0.25, 1.] {
                     let rule = if fixed {
@@ -186,7 +186,7 @@ fn ratio_sizes_match_explicit_geometry_pressure_paths_and_legacy_stays_distinct(
             }
         }
     }
-    for bad in [f32::NAN, 0., -1., 2000.25] {
+    for bad in [f32::NAN, 0., -1., 5000.25] {
         assert!(
             DualSizing::new_ratio(DualSizeMode::Relative, bad, DualWidthRule::FollowPressure)
                 .is_err()

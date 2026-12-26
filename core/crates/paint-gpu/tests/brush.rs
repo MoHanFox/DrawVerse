@@ -1,0 +1,340 @@
+use paint_core::*;
+use paint_gpu::Gpu;
+use std::sync::Arc;
+#[test]
+fn raster_tools() {
+    if paint_gpu::hardware().is_empty() {
+        return;
+    }
+    let gpu = Arc::new(Gpu::open("auto").unwrap());
+    for mode in [
+        BrushMode::Paint,
+        BrushMode::Erase,
+        BrushMode::Smudge {
+            all_layers: false,
+            finger_painting: false,
+            pressure_strength: false,
+        },
+        BrushMode::Smudge {
+            all_layers: false,
+            finger_painting: true,
+            pressure_strength: false,
+        },
+    ] {
+        for image in [false, true] {
+            let mut reference = vec![];
+            for accelerated in [false, true] {
+                let mut d = Document::new(420, 320).unwrap();
+                if matches!(
+                    mode,
+                    BrushMode::Smudge {
+                        finger_painting: true,
+                        ..
+                    }
+                ) {
+                    d.initialize_white_background().unwrap();
+                }
+                let start = InputPoint::new(178., 143., 1.);
+                d.begin_stroke(
+                    Brush {
+                        radius: 55.,
+                        color: if image {
+                            Pixel::from_straight([0.12, 0.52, 0.86, 0.7]).unwrap()
+                        } else {
+                            Pixel::WHITE
+                        },
+                        ..Default::default()
+                    },
+                    start,
+                )
+                .unwrap();
+                d.end_stroke().unwrap();
+                if image && matches!(mode, BrushMode::Smudge { .. }) {
+                    let shape = SelectionShape::polygon(
+                        vec![[20., 30.], [380., 64.], [160., 296.]],
+                        true,
+                        3.,
+                    )
+                    .unwrap();
+                    d.set_selection(
+                        Selection::default()
+                            .apply(shape, SelectionOperation::Replace, 420, 320)
+                            .unwrap(),
+                    )
+                    .unwrap();
+                }
+                if accelerated {
+                    d.set_compute_executor(gpu.clone()).unwrap();
+                }
+                let before = gpu.submissions();
+                let batches = gpu.brush_stats().0;
+                let tip = BrushTip {
+                    hardness: 0.,
+                    pressure_size: false,
+                    pressure_flow: false,
+                    ..Default::default()
+                };
+                d.begin_brush_stroke(
+                    BrushDefinition {
+                        brush: Brush {
+                            mode,
+                            radius: match mode {
+                                BrushMode::Paint => 160.,
+                                BrushMode::Erase => 168.,
+                                _ => 200.,
+                            },
+                            spacing: 0.125,
+                            ..Default::default()
+                        },
+                        tip,
+                        mask: image.then(|| {
+                            Arc::new(BrushMask::new(3, 2, vec![0, 50, 150, 255, 100, 90]).unwrap())
+                        }),
+                        ..Default::default()
+                    },
+                    start,
+                )
+                .unwrap();
+                d.stroke_to(InputPoint::new(218., 143., 1.)).unwrap();
+                if matches!(mode, BrushMode::Smudge { .. }) {
+                    d.stroke_to(InputPoint::new(131.25, 177.75, 1.)).unwrap();
+                }
+                d.end_stroke().unwrap();
+                let actual: Vec<_> = (0..320)
+                    .flat_map(|y| (0..420).map(move |x| (x, y)))
+                    .map(|(x, y)| d.pixel(x, y).components())
+                    .collect();
+                if accelerated {
+                    assert!(gpu.submissions() > before);
+                    if matches!(mode, BrushMode::Smudge { .. }) || mode == BrushMode::Paint {
+                        assert!(gpu.brush_stats().0 > batches);
+                    }
+                    eprintln!("{mode:?} submissions {}", gpu.submissions() - before);
+                    let error = actual
+                        .iter()
+                        .flatten()
+                        .zip(reference.iter().flatten())
+                        .map(|(a, b): (&f32, &f32)| (a - b).abs())
+                        .fold(0f32, f32::max);
+                    eprintln!("max error {error}");
+                    assert!(error < 0.0001);
+                    assert!(d.undo().unwrap());
+                } else {
+                    reference = actual;
+                }
+            }
+        }
+    }
+    assert!(gpu.submissions() > 0);
+}
+#[test]
+#[ignore = "manual large textured brush timing"]
+fn textured_soft_tool_timing() {
+    use paint_core::{
+        BrushDefinition, BrushMask, BrushTexture, BrushTip, TextureResource, TextureSettings,
+        TextureSpace,
+    };
+    use std::time::Instant;
+    for mode in [
+        BrushMode::Paint,
+        BrushMode::Erase,
+        BrushMode::Smudge {
+            all_layers: false,
+            finger_painting: false,
+            pressure_strength: false,
+        },
+    ] {
+        let gpu = Arc::new(paint_gpu::Accelerated::new("auto"));
+        let mut baseline: Option<Vec<Pixel>> = None;
+        let radius = if std::env::var_os("DV_TEST_5000").is_some() {
+            2500.
+        } else {
+            1000.
+        };
+        let step_px = f64::from(radius) * 0.14;
+        for reference in [true, false] {
+            let mut doc = Document::with_options(
+                8888,
+                6666,
+                DocumentOptions {
+                    max_resident_tiles: 32768,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            if mode != BrushMode::Paint {
+                doc.begin_stroke(
+                    Brush {
+                        radius,
+                        color: Pixel::WHITE,
+                        ..Default::default()
+                    },
+                    InputPoint::new(4444., 3333., 1.),
+                )
+                .unwrap();
+                doc.end_stroke().unwrap();
+            }
+            if !reference {
+                doc.set_compute_executor(gpu.clone()).unwrap();
+            }
+            let brush = BrushDefinition {
+                brush: Brush {
+                    mode,
+                    radius,
+                    spacing: 0.14,
+                    opacity: 1.,
+                    ..Default::default()
+                },
+                tip: BrushTip {
+                    pressure_size: false,
+                    pressure_flow: false,
+                    hardness: 0.,
+                    ..Default::default()
+                },
+                mask: std::env::var_os("DV_TEST_IMAGE_TIP").map(|_| {
+                    Arc::new(
+                        BrushMask::new(
+                            1024,
+                            1024,
+                            (0..1024 * 1024)
+                                .map(|i| ((i % 1024 + i / 1024) / 8) as u8)
+                                .collect(),
+                        )
+                        .unwrap(),
+                    )
+                }),
+                texture: BrushTexture::new(
+                    true,
+                    TextureSettings::new(TextureSpace::Document, 1., 0., 1., false, 0., 0.)
+                        .unwrap(),
+                    Some(Arc::new(TextureResource::new(Arc::new(
+                        if std::env::var_os("DV_TEST_LARGE_PAPER").is_some() {
+                            BrushMask::new(
+                                1024,
+                                1024,
+                                (0..1024 * 1024u32)
+                                    .map(|i| i.wrapping_mul(2654435761).rotate_left(9) as u8)
+                                    .collect(),
+                            )
+                            .unwrap()
+                        } else {
+                            BrushMask::new(2, 2, vec![0, 85, 170, 255]).unwrap()
+                        },
+                    )))),
+                )
+                .unwrap(),
+                ..Default::default()
+            };
+            let start = Instant::now();
+            doc.begin_brush_stroke(brush, InputPoint::new(4444., 3333., 1.))
+                .unwrap();
+            let down = start.elapsed();
+            doc.stroke_to(InputPoint::new(4444. + step_px, 3333., 1.))
+                .unwrap();
+            let elapsed = start.elapsed();
+            let cont = Instant::now();
+            for step in 1..=4 {
+                doc.stroke_to(InputPoint::new(
+                    4444. + step_px * (1 + step) as f64,
+                    3333.,
+                    1.,
+                ))
+                .unwrap();
+            }
+            let avg = cont.elapsed() / 4;
+            let read = Instant::now();
+            let samples: Vec<_> = (2000..4800)
+                .step_by(64)
+                .flat_map(|y| (2800..6100).step_by(64).map(move |x| (x, y)))
+                .map(|(x, y)| doc.pixel(x, y))
+                .collect();
+            let read_time = read.elapsed();
+            assert!(doc.end_stroke().unwrap());
+            assert!(doc.undo().unwrap());
+            assert!(doc.redo().unwrap());
+            let restored: Vec<_> = (2000..4800)
+                .step_by(64)
+                .flat_map(|y| (2800..6100).step_by(64).map(move |x| (x, y)))
+                .map(|(x, y)| doc.pixel(x, y))
+                .collect();
+            assert_eq!(samples, restored);
+            if reference {
+                baseline = Some(samples);
+            } else {
+                let error = samples
+                    .iter()
+                    .zip(baseline.as_ref().unwrap())
+                    .flat_map(|(p, q)| {
+                        p.components()
+                            .into_iter()
+                            .zip(q.components())
+                            .map(|(a, b)| (a - b).abs())
+                    })
+                    .fold(0f32, f32::max);
+                assert!(error < 0.0001, "{mode:?} deviation {error}");
+                assert!(gpu.brush_stats().1 > 0);
+            }
+            eprintln!("{mode:?} cpu={reference} down={down:?} elapsed={elapsed:?} avg={avg:?} read={read_time:?} cache={:?}",gpu.brush_stats());
+        }
+    }
+}
+#[test]
+fn textured_airbrush_ticks() {
+    if paint_gpu::hardware().is_empty() {
+        return;
+    }
+    let gpu = Arc::new(Gpu::open("auto").unwrap());
+    let mut reference = Vec::new();
+    for accelerated in [false, true] {
+        let mut doc = Document::new(320, 320).unwrap();
+        if accelerated {
+            doc.set_compute_executor(gpu.clone()).unwrap();
+        }
+        let mut pt = InputPoint::new(160., 160., 1.);
+        doc.begin_brush_stroke(
+            BrushDefinition {
+                brush: Brush {
+                    radius: 160.,
+                    opacity: 0.6,
+                    ..Default::default()
+                },
+                tip: BrushTip {
+                    pressure_size: false,
+                    pressure_flow: false,
+                    hardness: 0.,
+                    ..Default::default()
+                },
+                airbrush: Airbrush::new(true, 50.).unwrap(),
+                texture: BrushTexture::new(
+                    true,
+                    TextureSettings::new(TextureSpace::Document, 1., 0., 1., false, 0., 0.)
+                        .unwrap(),
+                    Some(Arc::new(TextureResource::new(Arc::new(
+                        BrushMask::new(3, 2, vec![0, 51, 115, 130, 188, 255]).unwrap(),
+                    )))),
+                )
+                .unwrap(),
+                ..Default::default()
+            },
+            pt,
+        )
+        .unwrap();
+        let before = gpu.brush_stats().0;
+        pt.timestamp_ns = 60_000_000;
+        doc.airbrush_tick(pt).unwrap();
+        if accelerated {
+            assert!(gpu.brush_stats().0 > before);
+        }
+        doc.end_stroke().unwrap();
+        let samples: Vec<f32> = (0..320)
+            .flat_map(|x| doc.pixel(x, 159 + x % 2).components())
+            .collect();
+        if accelerated {
+            for (a, b) in samples.iter().zip(&reference) {
+                assert!((a - b).abs() < 0.0001, "{a} vs {b}");
+            }
+        } else {
+            reference = samples;
+        }
+    }
+}

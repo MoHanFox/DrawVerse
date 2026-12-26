@@ -32,7 +32,7 @@ manifest 的 `groups` 保持空数组；实际分组在可选 `organization` 的
 
 ## 双笔刷比例尺寸
 
-`dualBrush.sizing.model=relative-ratio-v1`采用`diameterRatio`（有限0.0005–2000倍），与旧`relative-size-v1/diameterOffset`互斥；保留mode和widthRule。比例对象即使关闭也完整保留。执行为主半径乘比例后钳制到0.5–1000；旧像素偏移不迁移或重解释。当前写出state38、behavior30及`dual-size-ratio`能力，VBR包版本继续1.0。
+`dualBrush.sizing.model=relative-ratio-v1`采用`diameterRatio`（有限0.0002–5000倍），与旧`relative-size-v1/diameterOffset`互斥；保留mode和widthRule。比例对象即使关闭也完整保留。执行为主半径乘比例后钳制到0.5–2500；旧像素偏移支持 −4999 至 4999 px，不迁移或重解释。当前写出state38、behavior30及`dual-size-ratio`能力，VBR包版本继续1.0。
 
 ## 起收笔相对长度
 

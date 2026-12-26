@@ -142,6 +142,9 @@ pub(crate) struct TipGeometry {
 }
 
 impl TipGeometry {
+    pub(crate) fn raster_axes(self) -> ([f32; 2], f32) {
+        ([self.cosine as f32, self.sine as f32], self.roundness)
+    }
     pub(crate) fn texture_dab(
         self,
         texture: &crate::brush_texture::CompiledTexture,
@@ -180,6 +183,18 @@ pub(crate) struct MaskDab<'a> {
     lod: (usize, usize, f32),
 }
 impl MaskDab<'_> {
+    pub(crate) fn raster_image(&self) -> Option<([f32; 2], [u32; 2], &[u8])> {
+        // Preserve trilinear minification on the reference path.
+        if self.lod.0 != 0 || self.lod.2 != 0. {
+            return None;
+        }
+        let (w, h) = self.mask.dimensions();
+        Some((
+            [self.rx as f32, self.ry as f32],
+            [w, h],
+            self.mask.coverage(),
+        ))
+    }
     #[inline]
     pub(crate) fn coverage(&self, dx: f64, dy: f64) -> f32 {
         let (x, y) = if self.sine == 0. && self.cosine == 1. {
@@ -190,6 +205,16 @@ impl MaskDab<'_> {
                 -dx * self.sine + dy * self.cosine,
             )
         };
+        if x.abs() >= self.rx + 0.5 || y.abs() >= self.ry + 0.5 {
+            return 0.;
+        }
+        if x.abs() < self.inner_x && y.abs() < self.inner_y {
+            return self.mask.sample(
+                x * self.inv_rx2 + 0.5,
+                y * self.inv_ry2 + 0.5,
+                self.lod,
+            );
+        }
         let edge_x = if x.abs() < self.inner_x {
             1.
         } else {
@@ -503,23 +528,23 @@ impl BrushProgram {
     }
     pub(crate) fn step(&self, brush: Brush) -> f64 {
         if matches!(brush.mode, crate::BrushMode::Smudge { .. }) {
-            // A large dry tip should not replay the entire footprint every
-            // two pixels. Respect tighter preset spacing, capping transport
-            // at seven percent of diameter to keep successive tips overlapping.
-            if brush.radius >= 64.
-                && !self.wet.enabled()
-                && self.dual.is_none()
-                && matches!(
-                    brush.mode,
-                    crate::BrushMode::Smudge {
-                        all_layers: false,
-                        ..
-                    }
-                )
-            {
+            // Replaying a 5000 px footprint every two pixels stalls the
+            // carrier. Keep wet, dual and composite pickup more closely
+            // spaced than dry transport, respecting tighter user spacing.
+            if brush.radius >= 64. {
+                let dense = self.wet.enabled()
+                    || self.dual.is_some()
+                    || matches!(
+                        brush.mode,
+                        crate::BrushMode::Smudge {
+                            all_layers: true,
+                            ..
+                        }
+                    );
+                let fraction = if dense { 0.08 } else { 0.14 };
                 return brush
                     .step()
-                    .min(f64::from(brush.radius * self.tip.roundness * 0.14))
+                    .min(f64::from(brush.radius * self.tip.roundness * fraction))
                     .max(0.25);
             }
             // Transport a continuous field rather than inherit the preset's stamp spacing.
@@ -597,7 +622,7 @@ impl BrushProgram {
         (geometry.roundness == 1.).then(|| self.procedural_shape(radius))
     }
 
-    fn procedural_shape(&self, radius: f64) -> (f64, f64) {
+    pub(crate) fn procedural_shape(&self, radius: f64) -> (f64, f64) {
         const SHAPE: [(f64, f64); 11] = [
             (0.00, 0.664),
             (0.14, 0.58),
@@ -632,8 +657,14 @@ impl BrushProgram {
                 geometry.sine.abs() * x + geometry.cosine.abs() * y,
             )
         } else {
-            let (_, shoulder) = self.procedural_shape(radius);
-            let reach = radius + 2.6 * shoulder;
+            let (core, shoulder) = self.procedural_shape(radius);
+            // Falloff starts at the solid core. Keep the legacy envelope for
+            // additive tip textures that can amplify faint tails.
+            let reach = if self.texture.as_ref().is_some_and(|t| !t.document_space()) {
+                radius + 2.6 * shoulder
+            } else {
+                (core + 2.6 * shoulder).max(radius)
+            };
             let y = reach * f64::from(geometry.roundness);
             (
                 geometry.cosine.abs() * reach + geometry.sine.abs() * y,
@@ -710,10 +741,6 @@ impl BrushProgram {
         (g * gradient).clamp(0., 1.) as f32
     }
 }
-
-
-
-
 
 #[cfg(test)]
 include!("tests/brush_program_standalone.rs");

@@ -147,7 +147,70 @@ pub struct BlurBlock<'a> {
     pub effect: Option<(u32, [f32; 4])>,
 }
 
+/// Rasterize pixel-centred tip coverage independently of document storage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TipGrid {
+    pub size: [u32; 2],
+    pub origin: [f32; 2],
+    pub rotation: [f32; 2],
+    pub profile: [f32; 2], // core/shoulder or image half-extents
+    pub aspect: f32,
+    pub image: [u32; 2],
+}
+
+/// Constant white source, stored directly in brush descriptors.
+pub const WHITE_SOURCE: u64 = u64::MAX-1;
+/// Immutable tile versions. Zero denotes the layer default or an empty ledger.
+pub struct StampTile {
+    pub taps: [u64;4],
+    pub xy: [u32; 2],
+    pub versions: [u64; 3], // current, base, accumulated coverage
+    pub next: [u64; 2],
+}
+#[derive(Clone, Copy)]
+pub struct Stamp<'a> {
+    pub selection: &'a [Option<Arc<[f32]>>],
+    pub white: [u32;2],
+    pub lock_alpha: bool,
+    pub finger: bool,
+    pub smudge: Option<([u32;2], [f64;2])>,
+    pub bounds: [u32; 4],
+    pub center: [f32; 2],
+    pub profile: [f32; 2],
+    pub color: Rgba,
+    pub flow: f32,
+    pub cap: Option<(f32, f32)>,
+    pub erase: bool,
+    pub image: [u32; 2],
+    pub rotation: [f32; 2],
+    pub mask: &'a [u8],
+    pub paper_depth: f32,
+    pub paper: &'a [f32],
+    pub period: [u32; 2],
+    pub compact: bool,
+}
+pub struct StampResult {
+    pub alpha: Option<Vec<f32>>,
+    pub color: Option<Vec<Rgba>>,
+    pub coverage: Option<Vec<f32>>,
+}
+
 pub trait Executor: Debug + Send + Sync {
+    fn stamp_supported(&self) -> bool {
+        false
+    }
+    fn stamp(
+        &self,
+        _stamp: &Stamp<'_>,
+        _tiles: &[StampTile],
+        _fetch: &dyn Fn(usize, usize) -> Option<Vec<Rgba>>,
+    ) -> Option<Vec<StampResult>> {
+        None
+    }
+
+    fn raster_tip(&self, _grid: TipGrid, _texels: &[u8]) -> Option<Arc<Vec<f32>>> {
+        None
+    }
     /// Return the interior only. None asks the caller to replay the original on CPU.
     fn blur(&self, _src: &[Rgba], _block: &BlurBlock<'_>) -> Option<Vec<Rgba>> {
         None

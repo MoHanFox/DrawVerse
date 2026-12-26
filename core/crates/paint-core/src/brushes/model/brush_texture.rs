@@ -565,17 +565,59 @@ impl CompiledTexture {
     }
 }
 impl TextureDab<'_> {
+    pub(crate) fn paper_depth(&self) -> f32 {
+        self.depth
+    }
+    // Integer-aligned document texture: cache one repeat of the complete
+    // adjustment before pressure-dependent depth, avoiding two divisions per canvas pixel.
+    pub(crate) fn paper_repeat(&self) -> Option<([u32; 2], Vec<f32>)> {
+        let w = self.period_x as usize;
+        let h = self.period_y as usize;
+        if w == 0
+            || h == 0
+            || w.saturating_mul(h) > 2048 * 2048
+            || w as f64 != self.period_x
+            || h as f64 != self.period_y
+            || self.sine != 0.
+            || self.cosine != 1.
+        {
+            return None;
+        }
+        // Aligned paper at native resolution needs no UV divisions or interpolation.
+        // Fold brightness/contrast and inversion into one byte lookup.
+        if self.mix == 0.
+            && self.lower.width as usize == w
+            && self.lower.height as usize == h
+            && self.origin_x == 0.
+            && self.origin_y == 0.
+        {
+            let lut: [f32; 256] = std::array::from_fn(|i| self.adjust((i as f64 / 255.) as f32));
+            let pixels = self.lower.bytes.iter().map(|&v| lut[v as usize]).collect();
+            return Some(([w as u32, h as u32], pixels));
+        }
+        let mut samples = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                samples.push(self.raw_sample(x as f64 + 0.5, y as f64 + 0.5));
+            }
+        }
+        Some(([w as u32, h as u32], samples))
+    }
+
     fn raw_sample(&self, x: f64, y: f64) -> f32 {
         let x = x - self.origin_x;
         let y = y - self.origin_y;
         let u = (x * self.cosine + y * self.sine) / self.period_x;
         let v = (-x * self.sine + y * self.cosine) / self.period_y;
         let a = self.lower.sample(u, v);
-        let mut value = if self.mix == 0. {
+        let value = if self.mix == 0. {
             a
         } else {
             a + (self.upper.sample(u, v) - a) * self.mix
         };
+        self.adjust(value)
+    }
+    fn adjust(&self, mut value: f32) -> f32 {
         if self.brightness != 0. {
             value = (value + self.brightness).clamp(0., 1.);
         }

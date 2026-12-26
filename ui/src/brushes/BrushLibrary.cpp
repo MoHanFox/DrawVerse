@@ -220,7 +220,7 @@ QVariantMap defaultDualSizing(){return {{"model","relative-size-v1"},{"mode","in
 bool dualHasRatio(const QVariantMap &dual){return dual.value("sizing").toMap().value("model").toString()=="relative-ratio-v1";}
 bool validDualSizing(const QJsonObject &data){
     if(data.size()!=4 || !QStringList{"relative-size-v1","relative-ratio-v1"}.contains(data.value("model").toString()) || !QStringList{"independent","relative"}.contains(data.value("mode").toString()) || !QStringList{"follow-pressure","fixed-width"}.contains(data.value("widthRule").toString()))return false;
-    const bool ratio=data.value("model").toString()=="relative-ratio-v1";const auto v=data.value(ratio?"diameterRatio":"diameterOffset");return v.isDouble() && std::isfinite(v.toDouble()) && v.toDouble()>=(ratio?.0005:-511) && v.toDouble()<=(ratio?2000:511);
+    const bool ratio=data.value("model").toString()=="relative-ratio-v1";const auto v=data.value(ratio?"diameterRatio":"diameterOffset");return v.isDouble() && std::isfinite(v.toDouble()) && v.toDouble()>=(ratio?1.0/BrushLibrary::MaxDiameter:1-BrushLibrary::MaxDiameter) && v.toDouble()<=(ratio?BrushLibrary::MaxDiameter:BrushLibrary::MaxDiameter-1);
 }
 QVariantMap defaultDual(){return {{"model","path-coverage-v1"},{"enabled",false},{"mode","multiply"},{"diameter",24.},{"spacing",.25},{"hardness",1.},{"roundness",1.},{"angle",0.},{"flow",1.},{"pressureSize",true},{"pressureFlow",true},{"resource",QVariant{}}};}
 bool extendedDualMode(const QString &mode){static const QSet<QString> modes={"colorBurn","linearBurn","colorDodge","linearDodge","overlay","softLight","hardLight","exclusion","hardMix","vividLight","linearLight","pinLight","divide","linearHeight"};return modes.contains(mode);}
@@ -237,7 +237,7 @@ bool validDual(const QJsonObject &data){
     if(!data.contains("spacing") || (model=="paired-dab-v1"?!spacing.isNull():model=="path-coverage-v1"?(!spacing.isDouble() || !std::isfinite(spacing.toDouble()) || spacing.toDouble()<.01 || spacing.toDouble()>1):true))return false;
     if(!supportedDualModes().contains(data.value("mode").toString()))return false;
     static const QRegularExpression identity("^[0-9a-f]{64}$");const auto resource=data.value("resource");if(!data.contains("resource") || (!resource.isNull() && (!resource.isString() || !identity.match(resource.toString()).hasMatch())))return false;
-    for(const auto &key:{"diameter","hardness","roundness","angle","flow"}){const auto v=data.value(key);const auto x=v.toDouble();const QString k(key);const double lo=k=="diameter"?1:k=="roundness"?.01:k=="angle"?-180:0;const double hi=k=="diameter"?2000:k=="angle"?180:1;if(!v.isDouble() || !std::isfinite(x) || x<lo || x>hi)return false;}
+    for(const auto &key:{"diameter","hardness","roundness","angle","flow"}){const auto v=data.value(key);const auto x=v.toDouble();const QString k(key);const double lo=k=="diameter"?1:k=="roundness"?.01:k=="angle"?-180:0;const double hi=k=="diameter"?BrushLibrary::MaxDiameter:k=="angle"?180:1;if(!v.isDouble() || !std::isfinite(x) || x<lo || x>hi)return false;}
     if(data.contains("pressureDynamics") && (!data.value("pressureDynamics").isObject() || data.value("pressureDynamics").toObject().contains("opacity") || !validPressure(data.value("pressureDynamics").toObject())))return false;
     if(data.contains("tipDynamics") && (!data.value("tipDynamics").isObject() || !validDevice(data.value("tipDynamics").toObject())))return false;
     if(data.contains("scatterDynamics") && (!data.value("scatterDynamics").isObject() || !validScatter(data.value("scatterDynamics").toObject())))return false;
@@ -624,7 +624,7 @@ void BrushLibrary::update(int field,qreal value) {
     if(!std::isfinite(value))return;
     auto &p=m_presets[index(m_selected)];
     qreal *target=nullptr;
-    switch(field){case 0:target=&p.radius;value=std::clamp(value,.5,1000.);break;
+    switch(field){case 0:target=&p.radius;value=std::clamp(value,.5,MaxRadius);break;
         case 1:target=&p.opacity;value=std::clamp(value,0.,1.);break;
         case 2:target=&p.spacing;value=std::clamp(value,.02,1.);break;
         case 3:target=&p.hardness;value=std::clamp(value,0.,1.);break;
@@ -755,7 +755,7 @@ bool BrushLibrary::restoreSourceBaseline(const QVariantMap &info) {
     const auto roundness=base.value("roundness").toDouble();
     const auto angle=base.value("angle").toDouble();
     const auto flow=base.value("flow").toDouble();
-    if(!std::isfinite(radius) || radius<.5 || radius>1000 || !std::isfinite(opacity) || opacity<0 || opacity>1 || !std::isfinite(spacing) || spacing<.02 || spacing>1 || !std::isfinite(hardness) || hardness<0 || hardness>1 || !std::isfinite(roundness) || roundness<.01 || roundness>1 || !std::isfinite(angle) || angle<-180 || angle>180 || !std::isfinite(flow) || flow<0 || flow>1)return false;
+    if(!std::isfinite(radius) || radius<.5 || radius>MaxRadius || !std::isfinite(opacity) || opacity<0 || opacity>1 || !std::isfinite(spacing) || spacing<.02 || spacing>1 || !std::isfinite(hardness) || hardness<0 || hardness>1 || !std::isfinite(roundness) || roundness<.01 || roundness>1 || !std::isfinite(angle) || angle<-180 || angle>180 || !std::isfinite(flow) || flow<0 || flow>1)return false;
     QVariantMap texture;
     if(!info.value("texture").isNull()) {
         if(info.value("texture").userType()!=QMetaType::QVariantMap)return false;
@@ -1852,7 +1852,7 @@ bool BrushLibrary::restoreObject(const QJsonObject &root,bool preserveSelection,
             restored.append(cached->preset);seen.insert(id);continue;
         }
         Preset b;b.id=id;b.name=p.value("name").toString();b.radius=p.value("radius").toDouble(std::numeric_limits<double>::quiet_NaN());b.opacity=p.value("opacity").toDouble(std::numeric_limits<double>::quiet_NaN());b.spacing=p.value("spacing").toDouble(std::numeric_limits<double>::quiet_NaN());
-        if(b.id.isEmpty() || b.id.size()>64 || seen.contains(b.id) || b.name.trimmed().isEmpty() || b.name.size()>80 || !std::isfinite(b.radius) || b.radius<.5 || b.radius>1000 || !std::isfinite(b.opacity) || b.opacity<0 || b.opacity>1 || !std::isfinite(b.spacing) || b.spacing<.02 || b.spacing>1)return false;
+        if(b.id.isEmpty() || b.id.size()>64 || seen.contains(b.id) || b.name.trimmed().isEmpty() || b.name.size()>80 || !std::isfinite(b.radius) || b.radius<.5 || b.radius>MaxRadius || !std::isfinite(b.opacity) || b.opacity<0 || b.opacity>1 || !std::isfinite(b.spacing) || b.spacing<.02 || b.spacing>1)return false;
         if(p.contains("maskResource")) {
             static const QRegularExpression identity("^[0-9a-f]{64}$");
             if(version<3 || !p.value("maskResource").isString() || !identity.match(p.value("maskResource").toString()).hasMatch())return false;
@@ -1900,7 +1900,7 @@ bool BrushLibrary::restoreObject(const QJsonObject &root,bool preserveSelection,
     if(root.contains("toolRadii")) {
         if(!root.value("toolRadii").isArray() || sizes.size()!=2)return false;
         brush=sizes[0].toDouble(std::numeric_limits<double>::quiet_NaN());eraser=sizes[1].toDouble(std::numeric_limits<double>::quiet_NaN());
-        if(!std::isfinite(brush) || !std::isfinite(eraser) || brush<.5 || brush>1000 || eraser<.5 || eraser>1000)return false;
+        if(!std::isfinite(brush) || !std::isfinite(eraser) || brush<.5 || brush>MaxRadius || eraser<.5 || eraser>MaxRadius)return false;
     }
     QStringList recent=m_recentColors;
     // Optional: older brush state has no recent colours and keeps the built-in defaults.

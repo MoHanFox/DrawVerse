@@ -260,6 +260,13 @@ impl Document {
         F: FnMut(f64, f64) -> Result<f32>,
     {
         let wet = stroke.wet.as_ref().expect("wet stroke");
+        // Four bilinear taps usually share one page. Hold only the most recent
+        // page during pickup, releasing it before loading another (even at budget 1).
+        let layer = self
+            .layer(stroke.layer)
+            .ok_or(Error::LayerNotFound(stroke.layer))?;
+        let mut cached_coord = None;
+        let mut cached_pixels = None;
         carrier.prepare_dab(geometry, |x, y| {
             let weight = coverage(x, y)?;
             if weight == 0. {
@@ -274,17 +281,34 @@ impl Document {
             let iy = sy.floor() as i64;
             let fx = (sx - ix as f64) as f32;
             let fy = (sy - iy as f64) as f32;
-            let sample = |x: i64, y: i64| -> Result<Pixel> {
+            let mut sample = |x: i64, y: i64| -> Result<Pixel> {
                 if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
                     return Ok(Pixel::TRANSPARENT);
                 }
                 if wet.all_layers {
                     self.try_pixel(x as u32, y as u32)
                 } else {
-                    let layer = self
-                        .layer(stroke.layer)
-                        .ok_or(Error::LayerNotFound(stroke.layer))?;
-                    let value = layer.canvas_pixel(x as u32, y as u32)?;
+                    let x = x - i64::from(layer.appearance.offset_x);
+                    let y = y - i64::from(layer.appearance.offset_y);
+                    let bound = i64::from(crate::MAX_DIMENSION) * 2;
+                    if !(-bound..bound).contains(&x) || !(-bound..bound).contains(&y) {
+                        return Err(Error::InvalidArgument("sample outside coordinate budget"));
+                    }
+                    let coord =
+                        TileCoord::from_signed(x.div_euclid(64) as i32, y.div_euclid(64) as i32);
+                    if cached_coord != Some(coord) {
+                        drop(cached_pixels.take());
+                        cached_pixels = layer
+                            .tiles
+                            .get(&coord)
+                            .map(|t| t.try_pixels())
+                            .transpose()?;
+                        cached_coord = Some(coord);
+                    }
+                    let value = match &cached_pixels {
+                        Some(data) => data[(y.rem_euclid(64) * 64 + x.rem_euclid(64)) as usize],
+                        None => layer.default_pixel(x, y),
+                    };
                     if layer.mask {
                         let visible = 1. - value.alpha();
                         // Mask coverage is display gray. The wet smudge carrier

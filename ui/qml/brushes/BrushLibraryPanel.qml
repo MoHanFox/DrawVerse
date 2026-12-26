@@ -216,10 +216,10 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth:true
         Label {id:valueCaption; text:"大小";color:Theme.text;font.pixelSize:Theme.controlSize;Layout.fillWidth:true}
-        CompactSpinBox {scrubLabel: valueCaption; objectName:"libraryBrushSize";from:1;to:2000;editable:true;implicitWidth:76;implicitHeight:20;value:Math.round(root.library.radius*2);onValueModified:root.library.radius=value/2}
+        CompactSpinBox {scrubLabel: valueCaption; objectName:"libraryBrushSize";from:1;to:root.library.maxDiameter;editable:true;implicitWidth:76;implicitHeight:20;value:Math.round(root.library.radius*2);onValueModified:root.library.radius=value/2}
         Label {text:"px";color:Theme.muted;font.pixelSize:Theme.captionSize}
     }
-    MappedSlider {objectName:"brushLibrarySizeSlider";Layout.fillWidth:true;from:1;to:2000;exponential:true;value:root.library.radius*2;onMoved:root.library.radius=editedValue/2}
+    MappedSlider {objectName:"brushLibrarySizeSlider";Layout.fillWidth:true;from:1;to:root.library.maxDiameter;exponential:true;value:root.library.radius*2;onMoved:root.library.radius=editedValue/2}
     component SectionRule: Rectangle {
         Layout.fillWidth: true
         Layout.preferredHeight: 1

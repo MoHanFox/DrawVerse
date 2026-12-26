@@ -116,7 +116,7 @@ impl PagePool {
                 state.backing = None;
             }
             state.pool = Arc::downgrade(self);
-            state.resident.is_some()
+            state.resident.is_some() || state.compact.is_some()
         };
         {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -226,6 +226,7 @@ impl PagePool {
             };
             {
                 let mut state = tile.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.expand();
                 match &state.resident {
                     Some(pixels) if Arc::strong_count(pixels) == 1 => {
                         if state.backing.is_none() {

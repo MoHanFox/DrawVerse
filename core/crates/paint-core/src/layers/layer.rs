@@ -244,10 +244,8 @@ impl Layer {
                 col.div_euclid(64) as i32,
                 y.div_euclid(64) as i32,
             )) {
-                let pixels = tile.try_pixels()?;
                 let start = (y.rem_euclid(64) * 64 + col.rem_euclid(64)) as usize;
-                row[(col - x) as usize..(stop - x) as usize]
-                    .copy_from_slice(&pixels[start..start + (stop - col) as usize]);
+                tile.copy_span(start,&mut row[(col-x) as usize..(stop-x) as usize])?;
             }
             col = stop;
         }

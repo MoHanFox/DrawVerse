@@ -31,7 +31,8 @@ impl DualSizing {
         diameter_offset: f32,
         width_rule: DualWidthRule,
     ) -> Result<Self> {
-        if !diameter_offset.is_finite() || !(-511. ..=511.).contains(&diameter_offset) {
+        let limit = crate::MAX_BRUSH_RADIUS * 2. - 1.;
+        if !diameter_offset.is_finite() || !(-limit..=limit).contains(&diameter_offset) {
             return Err(Error::InvalidArgument("secondary diameter offset"));
         }
         Ok(Self {
@@ -46,7 +47,8 @@ impl DualSizing {
         diameter_ratio: f32,
         width_rule: DualWidthRule,
     ) -> Result<Self> {
-        if !diameter_ratio.is_finite() || !(0.0005..=2000.).contains(&diameter_ratio) {
+        let limit = crate::MAX_BRUSH_RADIUS * 2.;
+        if !diameter_ratio.is_finite() || !(limit.recip()..=limit).contains(&diameter_ratio) {
             return Err(Error::InvalidArgument("secondary diameter ratio"));
         }
         Ok(Self {
@@ -614,6 +616,7 @@ impl CompiledDual {
                 y: center.y,
                 radius,
                 geometry,
+                profile: self.program.round_profile(radius, geometry).map(round_support),
                 mask,
                 texture: self.program.texture_dab(center, geometry),
                 texture_document_space: self
@@ -633,11 +636,17 @@ impl CompiledDual {
         }
     }
 }
+fn round_support(profile: (f64, f64)) -> ((f64, f64), f64) {
+    let outer = profile.0 + 8. * profile.1.max(0.25);
+    (profile, outer * outer)
+}
+
 struct SecondaryDab<'a> {
     x: f64,
     y: f64,
     radius: f64,
     geometry: TipGeometry,
+    profile: Option<((f64, f64), f64)>,
     mask: Option<MaskDab<'a>>,
     texture: Option<crate::brush_texture::TextureDab<'a>>,
     texture_document_space: bool,
@@ -666,6 +675,10 @@ impl DualDab<'_> {
         if factor != 1. {
             for dab in &mut self.dabs {
                 dab.radius *= f64::from(factor);
+                dab.profile = self
+                    .program
+                    .round_profile(dab.radius, dab.geometry)
+                    .map(round_support);
                 dab.mask = if dab.radius > 0. && self.program.has_mask() {
                     self.program
                         .mask_dab_with_geometry(dab.radius, dab.geometry)
@@ -701,6 +714,7 @@ impl DualDab<'_> {
         let (dx, dy) = dab.local(x, y);
         dab.geometry.normalized(dx, dy, dab.radius)
     }
+    #[inline]
     pub(crate) fn shape_coverage(&self, index: usize, x: f64, y: f64) -> f32 {
         let dab = &self.dabs[index];
         let (dx, dy) = dab.local(x, y);
@@ -708,6 +722,13 @@ impl DualDab<'_> {
             0.
         } else if let Some(mask) = &dab.mask {
             mask.coverage(dx, dy)
+        } else if let Some((profile, outer_squared)) = dab.profile {
+            // The round falloff is exactly zero beyond eight shoulder widths.
+            // Scattered secondary tips often miss most of the primary stamp.
+            if dx * dx + dy * dy > outer_squared {
+                return 0.;
+            }
+            crate::document::round_coverage(dx, dy, profile)
         } else {
             self.program
                 .procedural_coverage_with_geometry(dx, dy, dab.radius, dab.geometry)
@@ -725,17 +746,28 @@ impl DualDab<'_> {
             }
         })
     }
+    #[inline]
     pub fn coverage(&self, index: usize, x: f64, y: f64) -> f32 {
         self.shape_coverage(index, x, y) * self.flow
     }
+    #[inline]
     pub fn combine(&self, primary: f32, x: f64, y: f64) -> f32 {
         if primary == 0. {
             return 0.;
+        }
+        if self.flow == 0. {
+            return self.mode.combine(primary, 0.);
+        }
+        if self.dabs.len() == 1 {
+            return self.mode.combine(primary, self.coverage(0, x, y));
         }
         let mut coverage = 0.;
         for index in 0..self.dabs.len() {
             let amount = self.coverage(index, x, y);
             coverage += amount * (1. - coverage);
+            if coverage == 1. {
+                break;
+            }
         }
         self.mode.combine(primary, coverage)
     }

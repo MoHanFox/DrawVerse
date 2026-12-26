@@ -550,16 +550,16 @@ private slots:
     void maximumBrushDiameterPaintsAndPersistsWithNativePose() {
         QTemporaryDir temp;const auto path=temp.filePath("maximum.ini");PaintCoreClient client(nullptr,path);QTRY_VERIFY(client.ready());
         WorkspaceManager workspace(temp.filePath("layout.ini"));QQmlApplicationEngine engine;engine.rootContext()->setContextProperty("PaintClient",&client);engine.rootContext()->setContextProperty("Workspace",&workspace);engine.setInitialProperties({{"createInitialDocument",true}});engine.load(QUrl("qrc:/qml/app/Main.qml"));QVERIFY(!engine.rootObjects().isEmpty());auto *window=qobject_cast<QQuickWindow*>(engine.rootObjects().first());QVERIFY(window);
-        auto *size=findVisualItem(window->contentItem(),"brushRadius");QVERIFY(size);QCOMPARE(size->property("to").toInt(),2000);
-        auto *library=client.brushLibrary();library->setRadius(1000);library->setPressureSize(false);library->setPressureFlow(false);QCOMPARE(library->radius(),1000.);
-        auto dual=library->dualBrush();dual["diameter"]=2000.;QVERIFY(library->setDualBrush(dual));auto tooLarge=dual;tooLarge["diameter"]=2000.25;QVERIFY(!library->setDualBrush(tooLarge));
-        const auto snapshot=library->snapshot();BrushLibrary restored;QVERIFY(restored.restore(snapshot));QCOMPARE(restored.radius(),1000.);QCOMPARE(restored.dualBrush().value("diameter").toDouble(),2000.);
+        auto *size=findVisualItem(window->contentItem(),"brushRadius");QVERIFY(size);QCOMPARE(size->property("to").toInt(),5000);
+        auto *library=client.brushLibrary();library->setRadius(2500);library->setPressureSize(false);library->setPressureFlow(false);QCOMPARE(library->radius(),2500.);
+        auto dual=library->dualBrush();dual["diameter"]=5000.;QVERIFY(library->setDualBrush(dual));auto tooLarge=dual;tooLarge["diameter"]=5000.25;QVERIFY(!library->setDualBrush(tooLarge));
+        const auto snapshot=library->snapshot();BrushLibrary restored;QVERIFY(restored.restore(snapshot));QCOMPARE(restored.radius(),2500.);QCOMPARE(restored.dualBrush().value("diameter").toDouble(),5000.);
         client.newTransparentDocument(32,32);QTRY_COMPARE(client.documentWidth(),32);QTRY_VERIFY(client.ready());client.setBrushColor(Qt::red);
         InputSample sample;sample.position={-500.,16.};sample.pressure=1;sample.tool=1;
-        const auto pose=client.brushCursorPose(sample,{},false,true);QVERIFY(pose.ready);QCOMPARE(pose.radius,1000.);
+        const auto pose=client.brushCursorPose(sample,{},false,true);QVERIFY(pose.ready);QCOMPARE(pose.radius,2500.);
         QVERIFY(client.beginStroke(sample));client.endStroke();QTRY_COMPARE(client.undoDepth(),1);QTRY_VERIFY(client.sampleDocumentPixel(.5,16.5).alpha()>0);client.undo();QTRY_COMPARE(client.undoDepth(),0);
         const auto saved=[&]{QSettings settings(path,QSettings::IniFormat);return settings.value("brushes/state").toByteArray()==library->snapshot();};QTRY_VERIFY(saved());
-        QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);PaintCoreClient reopened(nullptr,path);QTRY_VERIFY(reopened.ready());QCOMPARE(reopened.brushLibrary()->radius(),1000.);QCOMPARE(reopened.brushLibrary()->dualBrush().value("diameter").toDouble(),2000.);
+        QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);PaintCoreClient reopened(nullptr,path);QTRY_VERIFY(reopened.ready());QCOMPARE(reopened.brushLibrary()->radius(),2500.);QCOMPARE(reopened.brushLibrary()->dualBrush().value("diameter").toDouble(),5000.);
     }
 
     void cursorLegacyBrightnessIsIgnoredByAdaptiveDisplay() {
@@ -1346,7 +1346,7 @@ private slots:
         BrushLibrary library;auto data=library.dualBrush();QVariantMap sizing{{"model","relative-size-v1"},{"mode","relative"},{"diameterOffset",-8.},{"widthRule","fixed-width"}};data["sizing"]=sizing;QVERIFY(library.setDualBrush(data));data=library.dualBrush();
         const auto copy=library.saveCopy("相对尺寸基准");QVERIFY(!copy.isEmpty());auto edit=data;sizing["mode"]="independent";sizing["diameterOffset"]=17.;edit["sizing"]=sizing;QVERIFY(library.setDualBrush(edit));QVERIFY(library.resetPreset());QCOMPARE(library.dualBrush(),data);
         QVERIFY(library.select("round-wide"));auto smooth=library.smoothing();smooth["positionMs"]=24.;QVERIFY(library.setSmoothing(smooth));const auto state=library.snapshot();QCOMPARE(QJsonDocument::fromJson(state).object().value("version").toInt(),15);BrushLibrary restored;QVERIFY(restored.restore(state));QVERIFY(restored.select(copy));QCOMPARE(restored.dualBrush(),data);
-        const auto good=restored.snapshot();for(const auto &value:QVariantList{511.000000001,QString("8"),QVariant{}}){auto invalid=data;auto nested=data.value("sizing").toMap();nested["diameterOffset"]=value;invalid["sizing"]=nested;QVERIFY(!restored.setDualBrush(invalid));}QCOMPARE(restored.snapshot(),good);
+        const auto good=restored.snapshot();for(const auto &value:QVariantList{4999.000000001,QString("8"),QVariant{}}){auto invalid=data;auto nested=data.value("sizing").toMap();nested["diameterOffset"]=value;invalid["sizing"]=nested;QVERIFY(!restored.setDualBrush(invalid));}QCOMPARE(restored.snapshot(),good);
         auto old=QJsonDocument::fromJson(good).object();old["version"]=14;QVERIFY(!restored.restore(QJsonDocument(old).toJson()));QCOMPARE(restored.snapshot(),good);
         const auto package=restored.exportPackage();BrushLibrary imported;QVERIFY(imported.importPackage(package));QCOMPARE(imported.dualBrush(),data);QCOMPARE(QJsonDocument::fromJson(package).object().value("brushes").toArray()[0].toObject().value("behaviorVersion").toInt(),12);
     }

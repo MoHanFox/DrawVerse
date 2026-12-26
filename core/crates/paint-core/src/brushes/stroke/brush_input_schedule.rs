@@ -6,7 +6,10 @@ pub const MAX_INPUT_PAGE_DABS: usize = 8192;
 pub const MAX_INPUT_PAGE_VISITS: usize = 8 * 1024 * 1024;
 pub const MAX_INPUT_SEGMENTS: usize = 4096;
 pub const MAX_INPUT_SCHEDULE_DABS: usize = 131_072;
-pub const MAX_INPUT_SCHEDULE_VISITS: usize = 512_000_000;
+// One indivisible stamp can occupy a page alone. Scale the estimate by
+// brush area while keeping the normal multi-stamp page budget unchanged.
+pub const MAX_INPUT_SCHEDULE_VISITS: usize =
+    512 * (crate::MAX_BRUSH_RADIUS as usize) * (crate::MAX_BRUSH_RADIUS as usize);
 
 // Keep a stream's original distance lattice across input/page boundaries.
 // Repeated local += step accumulates a different error after splitting a line;
