@@ -928,6 +928,40 @@ private slots:
         QCOMPARE(canvas->compositionStatistics()["failures"].toInt(),0);
         QVERIFY2(client.lastError().isEmpty(),qPrintable(client.lastError()));
     }
+    void workerNotificationLatency(){
+        QTemporaryDir temp;
+        PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        client.newDocument(256,256);
+        QTRY_VERIFY(client.documentWidth()==256 && !client.layerEditBusy());
+        // Wait on the UI signal itself. QTRY's 50 ms sampling interval would
+        // dominate measurements for small edits.
+        auto measure=[&](auto submit){
+            const auto revision=client.revision();
+            QEventLoop loop;
+            QTimer deadline;
+            deadline.setSingleShot(true);
+            connect(&deadline,&QTimer::timeout,&loop,&QEventLoop::quit);
+            connect(&client,&PaintCoreClient::commandCompleted,&loop,[&]{
+                if(client.revision()>revision && !client.layerEditBusy()) loop.quit();
+            });
+            deadline.start(5000);
+            QElapsedTimer timer;timer.start();
+            submit();
+            if(client.revision()==revision || client.layerEditBusy())loop.exec();
+            return deadline.isActive() && client.revision()>revision ? timer.nsecsElapsed()/1e6 : -1.;
+        };
+        for(int i=0;i<32;++i)QVERIFY(measure([&]{client.addLayer(QString::number(i));})>=0);
+        const auto id=client.activeLayer();
+        QJsonArray visibility,undo;
+        for(int i=0;i<40;++i){
+            auto t=measure([&]{client.setLayerProperties(id,false,1);});
+            QVERIFY(t>=0);visibility.append(t);
+            t=measure([&]{client.undo();});
+            QVERIFY(t>=0);undo.append(t);
+        }
+        save("worker-latency",{{"visibility_ms",visibility},{"undo_ms",undo}});
+    }
     void sustainedPaintingCadence_data(){
         QTest::addColumn<bool>("gpu");QTest::newRow("cpu")<<false;QTest::newRow("gpu")<<true;
     }
@@ -949,7 +983,13 @@ private slots:
                 samples.append(QJsonObject{{"ms",double(now)},{"display_revision",double(revision)},{"core_revision",double(client.revision())}});}
         };
         const auto undo=client.undoDepth();InputSample input;input.position={100,100};QVERIFY(client.beginStroke(input));
-        for(int i=0;i<160;++i){input.position={100.+i*4.,100.+(i%40)*4.};input.timestamp+=8000000;client.strokeTo(input);QTest::qWait(8);sample();}
+        for(int i=0;i<160;++i){input.position={100.+i*4.,100.+(i%40)*4.};input.timestamp+=8000000;client.strokeTo(input);
+            if(qEnvironmentVariableIsSet("DRAWVERSE_PACED_INPUT")){
+                QEventLoop loop;
+                QTimer::singleShot(8,Qt::PreciseTimer,&loop,&QEventLoop::quit);
+                loop.exec();
+            }else QTest::qWait(8);
+            sample();}
         const auto during=updates;const auto duration=clock.elapsed();client.endStroke();QTRY_COMPARE(client.undoDepth(),undo+1);
         if(gpu)QTRY_COMPARE_WITH_TIMEOUT(canvas->compositionStatistics()["nodeRevision"].toULongLong(),client.revision(),15000);
         else QTRY_COMPARE_WITH_TIMEOUT(client.frameRevision(),client.revision(),15000);

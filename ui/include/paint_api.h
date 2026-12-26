@@ -368,6 +368,8 @@
 
 #define PAINT_FILE_CANCELLED 5
 
+#define PAINT_FILE_DVS_COPY 5
+
 #define PAINT_FILE_FAILED 4
 
 #define PAINT_FILE_JPEG 2
@@ -3206,16 +3208,6 @@ PaintStatus paint_session_read_transform_preview_assets(struct PaintCore *core,
                                                         uint8_t *buffer,
                                                         uint64_t capacity,
                                                         uint64_t *out_required);
-
-/**
- * Write the last stable publication to a new OpenRaster file off the UI thread.
- * # Safety
- * The handle must remain live; path must contain length readable UTF-8 bytes.
- */
-PaintStatus paint_session_recover_ora(struct PaintCore *core,
-                                      struct PaintSession *handle,
-                                      const uint8_t *path,
-                                      uint64_t length);
 
 /**
  * Cancel pending work or release a ready/failed lease. Nonblocking: a worker

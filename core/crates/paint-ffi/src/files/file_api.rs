@@ -31,7 +31,7 @@ pub unsafe extern "C" fn paint_session_file_submit(
             PAINT_FILE_PNG => paint_io::Format::Png,
             PAINT_FILE_JPEG => paint_io::Format::Jpeg,
             PAINT_FILE_WEBP => paint_io::Format::WebP,
-            PAINT_FILE_OPENRASTER => paint_io::Format::OpenRaster,
+            PAINT_FILE_OPENRASTER | PAINT_FILE_DVS_COPY => paint_io::Format::OpenRaster,
             _ => return Err(ApiError::new(PAINT_UNSUPPORTED, "file format")),
         };
         if matches!(r.kind, PAINT_FILE_OPEN | PAINT_FILE_PLACE) && r.format != PAINT_FILE_AUTO {

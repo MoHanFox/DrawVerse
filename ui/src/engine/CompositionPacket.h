@@ -167,13 +167,15 @@ class CompositionReader {
 public:
     ~CompositionReader();
     void reset(PaintCore *core,PaintSession *session,bool keepSources=false);
-    bool hasUnreadTiles() const { return bool(m_packet); }
+    bool hasUnreadTiles() const { return m_packet && !m_packet->nodes.isEmpty(); }
+    bool retryRequested() const { return m_retryRequested; }
     CompositionPacketPtr poll(PaintCore *core,PaintSession *session,const PaintSessionInfo &state,
                               const CompositionViewRequest &view,QString &fallback);
 private:
     quint32 m_maxNodes=0;
     PaintCore *m_core=nullptr;
     PaintSession *m_session=nullptr;
+    bool m_retryRequested=false;
     quint64 m_lease=0,m_next=0,m_attemptRevision=~quint64(0),m_serial=0,m_epoch=0,m_generation=0;
     std::shared_ptr<CompositionPacket> m_packet;
     QHash<quint64,std::weak_ptr<const CompositionTileData>> m_cache;

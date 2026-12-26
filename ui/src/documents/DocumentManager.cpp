@@ -31,7 +31,7 @@ public:
             id.section('/', 0, 0).toLatin1(), QByteArray::Base64UrlEncoding));
         QBuffer thumbnail;
         QImageReader reader;
-        if (path.endsWith(".ora", Qt::CaseInsensitive)) {
+        if (path.endsWith(".ora", Qt::CaseInsensitive) || path.endsWith(".dvs", Qt::CaseInsensitive)) {
             QZipReader archive(path);
             const QString name = QStringLiteral("Thumbnails/thumbnail.png");
             for (const auto &entry : archive.fileInfoList()) {
@@ -475,7 +475,7 @@ QVariantList DocumentManager::liveOutputs() const {
     QVariantList outputs;
     for (auto *p : m_outputs) {
         QVariantMap item;
-        for (auto key : {"id","name","overview","navigator","percent","fps","stopping"})
+        for (auto key : {"id","name","overview","percent","fps","stopping"})
             item.insert(QString::fromLatin1(key),p->property(key));
         item.insert(QStringLiteral("pid"),p->processId());
         outputs.append(item);
@@ -507,12 +507,6 @@ void DocumentManager::setLiveOverview(int id, bool overview) {
     }
 }
 
-void DocumentManager::setLiveNavigator(int id,bool navigator) {
-    if(auto *p=m_outputs.value(id)){
-        p->setProperty("navigator",navigator);
-        emit liveChanged();
-    }
-}
 
 void DocumentManager::setLiveFps(int id,int fps) {
     auto *process = m_outputs.value(id);

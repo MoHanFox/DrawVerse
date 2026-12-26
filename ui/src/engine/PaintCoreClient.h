@@ -59,7 +59,6 @@ class PaintCoreClient final : public QObject {
     Q_PROPERTY(QString computeStatus READ computeStatus NOTIFY computeChanged)
     Q_PROPERTY(bool computeBusy READ computeBusy NOTIFY computeChanged)
     Q_PROPERTY(bool ready READ ready NOTIFY stateChanged)
-    Q_PROPERTY(bool backendFailed READ backendFailed NOTIFY stateChanged)
     Q_PROPERTY(bool brushLibraryReady READ brushLibraryReady NOTIFY brushLibraryReadyChanged)
     Q_PROPERTY(bool brushCatalogPrepared READ brushCatalogPrepared NOTIFY brushCatalogPreparedChanged)
     Q_PROPERTY(bool wetActionBusy READ wetActionBusy NOTIFY wetActionChanged)
@@ -251,7 +250,6 @@ public:
     Q_INVOKABLE bool saveStorageSettings(const QString &directory, int memoryMiB, int scratchGiB, int reserveMiB);
     Q_INVOKABLE QString localFolderPath(const QUrl &url) const { return url.toLocalFile(); }
     bool ready() const { return m_ready; }
-    bool backendFailed() const { return m_backendFailed; }
     bool drawing() const { return m_drawing; }
     bool committedOverviewReady() const {
         return !m_drawing && m_pendingMutation<=m_completedSequence && !transformActive() &&
@@ -544,6 +542,8 @@ public:
     Q_INVOKABLE void newDocument(int width, int height);
     Q_INVOKABLE bool openDocument(const QUrl &path);
     Q_INVOKABLE bool saveDocument(const QUrl &path, int format = 4);
+    Q_INVOKABLE bool exportDocument(const QUrl &path, int format, int quality);
+    Q_INVOKABLE QString jpegEstimate(int quality) const;
     Q_INVOKABLE void cancelFile();
     Q_INVOKABLE void clearError();
     Q_INVOKABLE void shutdown();
@@ -669,7 +669,7 @@ private:
     bool submit(int type, const InputSample &sample = {}, quint64 id = 0,
                 const QString &text = {}, qreal amount = 0, bool flag = false);
     void showError(const QString &error);
-    bool submitFile(const QUrl &path, int kind, int format);
+    bool submitFile(const QUrl &path, int kind, int format, int quality = 95);
     bool setAppearance(quint64 id, const QString &field, const QVariant &value);
     bool submitGroup(quint32 kind, quint64 id, quint64 parent, const QString &name = {});
     bool submitSelectionShape(const PaintSelectionShapeEdit &request);

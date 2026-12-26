@@ -39,7 +39,6 @@ public:
     PaintCoreClient *activeClient() const;
     QVariantList liveOutputs() const;
     Q_INVOKABLE bool startLive(QQuickItem *canvas, int percent, bool overview, int fps, bool navigator=true);
-    Q_INVOKABLE void setLiveNavigator(int id,bool navigator);
     Q_INVOKABLE void setLiveFps(int id,int fps);
     Q_INVOKABLE void stopLive(int id);
     Q_INVOKABLE void setLiveOverview(int id, bool overview);

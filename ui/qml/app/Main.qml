@@ -260,7 +260,7 @@ ApplicationWindow {
     property var canvas: documentPane.canvasView
     signal newDocumentRequested()
     onNewDocumentRequested:newDialog.open()
-    readonly property bool documentsBlocked:root.savingBeforeAction || closeDialog.opened || busyCloseDialog.opened || saveDialog.visible || exportDialog.visible
+    readonly property bool documentsBlocked:root.savingBeforeAction || closeDialog.opened || busyCloseDialog.opened || saveDialog.visible || exportDialog.visible || jpegSettings.visible
     DocumentManager {id:documents;objectName:"documentManager";interactionBlocked:root.blurring || root.canvasAdjusting || root.documentsBlocked || (PaintClient.liquifyActive || PaintClient.transformActive)}
     Item {id:canvasParking;visible:false}
     CanvasPane {id:documentPane;parent:canvasParking;initialDocument:true;parkingParent:canvasParking;mainWindow:root;savingBlocked:root.documentsBlocked || PaintClient.liquifyActive && !documentPane.ownClient.liquifyActive}
@@ -358,7 +358,6 @@ ApplicationWindow {
     }
     function saveCurrent() {
         if(!hasDocuments)return
-        if (PaintClient.backendFailed) { saveDialog.open(); return }
         if (PaintClient.documentUrl.toString().length > 0) {
             if (!PaintClient.saveDocument(PaintClient.documentUrl)) {savingBeforeAction=false;pendingAction="";exiting=false}
         } else saveDialog.open()
@@ -462,19 +461,22 @@ ApplicationWindow {
             }
         }
         GlassMenu {
-            objectName:"fileMenuPopup";topLevel:true
+            id:fileMenu;objectName:"fileMenuPopup";topLevel:true
             title: "文件"
             Action { text: "新建画布…"; icon.name: "newPage"; shortcut: ShortcutSettings.bindings.new; enabled: !root.canvasAdjusting && root.startupReady && (!root.hasDocuments || PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: newDialog.open() }
             Action { text: "打开…"; icon.name: "folder"; shortcut: ShortcutSettings.bindings.open; enabled: !root.canvasAdjusting && root.startupReady && (!root.hasDocuments || PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: openDialog.open() }
             MenuRule {}
             Action { text: "保存"; icon.name: "saveFile"; shortcut: ShortcutSettings.bindings.save; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: root.saveCurrent() }
-            Action { text: PaintClient.backendFailed ? "另存恢复副本…" : "另存为 OpenRaster…"; shortcut: ShortcutSettings.bindings.saveAs; enabled: root.workspaceVisible && !PaintClient.fileBusy && (PaintClient.backendFailed || (!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing)); onTriggered: saveDialog.open() }
+            Action { text: "另存为 DVS 工程文件…"; shortcut: ShortcutSettings.bindings.saveAs; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: saveDialog.open() }
             MenuRule {}
-            Action { text: "导出为 PNG…"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: exportDialog.open() }
-            Action { text: "导出 WebP…"; enabled: false }
-            Action { text: "导出 JPEG…"; enabled: false }
-            Action { text: "导出 TIFF…（待支持）"; enabled: false }
-            Action { text: "导出 GIF…（待支持）"; enabled: false }
+            GlassMenu {
+                title: "导出"; cascadeParent: fileMenu
+                enabled: root.workspaceVisible && !root.editing && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy
+                Action { text: "导出为 PNG"; onTriggered: exportDialog.choose(1, 95) }
+                Action { text: "导出为 JPG"; onTriggered: jpegSettings.open() }
+                Action { text: "导出为 DVS 工程文件"; onTriggered: exportDialog.choose(5, 95) }
+                Action { text: "导出为 PSD 工程文件（待支持）"; enabled: false }
+            }
             MenuRule {}
             Action { objectName:"placeImageAction";text:"置入图片…";enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.ready && !PaintClient.fileBusy && !PaintClient.drawing && !root.editing);onTriggered:placeDialog.open() }
             MenuRule {}
@@ -830,14 +832,39 @@ ApplicationWindow {
         manager: documents
         onCreateRequested: root.requestAction("new")
     }
-    Dialog {
+    component LiveHeading: RowLayout {
+        id:heading
+        readonly property vector2d offset: titleDrag.persistentTranslation
+        DragHandler {
+            id: titleDrag
+            target: null
+            cursorShape: active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+        }
+        required property string title
+        required property string glyph
+        property string subtitle:""
+        Layout.fillWidth:true;spacing:10
+        Rectangle {
+            implicitWidth:34;implicitHeight:34;radius:7;color:"#16ffffff"
+            Icon {anchors.centerIn:parent;width:19;height:19;name:heading.glyph;color:Theme.strongText}
+        }
+        ColumnLayout {
+            Layout.fillWidth:true;spacing:2
+            Label {text:heading.title;font:Theme.dialogTitleFont;color:Theme.strongText}
+            Label {Layout.fillWidth:true;visible:text.length>0;text:heading.subtitle;textFormat:Text.PlainText;elide:Text.ElideMiddle;color:Theme.muted}
+        }
+    }
+    Popup {
         id:liveCreate
-        anchors.centerIn:parent;modal:true;width:380;padding:20
+        x: Math.max(0, Math.min(parent.width-width, Math.round((parent.width-width)/2+createHeading.offset.x)))
+        y: Math.max(0, Math.min(parent.height-height, Math.round((parent.height-height)/2+createHeading.offset.y)))
+        modal:false;dim:false;focus:true;width:392;padding:18
+        closePolicy:Popup.CloseOnEscape
+        onAboutToShow:liveManage.close()
         background:Rectangle {radius:9;color:Theme.surface;border.color:Theme.controlEdge}
         contentItem:ColumnLayout {
             spacing:14
-            Label {text:"创建直播窗口";font:Theme.dialogTitleFont;color:Theme.strongText}
-            Label {Layout.fillWidth:true;elide:Text.ElideMiddle;textFormat:Text.PlainText;text:PaintClient.documentName;color:Theme.muted}
+            LiveHeading { id:createHeading; title:"创建直播窗口"; glyph:"plus"; subtitle:PaintClient.documentName }
             RowLayout {
                 Label {text:"输出比例";color:Theme.text}
                 TextField {
@@ -874,6 +901,7 @@ ApplicationWindow {
                 CompactCheckBox {id:liveNavigator;objectName:"liveNavigator";visible:liveCreate.nav;text:"导航器";checked:true}
                 Label {text:liveCreate.nav?"用红框标出主画布当前视野":"随画布缩放和平移，自动补足画面边缘";color:Theme.muted}
             }
+            Label {Layout.fillWidth:true;text:"请以游戏模式捕获 drawVerseLive";font.pixelSize:11;color:Theme.muted}
             Rectangle {Layout.fillWidth:true;height:1;color:Theme.controlEdge}
             RowLayout {
                 Item {Layout.fillWidth:true}
@@ -884,21 +912,25 @@ ApplicationWindow {
         }
         property bool nav:true
     }
-    Dialog {
+    Popup {
         id:liveManage
-        anchors.centerIn:parent;modal:true;width:480;padding:20
+        x: Math.max(0, Math.min(parent.width-width, Math.round((parent.width-width)/2+manageHeading.offset.x)))
+        y: Math.max(0, Math.min(parent.height-height, Math.round((parent.height-height)/2+manageHeading.offset.y)))
+        modal:false;dim:false;focus:true;width:492;padding:18
+        closePolicy:Popup.CloseOnEscape
+        onAboutToShow:liveCreate.close()
         background:Rectangle {radius:9;color:Theme.surface;border.color:Theme.controlEdge}
         contentItem:ColumnLayout {
             spacing:14
-            Label {text:"管理直播窗口";font:Theme.dialogTitleFont;color:Theme.strongText}
+            LiveHeading { id:manageHeading; title:"管理直播窗口"; glyph:"settings" }
             Label {visible:!outputList.count;text:"暂无直播窗口";color:Theme.muted}
             ListView {
                 id:outputList;model:documents.liveOutputs;clip:true
-                Layout.fillWidth:true;Layout.preferredHeight:Math.min(320,count*64)
+                Layout.fillWidth:true;Layout.preferredHeight:Math.min(320,count*44)
                 ScrollBar.vertical:ScrollBar {}
                 delegate:RowLayout {
                     required property var modelData
-                    width:outputList.width-10;height:64
+                    width:outputList.width-10;height:44
                     ColumnLayout {
                         Layout.fillWidth:true
                         Label {Layout.fillWidth:true;elide:Text.ElideMiddle;textFormat:Text.PlainText;text:modelData.name;color:Theme.strongText}
@@ -913,15 +945,12 @@ ApplicationWindow {
                         onEditingFinished:if(modelData && acceptableInput && Number(text)!==modelData.fps)documents.setLiveFps(modelData.id,Number(text))
                     }
                     Label {text:"FPS";color:Theme.muted}
-                    ColumnLayout {
-                        spacing:2;enabled:!modelData.stopping
-                        SettingsButton {Layout.fillWidth:true;text:modelData.overview?"全图":"跟随主画面";onClicked:documents.setLiveOverview(modelData.id,!modelData.overview)}
-                        CompactCheckBox {visible:modelData.overview;text:"导航器";checked:modelData.navigator;onToggled:documents.setLiveNavigator(modelData.id,checked)}
-                    }
+                    SettingsButton {enabled:!modelData.stopping;text:modelData.overview?"全图":"跟随主画面";onClicked:documents.setLiveOverview(modelData.id,!modelData.overview)}
                     SettingsButton {text:"停止";enabled:!modelData.stopping;onClicked:documents.stopLive(modelData.id)}
                 }
             }
-            SettingsButton {Layout.alignment:Qt.AlignRight;text:"关闭";onClicked:liveManage.close()}
+            Rectangle {Layout.fillWidth:true;height:1;color:Theme.controlEdge}
+            SettingsButton {Layout.alignment:Qt.AlignRight;text:"关闭";primary:true;onClicked:liveManage.close()}
         }
     }
     Dialog {
@@ -1108,32 +1137,85 @@ ApplicationWindow {
     FileDialogs.FileDialog {id:placeDialog;title:"置入图片";nameFilters:["图片 (*.png *.jpg *.jpeg *.webp)"];onAccepted:PaintClient.placeImage(selectedFile)}
     FileDialogs.FileDialog {
         id: openDialog; objectName:"openDocumentDialog"; title: "打开绘画或图片"
-        nameFilters: ["绘画与图片 (*.ora *.png *.jpg *.jpeg *.webp)"]
+        nameFilters: ["绘画与图片 (*.dvs *.ora *.png *.jpg *.jpeg *.webp)"]
         onAccepted: { root.pendingOpen=selectedFile; Qt.callLater(()=>root.requestAction("open")) }
     }
     FileDialogs.FileDialog {
-        id: saveDialog; title: PaintClient.backendFailed ? "另存上次完成的画面 · 请使用新文件名" : "保存图层 · OpenRaster（8 位 sRGB）"
-        fileMode: FileDialogs.FileDialog.SaveFile; defaultSuffix: "ora"
-        nameFilters: ["OpenRaster (*.ora)"]
+        id: saveDialog; title: "保存 DVS 工程文件"
+        fileMode: FileDialogs.FileDialog.SaveFile; defaultSuffix: "dvs"
+        nameFilters: ["DVS 工程文件 (*.dvs)"]
         onAccepted: { if (!PaintClient.saveDocument(selectedFile)) {root.savingBeforeAction=false;root.pendingAction="";root.exiting=false} }
         onRejected: { root.savingBeforeAction=false; root.pendingAction="";root.exiting=false }
     }
     FileDialogs.FileDialog {
-        id: exportDialog; title: "导出合成图 · JPEG 使用白色背景"
+        id: exportDialog
+        property int outputFormat: 1
+        property int quality: 95
+        function choose(format, value) {
+            selectedFile = ""
+            outputFormat = format
+            quality = value
+            open()
+        }
+        title: outputFormat === 5 ? "导出为 DVS 工程文件" : outputFormat === 2 ? "导出为 JPG" : "导出为 PNG"
         fileMode: FileDialogs.FileDialog.SaveFile
-        defaultSuffix: ["png","jpg","webp"][selectedNameFilter.index]
-        nameFilters: ["PNG (*.png)","JPEG (*.jpg *.jpeg)","WebP (*.webp)"]
-        onAccepted: PaintClient.saveDocument(selectedFile,selectedNameFilter.index+1)
+        defaultSuffix: outputFormat === 5 ? "dvs" : outputFormat === 2 ? "jpg" : "png"
+        nameFilters: outputFormat === 5 ? ["DVS 工程文件 (*.dvs)"] : outputFormat === 2 ? ["JPG (*.jpg *.jpeg)"] : ["PNG (*.png)"]
+        onAccepted: PaintClient.exportDocument(selectedFile, outputFormat, quality)
+    }
+    SettingsDialog {
+        id: jpegSettings
+        transientParent: root
+        title: "导出为 JPG"
+        preferredWidth: 364
+        preferredHeight: 212
+        onPresented: estimateTimer.restart()
+        onDismissed: estimateTimer.stop()
+        Timer {
+            id: estimateTimer
+            interval: 90
+            onTriggered: jpegSize.text = "预估大小  " + PaintClient.jpegEstimate(Math.round(jpegQuality.value))
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 20
+            anchors.topMargin: 50
+            spacing: 6
+            RowLayout {
+                Label { text: "图像质量"; color: Theme.text }
+                Item { Layout.fillWidth: true }
+                Label { text: Math.round(jpegQuality.value) + "%"; color: Theme.strongText }
+            }
+            CompactSlider {
+                id: jpegQuality
+                Layout.fillWidth: true
+                from: 1; to: 100; stepSize: 1; value: 95
+                snapMode: Slider.SnapAlways
+                onMoved: estimateTimer.restart()
+            }
+            Label { id: jpegSize; color: Theme.text }
+            Label { text: PaintClient.documentWidth + " × " + PaintClient.documentHeight + " px    透明区域将填充为白色"; color: Theme.muted }
+            Item { Layout.fillHeight: true }
+            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.controlEdge }
+            RowLayout {
+                Layout.topMargin: 6
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                SettingsButton { text: "取消"; Layout.preferredWidth: 72; onClicked: jpegSettings.close() }
+                SettingsButton {
+                    text: "导出"; primary: true; Layout.preferredWidth: 72
+                    onClicked: {
+                        jpegSettings.close()
+                        Qt.callLater(() => exportDialog.choose(2, Math.round(jpegQuality.value)))
+                    }
+                }
+            }
+        }
     }
     Connections {
         target: PaintClient
         function onErrorChanged() { root.showWarning(PaintClient.lastError) }
         function onFileFinished(success) {
-            if (PaintClient.backendFailed) {
-                root.savingBeforeAction=false;root.pendingAction="";root.exiting=false
-                if(success) root.fileNotice="恢复副本已保存，请重新打开副本继续编辑"
-                return
-            }
             root.reportFileNotice(success || PaintClient.lastError.length ? "" : "文件操作未完成")
             if (root.savingBeforeAction) {
                 root.savingBeforeAction=false

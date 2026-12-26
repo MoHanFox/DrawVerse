@@ -122,20 +122,35 @@ fn fill(x: u32, y: u32, color: Pixel) -> BucketFill {
 fn color(r: f32, g: f32, b: f32) -> Pixel {
     Pixel::from_straight([r, g, b, 1.]).unwrap()
 }
+// Use exact seed values independent of subpixel coverage in the brush engine.
+fn fixture(width: u32, height: u32, pixel: impl Fn(u32) -> Pixel) -> Document {
+    let mut data = vec![Pixel::TRANSPARENT; 4096];
+    for y in 0..height {
+        for x in 0..width {
+            data[(y * 64 + x) as usize] = pixel(x);
+        }
+    }
+    Document::from_import(
+        width,
+        height,
+        vec![ImportedLayer {
+            name: "source".into(),
+            properties: LayerProperties::default(),
+            tiles: [(TileCoord { x: 0, y: 0 }, Tile::from_pixels(data).unwrap())].into(),
+        }],
+        0,
+        DocumentOptions::default(),
+    )
+    .unwrap()
+}
 fn split() -> Document {
-    let mut doc = Document::new(8, 4).unwrap();
-    doc.bucket_fill(fill(0, 0, Pixel::WHITE)).unwrap();
-    let brush = Brush {
-        radius: 0.5,
-        color: color(0., 0., 0.),
-        spacing: 0.1,
-        ..Brush::default()
-    };
-    doc.begin_stroke(brush, InputPoint::new(3.5, 0.5, 1.))
-        .unwrap();
-    doc.stroke_to(InputPoint::new(3.5, 3.5, 1.)).unwrap();
-    doc.end_stroke().unwrap();
-    doc
+    fixture(8, 4, |x| {
+        if x == 3 {
+            color(0., 0., 0.)
+        } else {
+            Pixel::WHITE
+        }
+    })
 }
 #[test]
 fn contiguous_global_snapshot_and_one_history_step() {
@@ -209,21 +224,15 @@ fn composite_sampling_writes_only_active_layer_with_offset_and_selection() {
 }
 #[test]
 fn tolerance_antialias_opacity_and_transparent_seed() {
-    let mut doc = Document::new(2, 1).unwrap();
     let gray = (0.5f32 + 0.055) / 1.055;
     let gray = gray.powf(2.4);
-    doc.bucket_fill(fill(0, 0, color(gray, gray, gray)))
-        .unwrap();
-    doc.begin_stroke(
-        Brush {
-            radius: 0.5,
-            color: color(0., 0., 0.),
-            ..Brush::default()
-        },
-        InputPoint::new(0.5, 0.5, 1.),
-    )
-    .unwrap();
-    doc.end_stroke().unwrap();
+    let mut doc = fixture(2, 1, |x| {
+        if x == 0 {
+            color(0., 0., 0.)
+        } else {
+            color(gray, gray, gray)
+        }
+    });
     let mut options = fill(0, 0, color(1., 0., 0.));
     options.tolerance = 127;
     options.contiguous = false;
@@ -346,4 +355,27 @@ fn excluded_seeds_inverse_selections_and_locked_groups_do_not_leak() {
     let depth = doc.history_depth();
     assert!(doc.bucket_fill(options).is_err());
     assert_eq!(doc.history_depth(), depth);
+}
+
+#[test]
+fn large_bucket_pages_global_and_contiguous_as_single_edits() {
+    let mut doc = Document::with_options(
+        8888,
+        6666,
+        DocumentOptions {
+            max_resident_tiles: 128,
+            ..DocumentOptions::default()
+        },
+    )
+    .unwrap();
+    let mut options = fill(0, 0, Pixel::WHITE);
+    options.contiguous = false;
+    assert!(doc.bucket_fill(options).unwrap());
+    assert_eq!(doc.pixel(8887, 6665), Pixel::WHITE);
+    let red = color(1., 0., 0.);
+    assert!(doc.bucket_fill(fill(8887, 6665, red)).unwrap());
+    assert_eq!(doc.pixel(0, 0), red);
+    doc.undo().unwrap();
+    assert_eq!(doc.pixel(0, 0), Pixel::WHITE);
+    assert_eq!(doc.pixel(8887, 6665), Pixel::WHITE);
 }

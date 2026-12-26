@@ -284,14 +284,19 @@ impl Document {
         flow: f32,
         (core, width): (f64, f64),
         (x0, y0, x1, y1): (i64, i64, i64, i64),
-        falloff: impl Fn(f64, f64) -> f32 + Sync,
+        textured: bool,
+        strength: impl Fn(f64, f64, bool) -> f32 + Sync,
     ) -> Result<bool> {
         let (dx, dy) = (shift_x.ceil() as i64, shift_y.ceil() as i64);
         let (extra_x, extra_y) = (
             i64::from(shift_x.fract() != 0.),
             i64::from(shift_y.fract() != 0.),
         );
-        let outer = core + 8. * width.max(0.25);
+        let outer = if textured {
+            f64::INFINITY
+        } else {
+            core + 8. * width.max(0.25)
+        };
         let layer = &self.layers[index];
         let (canvas_w, canvas_h) = (i64::from(self.width), i64::from(self.height));
         let rows = (y1 - 1) / 64 - y0 / 64 + 1;
@@ -371,6 +376,7 @@ impl Document {
                                     // A fully covered, integral translation is a contiguous
                                     // row mix. Keep the four-tap path for edges and subpixels.
                                     if full
+                                        && !textured
                                         && extra_x == 0
                                         && extra_y == 0
                                         && sx >= 0
@@ -433,20 +439,20 @@ impl Document {
                                                 line(0).mix(line(2), fy)
                                             }
                                         };
-                                        let amount = if full {
+                                        let px = x as f64 + 0.5 - point.x;
+                                        let d = px * px + py * py;
+                                        if !full && d > outer * outer + 1e-6 {
+                                            continue;
+                                        }
+                                        let inside = full || d < core * core - 1e-6;
+                                        let amount = if inside && !textured {
                                             flow
                                         } else {
-                                            let px = (left + k as i64) as f64 + 0.5 - point.x;
-                                            let d = px * px + py * py;
-                                            if d > outer * outer + 1e-6 {
-                                                continue;
-                                            }
-                                            if d < core * core - 1e-6 {
-                                                flow
-                                            } else {
-                                                falloff(px, py) * flow
-                                            }
+                                            strength(x as f64 + 0.5, y as f64 + 0.5, inside)
                                         };
+                                        if amount == 0. {
+                                            continue;
+                                        }
                                         if a == b && (amount == 0.5 || amount == 1.) {
                                             continue;
                                         }

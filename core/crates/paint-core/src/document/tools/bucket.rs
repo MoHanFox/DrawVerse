@@ -2,7 +2,6 @@ use super::color_region::RegionDiscovery;
 use super::*;
 
 pub(super) const MAX_FILL_TILES: usize = 4096;
-const MAX_FILL_PIXELS: u64 = MAX_FILL_TILES as u64 * 4096;
 
 #[derive(Clone, Copy, Debug)]
 pub struct BucketFill {
@@ -73,7 +72,7 @@ impl Document {
             return Err(Error::InvalidArgument("select a pixel layer to fill"));
         }
         self.check_ancestors(self.active_layer, crate::LOCK_ALL)?;
-        let layer = self.layers[index].clone();
+        let layer = &self.layers[index];
         if layer.mask && options.all_layers {
             return Err(Error::InvalidArgument(
                 "all-layer bucket sampling on a mask",
@@ -81,11 +80,6 @@ impl Document {
         }
         if options.opacity == 0. || options.color.alpha() == 0. {
             return Ok(false);
-        }
-        if !options.contiguous && u64::from(self.width) * u64::from(self.height) > MAX_FILL_PIXELS {
-            return Err(Error::ResourceLimit(
-                "global bucket scan limit; no pixels changed",
-            ));
         }
         let sample = |doc: &Self, x, y| {
             if options.all_layers {
@@ -104,37 +98,9 @@ impl Document {
         {
             return Ok(false);
         }
-        let reference = compare_color(sample(self, options.x, options.y)?);
+        let seed = sample(self, options.x, options.y)?;
+        let reference = compare_color(seed);
         let mut selection_cache = crate::selection::SelectionCoverageCache::default();
-        let mut discovery = RegionDiscovery::new(self.width, self.height, |x, y, count| {
-            let selection = if self.selection.enabled() {
-                selection_cache.row(&self.selection, x.into(), y.into(), count as usize)
-            } else {
-                [1.; 64]
-            };
-            let pixels = if options.all_layers {
-                self.read_row(x, y, count)?
-            } else {
-                layer.read_canvas_row(x, y, count)?
-            };
-            Ok(pixels
-                .into_iter()
-                .enumerate()
-                .map(|(i, pixel)| {
-                    let weight = if selection[i] == 0. {
-                        0.
-                    } else {
-                        match_weight(reference, pixel, options)
-                    };
-                    (weight * selection[i], weight != 0.)
-                })
-                .collect())
-        });
-        if options.contiguous {
-            discovery.contiguous(options.x, options.y)?;
-        } else {
-            discovery.global()?;
-        }
         let appearance = layer.appearance;
         let alpha_locked = !layer.mask && appearance.locks & crate::LOCK_TRANSPARENCY != 0;
         let color = compare_color(options.color);
@@ -155,149 +121,173 @@ impl Document {
                 Ok(options.color.scaled(amount).over(before))
             }
         };
-        let mut staged: BTreeMap<TileCoord, Vec<Pixel>> = BTreeMap::new();
-        for ((tx, ty), region) in discovery.tiles {
-            if region.selected.iter().all(|&row| row == 0) {
-                continue;
+        let ox = i64::from(appearance.offset_x);
+        let oy = i64::from(appearance.offset_y);
+        let uniform = !options.all_layers
+            && layer.tiles.is_empty()
+            && !self.selection.enabled()
+            && (layer.white == (0, 0)
+                || (ox == 0 && oy == 0 && layer.white == (self.width, self.height)));
+        let mut available = self
+            .options
+            .max_document_tiles
+            .saturating_sub(self.tile_count());
+        let limit = || Error::ResourceLimit("bucket logical tile limit; no pixels changed");
+        let xs = (-ox).div_euclid(64)..=(i64::from(self.width) - 1 - ox).div_euclid(64);
+        let ys = (-oy).div_euclid(64)..=(i64::from(self.height) - 1 - oy).div_euclid(64);
+        if uniform {
+            if paint(seed, 1.)? == seed {
+                return Ok(false);
             }
-            if appearance.offset_x % 64 == 0 && appearance.offset_y % 64 == 0 {
-                let coord = TileCoord::from_signed(
-                    tx as i32 - appearance.offset_x / 64,
-                    ty as i32 - appearance.offset_y / 64,
-                );
-                let original = layer
-                    .tiles
-                    .get(&coord)
-                    .map(|tile| tile.try_pixels())
-                    .transpose()?;
-                let whole = region.selected.iter().all(|&row| row == u64::MAX)
-                    && region.weights.iter().all(|&weight| weight == 1.)
-                    && !layer.mask
-                    && !alpha_locked
-                    && options.opacity == 1.
-                    && options.color.alpha() == 1.;
-                if whole {
-                    if original
-                        .as_ref()
-                        .is_none_or(|pixels| pixels.iter().any(|&pixel| pixel != options.color))
-                    {
-                        staged.insert(coord, vec![options.color; 4096]);
-                    }
-                    continue;
-                }
-                let mut pixels = original.as_ref().map_or_else(
-                    || {
-                        (0..4096)
-                            .map(|i| {
-                                layer.default_pixel(
-                                    i64::from(coord.signed_x()) * 64 + i % 64,
-                                    i64::from(coord.signed_y()) * 64 + i / 64,
-                                )
-                            })
-                            .collect()
-                    },
-                    |pixels| pixels.to_vec(),
-                );
-                let mut changed = false;
-                for (y, mut bits) in region.selected.into_iter().enumerate() {
-                    while bits != 0 {
-                        let x = bits.trailing_zeros() as usize;
-                        bits &= bits - 1;
-                        let i = y * 64 + x;
-                        if region.weights[i] == 0. {
-                            continue;
-                        }
-                        let after = paint(pixels[i], region.weights[i])?;
-                        changed |= after != pixels[i];
-                        pixels[i] = after;
-                    }
-                }
-                if changed {
-                    staged.insert(coord, pixels);
-                }
-                continue;
+            if (xs.end() - xs.start() + 1) * (ys.end() - ys.start() + 1) > available as i64 {
+                return Err(limit());
             }
+        }
 
-            for (ly, mut bits) in region.selected.into_iter().enumerate() {
-                if bits == 0 {
+        // Connectivity only needs two bit planes. Recompute fractional edge weights
+        // from the immutable source on demand instead of retaining a canvas of f32.
+        let region = if options.contiguous && !uniform {
+            let mut discovery = RegionDiscovery::new(self.width, self.height, |x, y, count| {
+                let selection = if self.selection.enabled() {
+                    selection_cache.row(&self.selection, x.into(), y.into(), count as usize)
+                } else {
+                    [1.; 64]
+                };
+                let pixels = if options.all_layers {
+                    self.read_row(x, y, count)?
+                } else {
+                    layer.read_canvas_row(x, y, count)?
+                };
+                Ok(pixels
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, pixel)| {
+                        (
+                            (),
+                            selection[i] != 0.
+                                && (pixel == seed || match_weight(reference, pixel, options) != 0.),
+                        )
+                    })
+                    .collect())
+            });
+            discovery.paged_contiguous(options.x, options.y)?;
+            Some(discovery.tiles)
+        } else {
+            None
+        };
+
+        // Work in local tile order. A translated destination can straddle four
+        // source pages, but is always completed and released in a single pass.
+        let coords: Box<dyn Iterator<Item = TileCoord>> = if let Some(tiles) = &region {
+            let mut touched = std::collections::BTreeSet::new();
+            for (&(tx, ty), bits) in tiles {
+                if bits.selected.iter().all(|&row| row == 0) {
                     continue;
                 }
-                let canvas_y = ty * 64 + ly as u32;
-                let count = (self.width - tx * 64).min(64);
-                let before_row = layer.read_canvas_row(tx * 64, canvas_y, count)?;
-                // An offset canvas row touches at most two local tiles. Collect real changes,
-                // then look up each output tile once per row, rather than once per pixel.
-                let mut changes: BTreeMap<TileCoord, Vec<(usize, Pixel)>> = BTreeMap::new();
-                while bits != 0 {
-                    let lx = bits.trailing_zeros();
-                    bits &= bits - 1;
-                    let weight = region.weights[ly * 64 + lx as usize];
-                    if weight == 0. {
-                        continue;
-                    }
-                    let x = i64::from(tx * 64 + lx) - i64::from(appearance.offset_x);
-                    let y = i64::from(canvas_y) - i64::from(appearance.offset_y);
-                    let coord =
-                        TileCoord::from_signed(x.div_euclid(64) as i32, y.div_euclid(64) as i32);
-                    let before = before_row[lx as usize];
-                    let after = paint(before, weight)?;
-                    if after != before {
-                        changes
-                            .entry(coord)
-                            .or_default()
-                            .push(((y.rem_euclid(64) * 64 + x.rem_euclid(64)) as usize, after));
-                    }
-                }
-                for (coord, row_changes) in changes {
-                    if !staged.contains_key(&coord) {
-                        if staged.len() == MAX_FILL_TILES {
-                            return Err(Error::ResourceLimit(
-                                "bucket output tile limit; no pixels changed",
-                            ));
-                        }
-                        let pixels = if let Some(tile) = layer.tiles.get(&coord) {
-                            tile.try_pixels()?.to_vec()
-                        } else {
-                            (0..4096)
-                                .map(|i| {
-                                    layer.default_pixel(
-                                        i64::from(coord.signed_x()) * 64 + i % 64,
-                                        i64::from(coord.signed_y()) * 64 + i / 64,
-                                    )
-                                })
-                                .collect()
-                        };
-                        staged.insert(coord, pixels);
-                    }
-                    let pixels = staged.get_mut(&coord).expect("staged tile");
-                    for (offset, after) in row_changes {
-                        pixels[offset] = after;
+                let x = i64::from(tx) * 64 - ox;
+                let y = i64::from(ty) * 64 - oy;
+                for ly in y.div_euclid(64)..=(y + 63).div_euclid(64) {
+                    for lx in x.div_euclid(64)..=(x + 63).div_euclid(64) {
+                        touched.insert(TileCoord::from_signed(lx as i32, ly as i32));
                     }
                 }
             }
-        }
-        if staged.is_empty() {
-            return Ok(false);
-        }
-        let added = staged
-            .keys()
-            .filter(|coord| !layer.tiles.contains_key(coord))
-            .count();
-        if self.tile_count() + added > self.options.max_document_tiles {
-            return Err(Error::ResourceLimit(
-                "bucket logical tile limit; no pixels changed",
-            ));
-        }
-        let mut changes = Vec::with_capacity(staged.len());
-        for (coord, pixels) in staged {
+            Box::new(touched.into_iter())
+        } else {
+            Box::new(ys.flat_map(move |y| {
+                xs.clone()
+                    .map(move |x| TileCoord::from_signed(x as i32, y as i32))
+            }))
+        };
+        let mut changes = Vec::new();
+        for coord in coords {
+            let lx = i64::from(coord.signed_x()) * 64;
+            let ly = i64::from(coord.signed_y()) * 64;
+            let (cx, cy) = (lx + ox, ly + oy);
+            let x0 = cx.max(0);
+            let y0 = cy.max(0);
+            let x1 = (cx + 64).min(self.width.into());
+            let y1 = (cy + 64).min(self.height.into());
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            let before = layer.tiles.get(&coord).cloned();
+            let pixels = if uniform && x1 - x0 == 64 && y1 - y0 == 64 {
+                vec![paint(seed, 1.)?; 4096]
+            } else {
+                let mut pixels = if let Some(tile) = &before {
+                    tile.try_pixels()?.to_vec()
+                } else {
+                    (0..4096)
+                        .map(|i| layer.default_pixel(lx + i % 64, ly + i / 64))
+                        .collect()
+                };
+                let mut changed = false;
+                for y in y0..y1 {
+                    let mut x = x0;
+                    while x < x1 {
+                        let end = x1.min(x / 64 * 64 + 64);
+                        let count = (end - x) as usize;
+                        let mut bits = if let Some(tiles) = &region {
+                            tiles
+                                .get(&(x as u32 / 64, y as u32 / 64))
+                                .map_or(0, |tile| tile.selected[y as usize % 64] >> (x % 64))
+                        } else {
+                            u64::MAX
+                        };
+                        bits &= u64::MAX >> (64 - count);
+                        if bits != 0 {
+                            let selection = if self.selection.enabled() {
+                                selection_cache.row(&self.selection, x, y, count)
+                            } else {
+                                [1.; 64]
+                            };
+                            let classify = !uniform && (!options.contiguous || options.antialias);
+                            let composite = if options.all_layers && classify {
+                                Some(self.read_row(x as u32, y as u32, count as u32)?)
+                            } else {
+                                None
+                            };
+                            while bits != 0 {
+                                let i = bits.trailing_zeros() as usize;
+                                bits &= bits - 1;
+                                let target = &mut pixels[((y - cy) * 64 + x - cx) as usize + i];
+                                let source = composite.as_ref().map_or(*target, |row| row[i]);
+                                let weight = if !classify || source == seed {
+                                    selection[i]
+                                } else {
+                                    selection[i] * match_weight(reference, source, options)
+                                };
+                                if weight == 0. {
+                                    continue;
+                                }
+                                let painted = paint(*target, weight)?;
+                                changed |= painted != *target;
+                                *target = painted;
+                            }
+                        }
+                        x = end;
+                    }
+                }
+                if !changed {
+                    continue;
+                }
+                pixels
+            };
+            if before.is_none() {
+                available = available.checked_sub(1).ok_or_else(limit)?;
+            }
             let after = Arc::new(Tile::from_pixels(pixels)?);
             self.pool.attach(&after)?;
+            self.pool.trim()?;
             changes.push(TileChange {
                 coord,
-                before: layer.tiles.get(&coord).cloned(),
+                before,
                 after: Some(after),
             });
-            self.pool.trim()?;
+        }
+        if changes.is_empty() {
+            return Ok(false);
         }
         let command = Command::Stroke {
             layer: self.active_layer,
@@ -310,41 +300,5 @@ impl Document {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn storage_failure_is_atomic() {
-        let mut doc = Document::with_options(
-            128,
-            128,
-            DocumentOptions {
-                max_history_bytes: 2 * TILE_BYTES + 256,
-                max_resident_tiles: 1,
-                ..DocumentOptions::default()
-            },
-        )
-        .unwrap();
-        let options = BucketFill {
-            x: 0,
-            y: 0,
-            color: Pixel::WHITE,
-            opacity: 1.,
-            tolerance: 0,
-            antialias: true,
-            contiguous: true,
-            all_layers: false,
-        };
-        crate::page_pool::fail_writes_for_test(true);
-        let result = doc.bucket_fill(options);
-        crate::page_pool::fail_writes_for_test(false);
-        assert!(result.is_err());
-        assert_eq!(doc.revision(), 0);
-        assert_eq!(doc.history_depth(), (0, 0));
-        assert_eq!(doc.pixel(0, 0), Pixel::TRANSPARENT);
-        assert!(doc.bucket_fill(options).unwrap());
-        doc.undo().unwrap();
-        assert_eq!(doc.pixel(63, 63), Pixel::TRANSPARENT);
-        doc.redo().unwrap();
-        assert_eq!(doc.pixel(63, 63), Pixel::WHITE);
-    }
-}
+#[path = "tests/bucket_tests.rs"]
+mod tests;

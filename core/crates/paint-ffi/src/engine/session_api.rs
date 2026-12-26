@@ -626,19 +626,3 @@ pub unsafe extern "C" fn paint_session_panel_snapshot(
         Ok(())
     })
 }
-
-/// Write the last stable publication to a new OpenRaster file off the UI thread.
-/// # Safety
-/// The handle must remain live; path must contain length readable UTF-8 bytes.
-#[no_mangle]
-pub unsafe extern "C" fn paint_session_recover_ora(
-    core: *mut PaintCore,
-    handle: *mut PaintSession,
-    path: *const u8,
-    length: u64,
-) -> PaintStatus {
-    boundary(|| {
-        let name = unsafe { pointers::utf8(path, length)? };
-        session(core, handle)?.recover_to(std::path::Path::new(&name))
-    })
-}

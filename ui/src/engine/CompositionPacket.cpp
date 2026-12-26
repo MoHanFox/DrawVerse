@@ -50,6 +50,7 @@ void CompositionReader::reset(PaintCore *core,PaintSession *session,bool keepSou
 }
 CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *session,const PaintSessionInfo &state,
                                             const CompositionViewRequest &view,QString &fallback){
+    m_retryRequested=false;
     if(!view.enabled || view.generation!=state.document_generation){
         const bool retain=view.retainSources && m_epoch==view.epoch && m_generation==view.generation && view.generation==state.document_generation;
         reset(core,session,retain);
@@ -92,7 +93,7 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         if(status==PAINT_BUSY || status==PAINT_CANCELLED){
             // A concurrent edit invalidates the requested snapshot, not GPU support.
             // Keep the current presentation and retry even at the same revision.
-            m_attemptRevision=~quint64(0);return {};
+            m_retryRequested=true;m_attemptRevision=~quint64(0);return {};
         }
         if(status!=PAINT_OK){fallback=QStringLiteral("CPU: composition request %1").arg(status);return {};}
         // Discard expired identities from abandoned/retired plans. With the
@@ -102,7 +103,7 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
     }
     auto abandon=[&](PaintStatus status){
         paint_session_release_composition(core,session,m_lease);m_lease=0;m_packet.reset();
-        if(status==PAINT_BUSY || status==PAINT_CANCELLED){m_attemptRevision=~quint64(0);return CompositionPacketPtr{};}
+        if(status==PAINT_BUSY || status==PAINT_CANCELLED){m_retryRequested=true;m_attemptRevision=~quint64(0);return CompositionPacketPtr{};}
         fallback=QStringLiteral("CPU: composition transport %1").arg(status);
         return CompositionPacketPtr{};
     };

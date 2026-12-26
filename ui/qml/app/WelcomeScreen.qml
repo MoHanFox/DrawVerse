@@ -255,7 +255,7 @@ Item {
                                 Rectangle {
                                     x:11; y:preview.height-height/2
                                     width:22; height:22; radius:5; color:Theme.panelBar
-                                    readonly property bool project: /[.]ora$/i.test(tile.modelData.name)
+                                    readonly property bool project: /[.](ora|dvs)$/i.test(tile.modelData.name)
                                     Image { visible:parent.project; anchors.centerIn:parent; width:18; height:18; source:"../assets/logo.png"; mipmap:true }
                                     Icon { visible:!parent.project; anchors.centerIn:parent; width:16; height:16; name:"photo"; color:Theme.text }
                                 }

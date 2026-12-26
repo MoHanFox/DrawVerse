@@ -20,7 +20,7 @@ public:
             {"new", "文档", "新建画布", "Ctrl+N"},
             {"open", "文档", "打开…", "Ctrl+O"},
             {"save", "文档", "保存", "Ctrl+S"},
-            {"saveAs", "文档", "另存为 OpenRaster…", "Ctrl+Shift+S"},
+            {"saveAs", "文档", "另存为 DVS 工程文件…", "Ctrl+Shift+S"},
             {"undo", "编辑", "撤销", "Ctrl+Z"},
             {"redo", "编辑", "重做", "Ctrl+Shift+Z"},
             {"transform", "编辑", "自由变换", "Ctrl+T"},

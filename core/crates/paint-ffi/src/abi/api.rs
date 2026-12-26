@@ -340,6 +340,8 @@ pub const PAINT_FILE_PNG: u32 = 1;
 pub const PAINT_FILE_JPEG: u32 = 2;
 pub const PAINT_FILE_WEBP: u32 = 3;
 pub const PAINT_FILE_OPENRASTER: u32 = 4;
+// OpenRaster encoding, without marking the working document as saved.
+pub const PAINT_FILE_DVS_COPY: u32 = 5;
 pub const PAINT_FILE_QUEUED: u32 = 1;
 pub const PAINT_FILE_RUNNING: u32 = 2;
 pub const PAINT_FILE_SUCCEEDED: u32 = 3;

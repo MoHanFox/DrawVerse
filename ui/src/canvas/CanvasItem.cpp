@@ -288,6 +288,10 @@ InputSample CanvasItem::tabletSample(QTabletEvent *e,QPointF local) const {
     const auto cap=e->pointingDevice()->capabilities();if(cap.testFlag(QInputDevice::Capability::Pressure))s.capabilities|=1;else s.pressure=1;if(cap.testFlag(QInputDevice::Capability::XTilt)||cap.testFlag(QInputDevice::Capability::YTilt))s.capabilities|=2;if(cap.testFlag(QInputDevice::Capability::Rotation))s.capabilities|=4;if(cap.testFlag(QInputDevice::Capability::TangentialPressure))s.capabilities|=8;return s;
 }
 void CanvasItem::refreshBrushCursor() {
+#ifdef Q_OS_WIN
+    // Also resync after a change made in a popup or another window.
+    m_capsLock=(GetKeyState(VK_CAPITAL)&1)!=0;
+#endif
     InteractionTrace::Scope trace("refreshBrushCursor");
     m_cursorShortcutModifiers=readShortcutCursorModifiers();
     if(m_client && m_poseGeneration!=m_client->generation())resetCursorSample();
@@ -1188,10 +1192,14 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event) {
     if (event->type() == QEvent::DevicePixelRatioChange) m_viewTimer.start();
 #endif
     if (!m_interactive || !m_client) return false;
-    if(event->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key()==Qt::Key_CapsLock && !static_cast<QKeyEvent*>(event)->isAutoRepeat()) {m_capsLock=!m_capsLock;refreshBrushCursor();}
+    if(event->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key()==Qt::Key_CapsLock && !static_cast<QKeyEvent*>(event)->isAutoRepeat()) {
+#ifndef Q_OS_WIN
+        m_capsLock=!m_capsLock;
+#endif
+        refreshBrushCursor();}
     if(event->type()==QEvent::WindowActivate)syncShortcutModifiers(shortcutModifiersFromSystem(),false);
 #ifdef Q_OS_WIN
-    if(event->type()==QEvent::WindowActivate && QGuiApplication::platformName()=="windows"){m_capsLock=(GetKeyState(VK_CAPITAL)&1)!=0;refreshBrushCursor();}
+    if(event->type()==QEvent::WindowActivate)refreshBrushCursor();
 #endif
     if (event->type() == QEvent::WindowDeactivate) {
         cancelLayerMove("move.cancel.WindowDeactivate");

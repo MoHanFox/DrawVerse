@@ -120,7 +120,7 @@ impl<C: Send + 'static> SerialWorker<C> {
     ) -> Result<Self, std::io::Error> {
         Self::spawn_inner(capacity, tick, false, move |command, token| {
             process(command, token);
-            SerialProgress::default()
+            (SerialProgress::default(), false)
         })
     }
     /// Continue ready work without an idle timer; queued commands get a turn between pages.
@@ -130,13 +130,24 @@ impl<C: Send + 'static> SerialWorker<C> {
         tick: Duration,
         process: impl FnMut(Option<C>, &CancellationToken) -> SerialProgress + Send + 'static,
     ) -> Result<Self, std::io::Error> {
+        let mut process = process;
+        Self::spawn_inner(capacity, tick, true, move |cmd, token| (process(cmd, token), false))
+    }
+    /// Like spawn_resumable, but the second return value permits parking until
+    /// an enqueue, explicit service request, or shutdown. The predicate and wait
+    /// share the mailbox mutex, so a producer cannot race the transition to idle.
+    pub fn spawn_parkable(
+        capacity: usize,
+        tick: Duration,
+        process: impl FnMut(Option<C>, &CancellationToken) -> (SerialProgress, bool) + Send + 'static,
+    ) -> Result<Self, std::io::Error> {
         Self::spawn_inner(capacity, tick, true, process)
     }
     fn spawn_inner(
         capacity: usize,
         tick: Duration,
         count_running: bool,
-        mut process: impl FnMut(Option<C>, &CancellationToken) -> SerialProgress + Send + 'static,
+        mut process: impl FnMut(Option<C>, &CancellationToken) -> (SerialProgress, bool) + Send + 'static,
     ) -> Result<Self, std::io::Error> {
         if capacity == 0 || capacity > 65536 || tick.is_zero() {
             return Err(std::io::Error::new(
@@ -164,10 +175,15 @@ impl<C: Send + 'static> SerialWorker<C> {
                 let mut next_tick = Instant::now();
                 let mut ready = false;
                 let mut last_was_tick = false;
+                let mut park = false;
                 loop {
                     let mut queue = runtime.queue.lock().unwrap_or_else(|e| e.into_inner());
                     if queue.state != WorkerState::Running {
                         break;
+                    }
+                    if park && !ready && queue.items.is_empty() && !queue.service_requested {
+                        drop(runtime.wake.wait(queue).unwrap_or_else(|e| e.into_inner()));
+                        continue;
                     }
                     let command = if Instant::now() >= next_tick
                         && (!last_was_tick || queue.items.is_empty())
@@ -202,11 +218,12 @@ impl<C: Send + 'static> SerialWorker<C> {
                     let mut queue = runtime.queue.lock().unwrap_or_else(|e| e.into_inner());
                     queue.executing = 0;
                     match result {
-                        Ok(progress)
+                        Ok((progress, idle))
                             if progress.retained.saturating_add(queue.items.len())
                                 <= runtime.capacity + 1 =>
                         {
                             ready = progress.ready;
+                            park = idle && is_tick;
                             if queue.state == WorkerState::Running {
                                 queue.retained = progress.retained;
                             } else {
@@ -275,47 +292,5 @@ impl<C> Drop for SerialWorker<C> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc;
-
-    #[test]
-    fn display_service_coalesces_without_spending_command_credit() {
-        let (events, received) = mpsc::channel();
-        let (resume, paused) = mpsc::channel();
-        let mut worker = SerialWorker::spawn(2, Duration::from_secs(60), move |item, _| {
-            events.send(item).unwrap();
-            if item.is_none() {
-                paused.recv_timeout(Duration::from_secs(3)).unwrap();
-            }
-        })
-        .unwrap();
-        let sender = worker.sender();
-        let next = || received.recv_timeout(Duration::from_secs(3)).unwrap();
-        assert_eq!(next(), None);
-        for _ in 0..128 {
-            sender.request_service();
-        }
-        assert_eq!(sender.pending(), 0);
-        sender.try_send(1).unwrap();
-        sender.try_send(2).unwrap();
-        resume.send(()).unwrap();
-        assert_eq!(next(), Some(1));
-        assert_eq!(next(), Some(2));
-        assert_eq!(next(), None);
-        resume.send(()).unwrap();
-        assert!(received.recv_timeout(Duration::from_millis(20)).is_err());
-        let pool = crate::TaskPool::new(1, 1).unwrap();
-        let ticket = pool
-            .submit_waking(crate::Priority::Interactive, Some(sender.clone()), |_| {
-                Ok(42)
-            })
-            .unwrap();
-        assert_eq!(next(), None);
-        assert_eq!(ticket.try_take(), Some(Ok(42)));
-        resume.send(()).unwrap();
-        worker.shutdown();
-        sender.request_service();
-        assert_eq!(sender.state(), WorkerState::Stopped);
-    }
-}
+#[path = "tests/serial_tests.rs"]
+mod tests;
