@@ -605,11 +605,16 @@ private slots:
         qInfo()<<"dense sustained updates"<<updates<<"input/display ms"<<clock.elapsed()<<"max sampled gap ms"<<maxGap;
         QVERIFY(updates>1);
         save("dense-sustained",{{"updates",updates},{"elapsed_ms",double(clock.elapsed())},{"max_gap_ms",double(maxGap)}});
-        QVERIFY(client.lastError().isEmpty());
+        QVERIFY2(client.lastError().isEmpty(),qPrintable(client.lastError()));
     }
     void largeRoundBrush_data(){
         QTest::addColumn<int>("width");QTest::addColumn<int>("height");
         QTest::newRow("8888")<<8888<<6666;
+        QTest::newRow("soloStress")<<8888<<6666;
+        QTest::newRow("stackStress")<<8888<<6666;
+        QTest::newRow("stackSelected")<<8888<<6666;
+        QTest::newRow("stackSmall")<<8888<<6666;
+        QTest::newRow("stackSmallSelected")<<8888<<6666;
         QTest::newRow("selectedPaint")<<8888<<6666;
         QTest::newRow("selectedErase")<<8888<<6666;
         QTest::newRow("eraseStress")<<8888<<6666;
@@ -634,8 +639,23 @@ private slots:
         const bool selectedStress=tag=="selectedPaint" || tag=="selectedErase";
         const bool eraseStress=tag=="eraseStress" || tag=="selectedErase";
         const bool smudgeStress=QByteArray(QTest::currentDataTag())=="smudgeStress";
-        const bool combined=selectedStress || eraseStress || smudgeStress || QByteArray(QTest::currentDataTag())=="combined";
-        const bool nested=combined || selected || QByteArray(QTest::currentDataTag())=="nested";
+        const bool stack=tag.startsWith("stack");
+        const bool isolated=stack || tag=="soloStress";
+        const bool combined=isolated || selectedStress || eraseStress || smudgeStress || QByteArray(QTest::currentDataTag())=="combined";
+        const bool nested=(!isolated && combined) || selected || QByteArray(QTest::currentDataTag())=="nested";
+        if(stack){
+            client.setBrushRadius(1000);
+            for(int i=0;i<6;++i){
+                const auto id=client.activeLayer();
+                client.addLayer("painted");QTRY_VERIFY(client.activeLayer()!=id && !client.layerEditBusy());
+                InputSample s;s.pressure=1;s.position={width/2.+(i-3)*500.,height/2.};
+                client.setBrushColor(QColor::fromHsv(40*i,200,180));
+                const auto depth=client.undoDepth();
+                QVERIFY(client.beginStroke(s));client.endStroke();QTRY_COMPARE(client.undoDepth(),depth+1);
+            }
+            const auto id=client.activeLayer();
+            client.addLayer("target");QTRY_VERIFY(client.activeLayer()!=id && !client.layerEditBusy());
+        }
         if(QByteArray(QTest::currentDataTag())=="empty"){
             for(int i=0;i<32;++i){
                 client.addLayer("empty");QTRY_COMPARE(client.layers().size(),i+2);
@@ -696,7 +716,7 @@ private slots:
             client.setBrushRadius(1000);client.setBrushSpacing(.14);client.setBrushOpacity(1);
             QTRY_VERIFY(ready());QTest::qWait(250);
         }
-        if(selected || selectedStress){
+        if(selected || selectedStress || tag.endsWith("Selected")){
             client.setSelectionFeather(4);
             QVERIFY(client.editSelectionPath({{2100,2550},{6500,2400},{6800,4500},{2200,4250}},0,false));
             QTRY_VERIFY(client.selectionEnabled() && !client.layerEditBusy());
@@ -707,6 +727,7 @@ private slots:
         QElapsedTimer clock;clock.start();quint64 seen=client.revision();int updates=0;qint64 last=0,maxGap=0;
         if(combined){
             QCOMPARE(client.brushRadius(),1000.);
+            if(tag.startsWith("stackSmall")) client.setBrushRadius(20);
             QVERIFY(qAbs(client.brushSpacing()-.14)<1e-5);
             QCOMPARE(client.brushOpacity(),1.);
             if(smudgeStress){
@@ -716,7 +737,7 @@ private slots:
             clock.restart();
             input.position.setX(width/2.-2240);
             const auto start=InteractionTrace::now();
-            qint64 previous=start,peak=0,first=0;
+            qint64 previous=start,peak=0,first=0,lastInput=start,maxInputGap=0;
             QList<qint64> gaps;
             QVERIFY(client.beginStroke(input));
             auto sample=[&]{
@@ -729,16 +750,26 @@ private slots:
                     previous=stamp;seen=revision;
                 }
             };
+            // qWait(1) can sleep an entire Windows timer tick, delivering
+            // input in 16 ms bursts and missing intermediate frame signals.
+            QEventLoop inputLoop;
+            QTimer tick;
+            tick.setTimerType(Qt::PreciseTimer);
+            connect(&tick,&QTimer::timeout,&inputLoop,&QEventLoop::quit);
+            tick.start(1);
             for(int i=1;i<=128;++i){
-                while(InteractionTrace::now()-start<i*2500000LL){QTest::qWait(1);sample();}
+                while(InteractionTrace::now()-start<i*2500000LL){inputLoop.exec();sample();}
+                const auto now=InteractionTrace::now();
+                maxInputGap=std::max(maxInputGap,now-lastInput);lastInput=now;
                 input.position.rx()+=35.;input.timestamp+=2500000;client.strokeTo(input);
             }
+            tick.stop();
             client.endStroke();
             while(clock.elapsed()<10000 && (client.undoDepth()!=undo+1 || !ready())){
                 QTest::qWait(1);sample();
             }
             qInfo()<<"combined error"<<client.lastError()<<client.drawing()<<client.undoDepth();
-            qInfo()<<"combined ms first/max/total"<<first/1e6<<peak/1e6<<clock.elapsed()<<"updates"<<gaps.size()+1;
+            qInfo()<<"combined ms first/max/total"<<first/1e6<<peak/1e6<<clock.elapsed()<<"updates"<<gaps.size()+1<<"max input gap ms"<<maxInputGap/1e6;
             QCOMPARE(client.undoDepth(),undo+1);QVERIFY(ready());
             QVERIFY(client.lastError().isEmpty());
             QVERIFY(gaps.size()>1);

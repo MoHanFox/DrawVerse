@@ -384,6 +384,20 @@ ColumnLayout {
                             }
                             onEditType:if(root.canvasView && root.canvasView.typeEditor && !row.modelData.effectiveLocks)root.canvasView.typeEditor.editLayer(row.modelData.id)
                             objectName:"contentLayerThumbnail:"+row.modelData.id
+                            Rectangle {
+                                visible:!!row.modelData.lettering?.perspective
+                                anchors.fill:parent;anchors.margins:1;color:Theme.input;z:2
+                                Label {
+                                    anchors.centerIn:parent;text:row.modelData.lettering?.reference?"◎":"⌖"
+                                    color:row.modelData.lettering?.reference?"#60bcff":Theme.text
+                                    font.pixelSize:18
+                                }
+                                Rectangle {
+                                    visible:!!row.modelData.lettering?.reference
+                                    anchors.top:parent.top;anchors.right:parent.right
+                                    width:6;height:6;radius:3;color:"#60bcff"
+                                }
+                            }
                             visible:!row.modelData.group
                             node:row.modelData;selected:PaintClient.activeLayer===row.modelData.id
                             Rectangle {visible:row.modelData.image===true;width:11;height:11;anchors.right:parent.right;anchors.bottom:parent.bottom;color:Theme.surface;border.color:Theme.muted;border.width:1;Icon{anchors.fill:parent;anchors.margins:1;name:row.modelData.lettering && row.modelData.lettering.body?"typeTool":"page"}}
@@ -466,6 +480,20 @@ ColumnLayout {
     BlendingWindow {id:blending;transientParent:root.Window.window}
     GlassMenu {
         id: layerContextMenu; objectName: "layerContextMenu"
+        GlassMenuItem {
+            visible:!!root.selected.lettering?.perspective
+            height:visible ? implicitHeight : 0
+            enabled:!!root.canvasView?.assist?.canManage
+            text:"重新设置透视辅助"; icon.name:"settings"
+            onTriggered:root.canvasView.assist.manage()
+        }
+        GlassMenuItem {
+            visible:!!root.selected.lettering?.perspective
+            height:visible ? implicitHeight : 0
+            enabled:!!root.canvasView?.assist?.canManage
+            text:"使用参考系"; checked:!!root.selected.lettering?.reference
+            onTriggered:root.canvasView.assist.toggleReference()
+        }
         GlassMenuItem {objectName:"contextBlending";text:"混合设置…";shortcutLabel:ShortcutSettings.bindings.blending;enabled:root.unlocked;onTriggered:blending.openFor(root.control)}
         MenuRule {}
         GlassMenuItem {objectName:"contextMergeLayers";text:PaintClient.mergeLayersText;enabled:PaintClient.canMergeLayers;onTriggered:PaintClient.mergeSelectedLayers()}

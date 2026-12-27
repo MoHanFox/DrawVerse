@@ -2683,6 +2683,19 @@ PaintStatus paint_session_composition_tile(struct PaintCore *core,
                                            struct PaintCompositionTile *out_tile);
 
 /**
+ * Copy a contiguous range of immutable tile descriptors under one publication check.
+ * # Safety
+ * The key must be initialized and output must cover count nonoverlapping tile records.
+ */
+PaintStatus paint_session_composition_tiles(struct PaintCore *core,
+                                            struct PaintSession *handle,
+                                            const struct PaintCompositionKey *expected,
+                                            uint32_t first,
+                                            uint32_t count,
+                                            uint32_t stride,
+                                            struct PaintCompositionTile *output);
+
+/**
  * Current selected executor, including the reason for a CPU fallback. No terminator.
  * # Safety
  * Follow the caller-memory contract; capacity and out_required use bytes.

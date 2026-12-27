@@ -201,21 +201,62 @@ ApplicationWindow {
     property url pendingOpen: ""
     property bool savingBeforeAction: false
     property string fileNotice: ""
-    property string statusWarning: ""
     function showWarning(message) {
-        if (!message || !hasDocuments) return
-        statusWarning = message
-        warningTimeout.restart()
-        Workspace.playWarningSound()
-    }
-    Timer {
-        id: warningTimeout
-        interval: 5000
-        onTriggered: root.statusWarning = ""
+        if (!message) return
+        const recoverable=/^(请|正在|当前|不能|不支持|已取消)/.test(message)
+        if (message.includes("rasterize image before painting"))
+            message="请先栅格化图片图层，或新建像素图层后再绘制。"
+        notification.show(message,recoverable ? 1 : 2)
     }
     function reportFileNotice(message) {
-        fileNotice = message
-        showWarning(message)
+        fileNotice=message
+        if (message) notification.show(message,/^(无法|文件操作未完成)/.test(message) ? 2 : 1)
+    }
+    Rectangle {
+        id:notification
+        objectName:"messageToast"
+        property int severity:0
+        property real remaining:0
+        readonly property color accent:["#76aaff","#f2c451","#ff6767"][severity]
+        function show(message,level) {
+            if (!message) return
+            countdown.stop()
+            severity=level
+            caption.text=message
+            remaining=1
+            countdown.start()
+            if (level>0) Workspace.playWarningSound()
+        }
+        NumberAnimation {
+            id:countdown;target:notification;property:"remaining";from:1;to:0
+            duration:3000+notification.severity*1000
+        }
+        visible:remaining>0
+        anchors.horizontalCenter:parent.horizontalCenter
+        anchors.bottom:parent.bottom
+        anchors.bottomMargin:PaintClient.longTaskVisible || PaintClient.transferTask.length || PaintClient.importingBrushName.length ? 124 : 44
+        width:Math.min(340,parent.width-24)
+        height:Math.max(64,caption.implicitHeight+36)
+        radius:8;color:Theme.surface;border.color:Theme.controlEdge;z:100000
+        Rectangle {
+            x:14;y:(parent.height-16-height)/2
+            width:28;height:28;radius:6;color:Theme.hover
+            Icon {
+                anchors.centerIn:parent;width:17;height:17
+                name:notification.severity===0?"message":"warning"
+                color:notification.accent
+            }
+        }
+        Label {
+            id:caption;objectName:"statusWarning"
+            x:51;width:parent.width-x-14;y:(parent.height-16-height)/2
+            textFormat:Text.PlainText;wrapMode:Text.Wrap;color:Theme.strongText;font.pixelSize:12
+        }
+        Rectangle {
+            x:15;y:parent.height-16;width:parent.width-30;height:3;radius:1.5
+            color:Theme.controlEdge
+            Rectangle {width:parent.width*notification.remaining;height:3;radius:1.5;color:notification.accent}
+        }
     }
     property var canvasResizeTarget:null
     readonly property bool canvasAdjusting:canvasResizeTarget!==null
@@ -229,7 +270,8 @@ ApplicationWindow {
     }
     function endCanvasResize(){canvasResizeTarget=null;Workspace.canvasAdjusting=false}
     readonly property bool liquifying:PaintClient.liquifyActive || canvasAdjusting
-    property bool blurring:false
+    property bool filterEditing:false
+    readonly property bool blurring:filterEditing || !!canvas?.guideEditing
     readonly property bool editing:blurring || liquifying || PaintClient.transformActive
     onEditingChanged:if(!editing && (fileNotice==="请先确定或取消调整画布" || fileNotice==="请先确定或取消液化" || fileNotice==="请先确定或取消自由变换"))fileNotice=""
     property var floatingWindows: ({})
@@ -576,9 +618,17 @@ ApplicationWindow {
         }
         GlassMenu {
             topLevel:true
-            objectName:"toolsMenu"
+            id:toolsMenu; objectName:"toolsMenu"
+            readonly property var guides:root.workspaceVisible && root.canvas ? root.canvas.assist : null
             title:"工具"
-            Action { text:"透视辅助（待支持）"; enabled:false }
+            GlassMenu {
+                title:"透视辅助"; cascadeParent:toolsMenu
+                Action { text:"添加"; icon.name:"plus"; enabled:!!toolsMenu.guides?.available
+                    onTriggered:toolsMenu.guides.openSettings() }
+                Action { text:"管理"; icon.name:"settings"; enabled:!!toolsMenu.guides?.canManage
+                    onTriggered:toolsMenu.guides.manage() }
+            }
+            Action { text:"形状辅助（待支持）"; enabled:false }
             Action { text:"即时回放（待支持）"; enabled:false }
         }
         GlassMenu {
@@ -729,7 +779,7 @@ ApplicationWindow {
         onRecentRequested: url => { root.pendingOpen=url; root.requestAction("open") }
         ready:root.startupReady
         stage:!root.startupClient || !root.startupClient.brushLibraryReady?"正在加载笔刷与偏好设置…":!root.startupClient.ready?"正在初始化绘画引擎…":"正在准备笔刷资源…"
-        error:root.fileNotice.length?root.fileNotice:PaintClient.lastError
+        error:root.startupReady ? "" : (root.fileNotice.length?root.fileNotice:PaintClient.lastError)
         onNewCanvasRequested:newDialog.open()
         onOpenRequested:openDialog.open()
     }
@@ -744,7 +794,7 @@ ApplicationWindow {
         WorkspaceStatusBar {
             Layout.fillWidth:true
             client:PaintClient;canvasView:root.canvas;hasDocument:documents.activeId.length>0
-            cornerRadius:root.cornerRadius;notice:root.statusWarning
+            cornerRadius:root.cornerRadius
         }
     }
     Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.copy;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.copySelectedLayers()}
@@ -1214,6 +1264,7 @@ ApplicationWindow {
     }
     Connections {
         target: PaintClient
+        function onFileSaved(message) {notification.show(message,0)}
         function onErrorChanged() { root.showWarning(PaintClient.lastError) }
         function onFileFinished(success) {
             root.reportFileNotice(success || PaintClient.lastError.length ? "" : "文件操作未完成")

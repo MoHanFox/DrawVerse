@@ -28,7 +28,7 @@ Item {
     readonly property real fraction:measured?Math.min(1,(progress.completed||0)/progress.total):brushOnly?(current-1)/Math.max(1,packages):0
     readonly property var task:brushOnly?["importBrush","正在导入笔刷   "+packageName]:
         computing?([[],["transform","正在应用变换"],["liquify","正在应用液化"],["photo","正在翻转图像"]][progress.kind] || ["settings","正在处理"]):
-        (({filter:["settings","正在应用滤镜"],create:["newPage","正在创建画布"],open:["folder","正在打开文件"],place:["imageImport","正在置入图片"],save:["saveFile","正在保存文件"],
+        (({perspective:["settings","正在生成透视辅助图层"],filter:["settings","正在应用滤镜"],create:["newPage","正在创建画布"],open:["folder","正在打开文件"],place:["imageImport","正在置入图片"],save:["saveFile","正在保存文件"],
            copy:["copyLayers","正在复制图层"],cut:["cutLayers","正在剪切图层"],paste:["clipboard","正在粘贴图层"]})[transfer] || ["photo","正在处理"])
     visible:brushOnly?packageName.length>0:!packageName.length && (computing || (delayed && !!transfer))
     MouseArea {anchors.fill:parent;enabled:root.computing;acceptedButtons:Qt.AllButtons}

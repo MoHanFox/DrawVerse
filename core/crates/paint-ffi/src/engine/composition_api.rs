@@ -302,6 +302,43 @@ pub unsafe extern "C" fn paint_session_composition_operation(
     })
 }
 
+/// Copy a contiguous range of immutable tile descriptors under one publication check.
+/// # Safety
+/// The key must be initialized and output must cover count nonoverlapping tile records.
+#[no_mangle]
+pub unsafe extern "C" fn paint_session_composition_tiles(
+    core: *mut PaintCore,
+    handle: *mut PaintSession,
+    expected: *const PaintCompositionKey,
+    first: u32,
+    count: u32,
+    stride: u32,
+    output: *mut PaintCompositionTile,
+) -> PaintStatus {
+    boundary(|| unsafe {
+        if stride as usize != size_of::<PaintCompositionTile>() || count == 0 || count > 4096 {
+            return Err(ApiError::invalid("composition descriptor batch"));
+        }
+        let key = key(expected)?;
+        let session = session(core, handle)?;
+        let service = session.composition();
+        let (lease, _) = service.get(key)?;
+        let end = first.checked_add(count).ok_or_else(|| ApiError::invalid("tile range"))?;
+        let tiles = lease.plan.tiles.get(first as usize..end as usize)
+            .ok_or_else(|| ApiError::new(PAINT_NOT_FOUND, "composition tile range"))?;
+        let records: Vec<_> = tiles.iter().map(|tile| PaintCompositionTile {
+            struct_size: size_of::<PaintCompositionTile>() as u32,
+            format: PAINT_COMPOSITION_LINEAR_RGBA32F as u32,
+            content_id: tile.content_id,
+            tile_x: tile.coord.signed_x(),
+            tile_y: tile.coord.signed_y(),
+            required_bytes: paint_core::TILE_BYTES as u64,
+            reserved: 0,
+        }).collect();
+        service.publish_read(key, || pointers::write_slice(output, &records))
+    })
+}
+
 /// Read a stable tile identity and local signed 64px coordinates, without IO.
 /// # Safety
 /// Initialize key/out_tile sizes; outputs must not overlap inputs.

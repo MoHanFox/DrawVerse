@@ -650,6 +650,7 @@ fn mask_to_text(mask: &SelectionMask) -> String {
 
 fn mask_from_text(text: &str, width: u32, height: u32) -> Result<SelectionMask> {
     let bytes = (width as usize) * (height as usize);
+    if bytes > MAX_SELECTION_MASK_BYTES {return Err(Error::ResourceLimit("selection mask size"));}
     let graded = text.starts_with('g');
     let runs = hex_decode(if graded { &text[1..] } else { text })?;
     let mut coverage = Vec::with_capacity(bytes);
@@ -1084,7 +1085,7 @@ impl Selection {
     }
     pub fn from_text(text: &str) -> Result<Self> {
         let invalid = || Error::InvalidArgument("invalid selection encoding");
-        if text.len() > 1024 * 1024 || !text.is_ascii() {
+        if text.len() > 128 * 1024 * 1024 || !text.is_ascii() {
             return Err(invalid());
         }
         let mut parts = text.split(';');
@@ -1283,7 +1284,14 @@ impl SelectionCoverageCache {
                         let hit = a[0].min(b[0]) <= cx + r
                             && a[0].max(b[0]) >= cx - r
                             && a[1].min(b[1]) <= cy + r
-                            && a[1].max(b[1]) >= cy - r;
+                            && a[1].max(b[1]) >= cy - r
+                            // Also test the segment normal. A diagonal edge's bounding
+                            // box can span thousands of completely interior tiles.
+                            && {
+                                let (vx, vy) = (b[0] - a[0], b[1] - a[1]);
+                                let distance = (vx * (cy - a[1]) - vy * (cx - a[0])).abs();
+                                distance <= (r + 1e-6) * (vx.abs() + vy.abs())
+                            };
                         a = b;
                         hit
                     });

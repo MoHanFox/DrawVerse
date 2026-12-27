@@ -129,7 +129,7 @@ fn layer_alpha_mask_uses_white_coverage_and_group_uses_its_subtree() {
 }
 
 #[test]
-fn layer_alpha_over_budget_rejects_without_changing_selection_or_history() {
+fn layer_alpha_pages_preserve_coverage_and_leave_history_untouched() {
     let mut doc = Document::new(8192, 4096).unwrap();
     let id = doc.active_layer();
     doc.layers[0].white = (8192, 4096);
@@ -141,6 +141,10 @@ fn layer_alpha_over_budget_rejects_without_changing_selection_or_history() {
     );
     let revision = doc.revision();
     let history = doc.history_depth();
+    let paged=doc.selection_from_layer_alpha(id,crate::SelectionOperation::Replace).unwrap();
+    assert_eq!(paged.coverage(0.5,0.5),0.);
+    assert_eq!(paged.coverage(0.5,2047.5),1.);
+    assert_eq!(paged.coverage(0.5,2048.5),1.);
     assert!(matches!(
         doc.layer_alpha_shape(id),
         Err(Error::ResourceLimit(_))

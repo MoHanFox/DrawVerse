@@ -91,9 +91,6 @@ Item {
                                 Layout.fillWidth: true; Layout.minimumWidth: 24
                                 axis:index;hue:wheel.hue;saturation:wheel.saturation;brightness:wheel.value
                                 value:index===0?wheel.hue:index===1?wheel.saturation:wheel.value
-                                ToolTip.delay:500
-                                ToolTip.visible:index<2 && hovered && !pressed
-                                ToolTip.text:"按住 Ctrl 保持视觉明度"
                                 onPressedChanged:if(index<2 && !pressed){wheel.endHueDrag();Workspace.hueDrag=0}
                                 onMoved:{
                                     if(index===2){wheel.pickHsv(wheel.hue,wheel.saturation,value);return}
@@ -153,16 +150,6 @@ Item {
                 Layout.fillWidth:true;Layout.fillHeight:true;Layout.preferredHeight:145;Layout.minimumHeight:colors.showLab && colors.showHsv?48:100;Layout.maximumHeight:190
                 onHueGesture:state=>Workspace.hueDrag=state
                 onVisibleChanged:if(!visible)Workspace.hueDrag=0
-                HoverHandler {id:ringHover}
-                ToolTip.delay:500
-                ToolTip.visible:ringHover.hovered && !Workspace.hueDrag && inRing
-                ToolTip.text:"按住 Ctrl 保持视觉明度"
-                readonly property bool inRing:{
-                    const p=ringHover.point.position
-                    const d=Math.hypot(p.x-width/2,p.y-height/2)
-                    const r=(Math.min(width,height)-6)/2
-                    return d>=r*.85 && d<=r
-                }
                 Icon {name:"layerLock";anchors.right:parent.right;width:16;height:16;color:Theme.primaryButton;visible:Workspace.hueDrag===2}
                 color:PaintClient.brushColor;onPicked:color=>PaintClient.brushColor=color
             }

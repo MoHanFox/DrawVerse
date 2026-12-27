@@ -29,7 +29,7 @@ Rectangle {
         blur.cx=blur.cy=0.5
         blur.ending=0
         blur.dirty=false
-        mainWindow.blurring=true
+        mainWindow.filterEditing=true
         blur.forceActiveFocus()
         if(kind>=7)blur.schedule()
     }
@@ -76,6 +76,12 @@ Rectangle {
         PaintCanvas {
             id:canvas;initialFitRatio:.76;objectName:root.initialDocument?"mainCanvas":"documentCanvas:"+root.documentId;anchors.fill:parent;client:root.ownClient;focus:true;enabled:!lettering.visible && !root.savingBlocked && !resizeOverlay.visible
             readonly property var typeEditor:lettering
+            readonly property var assist:guide
+            readonly property rect guideControlRect:guide.controlRect
+            guideEditing:guide.visible && guide.panel===1
+            snapEnabled:guide.canDraw && guide.references.length>0
+            onGuideBegin:point=>guide.begin(point)
+            onGuideMove:point=>guide.move(point)
             readonly property rect liquifyBarRect:liquifyPanel.active ? Qt.rect(liquifyPanel.x,liquifyPanel.y,liquifyPanel.width,liquifyPanel.height) : Qt.rect(0,0,0,0)
             readonly property var canvasResizeEditor:resizeOverlay.visible?resizeOverlay:null
             resizeNavigation:resizeOverlay.visible || lettering.visible
@@ -89,6 +95,10 @@ Rectangle {
                 fragmentShader:"qrc:/shaders/transform-composite.frag.qsb"
             }
         }
+    }
+    DrawingAssist {
+        id:guide; anchors.fill:parent; z:26; view:canvas; client:root.ownClient
+        visible:canvas.enabled && canvas.interactive && !root.editing && !client.adjustmentActive
     }
     Image {
         objectName:"secondaryBrushCursorImage";z:8
@@ -356,7 +366,7 @@ Rectangle {
             if (!kind || client.adjustmentBusy) return
             if (!client.adjustmentActive) {
                 kind=0
-                root.mainWindow.blurring=false
+                root.mainWindow.filterEditing=false
                 canvas.forceActiveFocus()
                 return
             }

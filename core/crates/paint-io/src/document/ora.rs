@@ -539,6 +539,10 @@ pub(crate) fn decode(
     } else {
         (sw, sh, standard_specs, standard_selection, standard_version)
     };
+    let selection=if names.contains("drawverse/selection.txt") && !selection.enabled() {
+        let encoded=entry(&mut zip,"drawverse/selection.txt",128*1024*1024)?;
+        paint_core::Selection::from_text(std::str::from_utf8(&encoded).map_err(|_|Error::Invalid("selection encoding"))?)?
+    } else {selection};
     let active = specs.iter().position(|l| l.selected).unwrap_or(0);
     let embedded_active = specs.get(active).map_or(0, |l|l.explicit_id);
     let mut layers = Vec::new();
@@ -690,7 +694,13 @@ pub(crate) fn encode(
         (false, true) => 6,
         (true, true) => 7,
     };
-    let mut xml=format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><image w=\"{}\" h=\"{}\" version=\"0.0.6\" xmlns:dv=\"urn:drawverse:layers:1\" dv:version=\"{}\" dv:selection=\"{}\"><stack>",snapshot.width,snapshot.height,model_version,snapshot.selection().to_text());
+    let selection_text=snapshot.selection().to_text();
+    let inline_selection=if selection_text.len()>512*1024 {
+        zip.start_file("drawverse/selection.txt",options)?;
+        zip.write_all(selection_text.as_bytes())?;
+        "3|0"
+    } else {selection_text.as_str()};
+    let mut xml=format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><image w=\"{}\" h=\"{}\" version=\"0.0.6\" xmlns:dv=\"urn:drawverse:layers:1\" dv:version=\"{}\" dv:selection=\"{}\"><stack>",snapshot.width,snapshot.height,model_version,inline_selection);
     let mut pixels = 0u64;
     let mut open_groups = Vec::new();
     for (index, layer) in snapshot.layers().iter().rev().enumerate() {

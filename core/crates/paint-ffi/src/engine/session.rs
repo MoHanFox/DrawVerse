@@ -1864,19 +1864,7 @@ impl Engine {
                     }
                     crate::selection_api::Edit::All => paint_core::Selection::all(w, h),
                     crate::selection_api::Edit::Layer(id, op) => {
-                        let next = self.document.selection().apply(
-                            self.document.layer_alpha_shape(id)?,
-                            op,
-                            w,
-                            h,
-                        )?;
-                        if next.to_text().len() > 1024 * 1024 {
-                            return Err(paint_core::Error::ResourceLimit(
-                                "layer alpha selection encoding",
-                            )
-                            .into());
-                        }
-                        next
+                        self.document.selection_from_layer_alpha(id,op)?
                     }
                     crate::selection_api::Edit::Clear => paint_core::Selection::default(),
                     crate::selection_api::Edit::Invert => {

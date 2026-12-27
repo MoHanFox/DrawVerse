@@ -807,6 +807,11 @@ impl Document {
             placed: Some(at),
             evicted: false,
         });
+        if width==self.width && height==self.height && self.transform.as_ref().is_some_and(|s|
+            s.source.text.as_deref().is_some_and(|t|t.starts_with(r#"{"perspective":"#))) {
+            self.layers[at].placed=Some(self.transform.as_ref().unwrap().source.clone());
+            return Ok(id);
+        }
         if let Err(e) = self.update_transform(geometry) {
             self.next_layer_id = id;
             self.cancel_transform()?;
@@ -1357,7 +1362,7 @@ impl Document {
                         index,
                         layer: after,
                     },
-                    if s.source.text.is_some(){crate::HistoryAction::TextLayer}else{crate::HistoryAction::PlaceImage},
+                    if s.source.text.as_deref().is_some_and(|t|!t.starts_with(r#"{"perspective":"#)){crate::HistoryAction::TextLayer}else{crate::HistoryAction::PlaceImage},
                 )
             } else {
                 (
@@ -1406,18 +1411,43 @@ impl Document {
         let field = |i: usize| u32::from_le_bytes(bytes[i*4..i*4+4].try_into().unwrap());
         let (w,h,scale) = (field(0),field(1),field(2));
         let (x,y) = (field(3) as i32,field(4) as i32);
-        let editing = field(5)!=0;
+        // Editable placements: text 0/1, perspective 2/3, reference flag only 4.
+        let mode=field(5);
+        // 5/6 carry native-size sparse guide tiles, avoiding a whole-canvas transform.
+        if mode>6 { return Err(bad()); }
+        let sparse=mode>=5;
+        if sparse && (w!=self.width || h!=self.height || scale!=1) {return Err(bad());}
+        let guide=mode>=2;
+        let editing=mode==1 || mode==3 || mode==6;
         let n = field(6) as usize;
         if w==0 || h==0 || w>65536 || h>65536 || !(1..=8).contains(&scale)
-            || n==0 || n>1048576 || bytes.len() as u64 != 28+n as u64+4*u64::from(w)*u64::from(h) {
+            || n==0 || n>1048576 || bytes.len()<28+n || (!sparse && bytes.len() as u64 != 28+n as u64+4*u64::from(w)*u64::from(h)) {
             return Err(bad());
         }
         let text:Arc<str> = std::str::from_utf8(&bytes[28..28+n]).map_err(|_|bad())?.into();
         let data=&bytes[28+n..];
         let at=self.layer_index(target)?;
         let before=self.layers[at].clone();
-        let mut geometry=TransformGeometry::rectangle(x as f64,y as f64,w as f64/scale as f64,h as f64/scale as f64);
-        if editing {
+        if guide && !text.starts_with(r#"{"perspective":"#) { return Err(bad()); }
+        if mode==4 {
+            let mut after=before.clone();
+            let image=after.placed.as_mut().ok_or_else(bad)?;
+            if !image.text.as_deref().is_some_and(|s|s.starts_with(r#"{"perspective":"#)) {return Err(bad());}
+            Arc::make_mut(image).text=Some(text);
+            self.commit_with_action(Command::LayerEdit{selection:None,before:vec![before],after:vec![after.clone()]},crate::HistoryAction::PlaceImage)?;
+            self.layers[at]=after;
+            self.dirty_all();
+            return Ok(());
+        }
+        let mut geometry=if guide {
+            TransformGeometry::rectangle(0.,0.,self.width as f64,self.height as f64)
+        } else {
+            TransformGeometry::rectangle(x as f64,y as f64,w as f64/scale as f64,h as f64/scale as f64)
+        };
+        if mode==3 || mode==6 {
+            self.check_ancestors(target,crate::LOCK_ALL)?;
+            if !before.text_source().as_deref().is_some_and(|s|s.starts_with(r#"{"perspective":"#)) {return Err(bad());}
+        } else if editing {
             self.check_ancestors(target,crate::LOCK_ALL)?;
             let old=before.placed.as_ref().filter(|p|p.text.is_some()).ok_or_else(bad)?;
             geometry=old.geometry.clone();
@@ -1439,6 +1469,47 @@ impl Document {
             let v=i as f32/255.;
             if v<=0.04045 {v/12.92} else {((v+0.055)/1.055).powf(2.4)}
         });
+        if sparse {
+            let mut rest=data;
+            while !rest.is_empty() {
+                let word=|s:&[u8]|u16::from_le_bytes([s[0],s[1]]) as usize;
+                if rest.len()<6 {return Err(bad());}
+                let tx=word(rest) as u32;
+                let ty=word(&rest[2..]) as u32;
+                let count=word(&rest[4..]);
+                rest=&rest[6..];
+                if tx>=w.div_ceil(64) || ty>=h.div_ceil(64) || !(1..=4096).contains(&count) || rest.len()<count*6 {return Err(bad());}
+                let mut pixels=vec![Pixel::TRANSPARENT;4096];
+                for record in rest[..count*6].chunks_exact(6) {
+                    let i=word(record);
+                    if i>=4096 || tx*64+i as u32%64>=w || ty*64+i as u32/64>=h {return Err(bad());}
+                    pixels[i]=Pixel::from_straight([lut[record[2] as usize],lut[record[3] as usize],lut[record[4] as usize],record[5] as f32/255.])?;
+                }
+                rest=&rest[count*6..];
+                let tile=Arc::new(Tile::from_pixels(pixels)?);
+                self.pool.attach(&tile)?;
+                if src.tiles.insert(TileCoord{x:tx,y:ty},tile).is_some() {return Err(bad());}
+                self.pool.trim()?;
+            }
+            if editing {
+                if self.tile_count().saturating_sub(before.tiles.len())+src.tiles.len()>self.options.max_document_tiles {
+                    return Err(Error::ResourceLimit("guide tiles"));
+                }
+                let mut after=before.clone();
+                after.tiles=src.tiles.clone();
+                after.placed=Some(Arc::new(PlacedImage{text:Some(text),source:src,bounds:[0.,0.,w as f64,h as f64],geometry}));
+                self.commit_with_action(Command::LayerEdit{selection:None,before:vec![before],after:vec![after.clone()]},crate::HistoryAction::PlaceImage)?;
+                self.layers[at]=after;
+                self.dirty_all();
+            } else {
+                self.place_source(src,w,h,"透视辅助".into(),Some((text,geometry)))?;
+                if let Err(e)=self.commit_transform() {
+                    self.cancel_transform()?;
+                    return Err(e);
+                }
+            }
+            return Ok(());
+        }
         for ty in 0..h.div_ceil(64) {
             for tx in 0..w.div_ceil(64) {
                 let mut pixels=vec![Pixel::TRANSPARENT;4096];
@@ -1461,7 +1532,7 @@ impl Document {
             }
         }
         let next=self.next_layer_id;
-        let id=self.place_source(src,w,h,"文字".into(),Some((text,geometry)))?;
+        let id=self.place_source(src,w,h,if guide {"透视辅助".into()} else {"文字".into()},Some((text,geometry)))?;
         if editing {
             let rendered=self.layer(id).ok_or_else(bad)?.clone();
             self.cancel_transform()?;
@@ -1469,7 +1540,7 @@ impl Document {
             let mut after=before.clone();
             after.tiles=rendered.tiles;
             after.placed=rendered.placed;
-            self.commit_with_action(Command::LayerEdit{selection:None,before:vec![before],after:vec![after.clone()]},crate::HistoryAction::TextLayer)?;
+            self.commit_with_action(Command::LayerEdit{selection:None,before:vec![before],after:vec![after.clone()]},if guide {crate::HistoryAction::PlaceImage} else {crate::HistoryAction::TextLayer})?;
             self.layers[at]=after;
             self.dirty_all();
         } else if let Err(e)=self.commit_transform() {

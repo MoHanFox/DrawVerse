@@ -96,9 +96,6 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
             m_retryRequested=true;m_attemptRevision=~quint64(0);return {};
         }
         if(status!=PAINT_OK){fallback=QStringLiteral("CPU: composition request %1").arg(status);return {};}
-        // Discard expired identities from abandoned/retired plans. With the
-        // transport's two-plan cache bound, retain live hits without pinning pixels.
-        for(auto it=m_cache.begin();it!=m_cache.end();)if(it.value().expired())it=m_cache.erase(it);else ++it;
         m_packet=std::make_shared<CompositionPacket>();m_packet->region=view.region;m_packet->pixels=view.pixels;m_packet->lod=lod;
     }
     auto abandon=[&](PaintStatus status){
@@ -173,18 +170,26 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
             }
             if(!initialized[int(output)])return abandon(PAINT_UNSUPPORTED);
         }else if(info.reserved[0] || info.reserved[1])return abandon(PAINT_UNSUPPORTED);
-        for(quint32 i=0;i<info.tile_count;++i){
-            auto tile=dto<PaintCompositionTile>();const auto result=paint_session_composition_tile(core,session,&info.key,i,&tile);
+        if(m_cache.size()>std::max<qsizetype>(2048,qsizetype(info.tile_count)*3)){
+            for(auto it=m_cache.begin();it!=m_cache.end();)if(it.value().expired())it=m_cache.erase(it);else ++it;
+        }
+        m_packet->tiles.resize(info.tile_count);
+        for(quint32 i=0;i<info.tile_count;){
+            const auto count=std::min<quint32>(4096,info.tile_count-i);
+            const auto result=paint_session_composition_tiles(core,session,&info.key,i,count,sizeof(PaintCompositionTile),m_packet->tiles.data()+i);
             if(result!=PAINT_OK)return abandon(result);
-            if(tile.required_bytes!=65536 || tile.format!=4)return abandon(PAINT_UNSUPPORTED);
-            m_packet->tiles.append(tile);
+            i+=count;
         }
         m_packet->data.reserve(info.tile_count);
     }
     QElapsedTimer elapsed;elapsed.start();int reads=0;
     while(m_packet->data.size()<m_packet->tiles.size()){
         const auto index=m_packet->data.size();const auto identity=m_packet->tiles[index].content_id;
-        auto data=m_cache.value(identity).lock();
+        const auto &tile=m_packet->tiles.at(index);
+        if(tile.required_bytes!=65536 || tile.format!=4)return abandon(PAINT_UNSUPPORTED);
+        const auto *prev=m_recent.isEmpty()?nullptr:m_recent.constLast().get();
+        auto data=prev && index<prev->tiles.size() && prev->tiles[index].content_id==identity
+            ?prev->data[index]:m_cache.value(identity).lock();
         if(!data){
             auto mutableData=CompositionTileData::allocate();
             if(!mutableData){m_recent.clear();mutableData=CompositionTileData::allocate();}
@@ -219,8 +224,5 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         m_recent.last()=result;
     else m_recent.append(result);
     while(m_recent.size()>2)m_recent.removeFirst();
-    m_cache.clear();
-    for(const auto &recent:m_recent)for(int i=0;i<recent->tiles.size();++i)
-        m_cache.insert(recent->tiles[i].content_id,recent->data[i]);
     fallback.clear();return result;
 }

@@ -9,6 +9,7 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QPainter>
+#include <QPainterPath>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -217,6 +218,12 @@ public:
         const auto settings=preferences();
         const auto desired=settings->value("performance/computeDevice","auto").toString();
         if((desired!=m_computeDevice) && !info.stroke_active && !(info.flags&(PAINT_SESSION_LIQUIFY|PAINT_SESSION_TRANSFORM|PAINT_SESSION_LAYER_MOVE|PAINT_SESSION_ADJUSTMENT))) {
+            // Device enumeration can finish after the first file or stroke
+            // has already been submitted. Retry on the next settings check.
+            QMutexLocker lock(&m_connection->mutex);
+            if(m_connection->fileJob.load()!=m_deliveredFile ||
+               paint_session_info(m_core,m_session,&info)!=PAINT_OK || info.queue_length || info.stroke_active ||
+               (info.flags&(PAINT_SESSION_FAILED|PAINT_SESSION_LIQUIFY|PAINT_SESSION_TRANSFORM|PAINT_SESSION_LAYER_MOVE|PAINT_SESSION_ADJUSTMENT)))return;
             const auto bytes=desired.toUtf8();quint64 sequence=0;
             if(paint_session_set_compute(m_core,m_session,reinterpret_cast<const uint8_t*>(bytes.constData()),quint64(bytes.size()),&sequence)==PAINT_OK) {
                 m_computeDevice=desired;m_computeSequence=sequence;
@@ -1386,6 +1393,8 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         InteractionTrace::point("move.metadata.revision",double(info.revision));
         InteractionTrace::point("move.metadata.generation",double(info.document_generation));
         m_completedSequence=info.completed_sequence;
+        const bool bucketFinished = m_bucketSequence && !bucketBusy();
+        if (bucketFinished) m_bucketSequence=0;
         for(const auto &value:committedStrokes) {
             const auto found=m_pendingStrokeColors.constFind(value.toULongLong());
             if(found==m_pendingStrokeColors.cend())continue;
@@ -1491,7 +1500,7 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
             if(!m_selectedLayers.contains(selectedId)){m_selectedLayers={selectedId};emit selectedLayersChanged();}
         }
         if (changedLayers || activeChanged) pruneSelectedLayers();
-        if (wasLiquify!=m_liquifyActive || wasTransform!=m_transformActive || wasTransformBusy!=transformBusy() || wasLiquifyBusy!=liquifyBusy() || propertiesChanged || wasReady != m_ready || wasModified != modified() || wasLayerBusy != layerEditBusy()) emit stateChanged();
+        if (bucketFinished || wasLiquify!=m_liquifyActive || wasTransform!=m_transformActive || wasTransformBusy!=transformBusy() || wasLiquifyBusy!=liquifyBusy() || propertiesChanged || wasReady != m_ready || wasModified != modified() || wasLayerBusy != layerEditBusy()) emit stateChanged();
         if(m_pendingCanvasResize && info.completed_sequence>=m_pendingCanvasResize){
             const bool success=info.last_error_status==PAINT_OK || info.last_error_sequence!=m_pendingCanvasResize;
             m_pendingCanvasResize=0;emit canvasResizeFinished(success);
@@ -1592,6 +1601,8 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
             }
         }
         if (!success) showError(message);
+        else if(info.kind==PAINT_FILE_SAVE && info.result_generation==m_generation)
+            emit fileSaved(info.format==PAINT_FILE_OPENRASTER?QStringLiteral("工程已保存"):QStringLiteral("文件已导出"));
         m_ready = !m_closing && !m_pendingNew && !m_backendFailed;
         emit stateChanged(); emit fileFinished(success);
     });
@@ -2491,7 +2502,7 @@ bool PaintCoreClient::bucketFill(QPointF position) {
     uint64_t sequence=0;QMutexLocker lock(&m_connection->mutex);if(!m_connection->session)return false;
     const auto status=paint_session_bucket_fill(m_connection->core,m_connection->session,&request,&sequence);lock.unlock();
     if(status!=PAINT_OK){showError(immediateError(status));return false;}
-    m_pendingLayer=m_pendingMutation=sequence;emit stateChanged();return true;
+    m_bucketSequence=m_pendingLayer=m_pendingMutation=sequence;emit stateChanged();return true;
 }
 
 
@@ -3136,6 +3147,7 @@ bool PaintCoreClient::clipboardHasImage() const {
         QStringList{"png","jpg","jpeg","webp"}.contains(QFileInfo(urls.first().toLocalFile()).suffix().toLower());
 }
 QString PaintCoreClient::transferTask() const {
+    if(m_guidePreparing || (m_pendingLayer && m_pendingLayer==m_guideSequence))return "perspective";
     if(m_fileBusy)return m_transferKind==PAINT_FILE_OPEN?"open":m_transferKind==PAINT_FILE_PLACE?"place":"save";
     if(m_adjustmentCommitRequested && m_pendingAdjustment)return "filter";
     if(m_pendingNew)return "create";
@@ -3188,6 +3200,7 @@ bool PaintCoreClient::submitLayerAction(quint32 kind,const QByteArray &bytes) {
             paste?reinterpret_cast<const uint8_t*>(bytes.constData()):nullptr,paste?static_cast<uint64_t>(bytes.size()):0,&sequence);
         if(status!=PAINT_OK)error=immediateError(status);}
     if(status!=PAINT_OK){showError(error);return false;}
+    if(m_submittingGuide)m_guideSequence=sequence;
     m_copyKind=kind;
     m_pendingLayer=sequence;
     const bool copy=kind==PAINT_LAYER_ACTION_COPY || kind==PAINT_LAYER_ACTION_COPY_SELECTED_PIXELS;
@@ -3987,6 +4000,117 @@ void PaintCoreClient::textSpacing(QObject *editor,int tracking,int leading) {
     QTextBlockFormat b;
     b.setLineHeight(leading,QTextBlockFormat::LineDistanceHeight);
     c.mergeBlockFormat(b);
+}
+
+// The grid is sparse. Rasterize bounded pages off the GUI thread and
+// transmit only covered pixels in native 64x64 document tile order.
+static QByteArray perspectivePacket(const QVariantList &nodes,const QByteArray &json,int w,int h,int mode) {
+    QByteArray packet;
+    for(int v:{w,h,1,0,0,mode,int(json.size())}) {
+        const auto le=qToLittleEndian(qint32(v));
+        packet.append(reinterpret_cast<const char*>(&le),4);
+    }
+    packet.append(json);
+    if(mode==4) {packet.append(4,char(0));return packet;}
+    constexpr double pi=3.141592653589793;
+    const double r=std::min(w,h)*.5;
+    QList<std::pair<QColor,QPainterPath>> paths;
+    for(const auto &value:nodes) {
+        const auto node=value.toMap();
+        const double x=node.value("x").toDouble(),y=node.value("y").toDouble();
+        if (!std::isfinite(x) || !std::isfinite(y)) return {};
+        const int count=std::clamp(node.value("density").toInt(),4,64);
+        QColor color(node.value("color").toString());
+        color.setAlphaF(.70f);
+        QPainterPath path;
+        if(node.value("fish").toBool()) {
+            path.addEllipse(QPointF(),r,r);
+            // Two cubic halves of the arc between the lens poles. Avoid
+            // constructing and clipping huge circles near the horizon.
+            for(int side=0;side<2;++side) {
+                const auto p=[side](double u,double v){return side ? QPointF(v,u) : QPointF(u,v);};
+                path.moveTo(p(-r,0));path.lineTo(p(r,0));
+                for(int j=1;j<count;++j) {
+                    const double a=j*pi/(2*count),k=4*r*std::tan(a/4)/(3*std::sin(a));
+                    for(int sign:{-1,1}) {
+                        const double d=sign*r*std::tan(a/2),u=r-k*std::cos(a),v=sign*k*std::sin(a);
+                        path.moveTo(p(-r,0));
+                        path.cubicTo(p(-u,v),p(-k,d),p(0,d));
+                        path.cubicTo(p(k,d),p(u,v),p(r,0));
+                    }
+                }
+            }
+        } else {
+            const double length=std::hypot(w,h)+std::hypot(x,y);
+            for(int j=0;j<count;++j) {
+                const double a=j*pi/count;
+                const QPointF v(length*std::cos(a),length*std::sin(a));
+                path.moveTo(-v);path.lineTo(v);
+            }
+        }
+        paths.append(std::make_pair(color,path.translated(x,y)));
+    }
+    const auto word=[&](int v){
+        const auto le=qToLittleEndian(quint16(v));
+        packet.append(reinterpret_cast<const char*>(&le),2);
+    };
+    constexpr int page=1024;
+    QImage surface(page,page,QImage::Format_RGBA8888);
+    if(surface.isNull())return {};
+    const double thickness=std::max(1.25,std::max(w,h)/1800.);
+    for(int y=0;y<h;y+=page)for(int x=0;x<w;x+=page) {
+        surface.fill(Qt::transparent);
+        QPainter painter(&surface);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.translate(-x,-y);
+        for(const auto &path:paths) painter.strokePath(path.second,QPen(path.first,thickness));
+        painter.end();
+        const int rows=std::min(page,h-y),cols=std::min(page,w-x);
+        for(int by=0;by<rows;by+=64)for(int bx=0;bx<cols;bx+=64) {
+            const auto start=packet.size();
+            word((x+bx)/64);word((y+by)/64);word(0);
+            int count=0;
+            for(int j=0;j<std::min(64,rows-by);++j) {
+                const auto *line=surface.constScanLine(by+j)+4*bx;
+                for(int i=0;i<std::min(64,cols-bx);++i) {
+                    if(!line[i*4+3])continue;
+                    word(j*64+i);packet.append(reinterpret_cast<const char*>(line+4*i),4);
+                    ++count;
+                }
+            }
+            if(!count)packet.resize(start);
+            else qToLittleEndian(quint16(count),packet.data()+start+4);
+        }
+    }
+    return packet;
+}
+
+bool PaintCoreClient::commitPerspective(const QVariantList &nodes, bool reference, int mode) {
+    if(nodes.isEmpty() || mode<2 || mode>4 || layerEditBusy() || !m_ready || m_closing || m_fileBusy || m_drawing)return false;
+    const auto json=QJsonDocument(QJsonObject{{"perspective",QJsonArray::fromVariantList(nodes)},
+        {"reference",reference}}).toJson(QJsonDocument::Compact);
+    if(json.size()>1048576){showError(QStringLiteral("透视点数据过大"));return false;}
+    if(mode==4)return submitLayerAction(PAINT_LAYER_ACTION_TEXT,perspectivePacket(nodes,json,1,1,4));
+    auto packet=std::make_shared<QByteArray>();
+    auto *worker=QThread::create([packet,nodes,json,w=m_width,h=m_height,mode]{
+        try {*packet=perspectivePacket(nodes,json,w,h,mode+3);}
+        catch(const std::bad_alloc &) {packet->clear();}
+    });
+    m_guidePreparing=true;
+    emit stateChanged();
+    connect(worker,&QThread::finished,this,[this,packet,id=m_active,generation=m_generation]{
+        m_guidePreparing=false;
+        m_submittingGuide=true;
+        if(!m_closing && (m_active!=id || m_generation!=generation || packet->isEmpty()
+            || !submitLayerAction(PAINT_LAYER_ACTION_TEXT,*packet))) {
+            showError(QStringLiteral("未能生成透视辅助图层，请检查当前图层和可用内存"));
+        }
+        m_submittingGuide=false;
+        emit stateChanged();
+    });
+    connect(worker,&QThread::finished,worker,&QObject::deleteLater);
+    worker->start();
+    return true;
 }
 
 bool PaintCoreClient::commitText(QObject *editor,int x,int y,bool editing,int alignment,int vertical,int tracking,int leading,int boxWidth,int boxHeight) {

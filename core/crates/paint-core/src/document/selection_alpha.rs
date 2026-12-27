@@ -4,6 +4,38 @@ use crate::{SelectionKind, SelectionMask, SelectionShape};
 
 impl Document {
     pub fn layer_alpha_shape(&self, id: LayerId) -> Result<SelectionShape> {
+        let mut pages=self.layer_alpha_pages(id,false)?;
+        pages.pop().ok_or(Error::InvalidArgument("empty alpha pages"))
+    }
+
+    pub fn selection_from_layer_alpha(&self,id:LayerId,op:crate::SelectionOperation)->Result<crate::Selection> {
+        use crate::SelectionOperation as Op;
+        let mut pages=self.layer_alpha_pages(id,true)?;
+        let mut result=self.selection.clone();
+        let intersect=pages.len()>1 && op==Op::Intersect && result.enabled();
+        let mut operation=if intersect {Op::Replace} else {op};
+        for mut page in pages.drain(..) {
+            // Intersect each disjoint band against the original selection, then
+            // union the bands. Sequential intersections would yield an empty mask.
+            if intersect {
+                let mask=page.mask.take().ok_or(Error::InvalidArgument("alpha page"))?;
+                let mut alpha=mask.alpha_bytes();
+                let mut row=vec![0.;mask.width() as usize];
+                for (j,values) in alpha.chunks_mut(row.len()).enumerate() {
+                    self.selection.coverage_span(page.x+0.5,page.y+j as f64+0.5,&mut row);
+                    for (v,&a) in values.iter_mut().zip(&row) {
+                        *v=(*v).min((a*255.).round() as u8);
+                    }
+                }
+                page.mask=Some(SelectionMask::from_alpha(mask.width(),mask.height(),alpha)?);
+            }
+            result=result.apply(page,operation,self.width,self.height)?;
+            if operation!=Op::Subtract {operation=Op::Add;}
+        }
+        Ok(result)
+    }
+
+    fn layer_alpha_pages(&self,id:LayerId,paged:bool)->Result<Vec<SelectionShape>> {
         self.idle()?;
         let layer = &self.layers[self.layer_index(id)?];
         // Implicit backgrounds/masks may be enormous: retain their exact rectangle
@@ -21,14 +53,14 @@ impl Document {
                 (x, y, right - x, bottom - y)
             };
             if w > 0 && h > 0 {
-                return Ok(SelectionShape::geometry(
+                return Ok(vec![SelectionShape::geometry(
                     SelectionKind::Rectangle,
                     x as f64,
                     y as f64,
                     w as f64,
                     h as f64,
                     false,
-                ));
+                )]);
             }
         }
         let mut layers = if layer.group {
@@ -127,25 +159,31 @@ impl Document {
             height.into(),
             false,
         );
-        if !rectangle {
-            if bytes > crate::MAX_SELECTION_MASK_BYTES as u64 {
-                return Err(Error::ResourceLimit("layer alpha selection mask"));
-            }
-            let mut alpha = Vec::new();
-            alpha
-                .try_reserve_exact(bytes as usize)
-                .map_err(|_| Error::ResourceLimit("layer alpha selection allocation"))?;
-            if nonzero == 0 {
-                alpha.push(0);
-            } else {
-                for y in top..top + height {
-                    alpha.extend(read(left, y, width)?);
+        if rectangle {return Ok(vec![shape]);}
+        let rows=(crate::MAX_SELECTION_MASK_BYTES / width as usize) as u32;
+        if rows==0 || (!paged && height>rows) || height.div_ceil(rows) as usize>crate::MAX_SELECTION_STEPS {
+            return Err(Error::ResourceLimit("layer alpha selection pages"));
+        }
+        let mut pages=Vec::new();
+        for y0 in (top..top+height).step_by(rows as usize) {
+            let h=rows.min(top+height-y0);
+            let mut alpha=Vec::new();
+            alpha.try_reserve_exact(width as usize*h as usize)
+                .map_err(|_|Error::ResourceLimit("layer alpha selection allocation"))?;
+            if nonzero==0 {alpha.push(0);}
+            else {
+                for y in y0..y0+h {
+                    alpha.extend(read(left,y,width)?);
                     self.pool.trim()?;
                 }
             }
-            shape.mask = Some(SelectionMask::from_alpha(width, height, alpha)?);
+            if nonzero>0 && alpha.iter().all(|&a|a==0) {continue;}
+            shape.y=y0.into();
+            shape.height=h.into();
+            shape.mask=Some(SelectionMask::from_alpha(width,h,alpha)?);
+            pages.push(shape.clone());
         }
-        Ok(shape)
+        Ok(pages)
     }
 }
 

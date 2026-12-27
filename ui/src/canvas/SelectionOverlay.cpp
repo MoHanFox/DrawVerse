@@ -17,11 +17,25 @@ constexpr int kTickMs = 80;
 // Trace directed exposed pixel edges. Right turns keep diagonally touching islands separate;
 // OddEvenFill preserves holes. Work is linear in mask area + perimeter, without path booleans
 // over thousands of interior row rectangles. One visited byte per mask pixel bounds scratch.
-QPainterPath maskBoundary(const QByteArray &mask,int w,int h,QPointF origin) {
+QPainterPath maskBoundary(const QVariantList &pages,int w,int h,QPointF origin) {
     QPainterPath path;path.setFillRule(Qt::OddEvenFill);
-    if(w<=0 || h<=0 || qint64(w)*h!=mask.size())return path;
-    QByteArray visited(mask.size(),'\0');
-    const auto inside=[&](int x,int y){return x>=0 && x<w && y>=0 && y<h && static_cast<unsigned char>(mask[y*w+x])>=128;};
+    if(w<=0 || h<=0)return path;
+    QVector<QByteArray> masks,marks;
+    QVector<const uchar*> rows;
+    QVector<char*> visited;
+    for(const auto &page:pages) {
+        masks.append(page.toByteArray());
+        const auto &mask=masks.last();
+        if(mask.size()%w || mask.size()/w>h-rows.size())return path;
+        marks.append(QByteArray(mask.size(),'\0'));
+        auto *flags=marks.last().data();
+        for(qsizetype offset=0;offset<mask.size();offset+=w) {
+            rows.append(reinterpret_cast<const uchar*>(mask.constData()+offset));
+            visited.append(flags+offset);
+        }
+    }
+    if(rows.size()!=h)return path;
+    const auto inside=[&](int x,int y){return x>=0 && x<w && y>=0 && y<h && rows[y][x]>=128;};
     const auto edge=[&](int x,int y,int d){
         constexpr int dx[]{0,1,0,-1},dy[]{-1,0,1,0};
         return inside(x,y) && !inside(x+dx[d],y+dy[d]);
@@ -29,10 +43,10 @@ QPainterPath maskBoundary(const QByteArray &mask,int w,int h,QPointF origin) {
     constexpr int cx[]{0,-1,-1,0},cy[]{0,0,-1,-1}; // cell whose directed edge starts at vertex
     constexpr int vx[]{1,1,0,0},vy[]{0,1,1,0};    // end vertex relative to that cell
     for(int y=0;y<h;++y)for(int x=0;x<w;++x){
-        if(!edge(x,y,0) || (visited[y*w+x]&1))continue;
+        if(!edge(x,y,0) || (visited[y][x]&1))continue;
         int px=x,py=y,d=0;path.moveTo(origin+QPointF(x,y));
         do {
-            visited[py*w+px]=char(visited[py*w+px]|(1<<d));
+            visited[py][px]=char(visited[py][px]|(1<<d));
             const int ex=px+vx[d],ey=py+vy[d];
             int nd=d;
             for(const int candidate:{(d+1)%4,d,(d+3)%4})
@@ -59,7 +73,7 @@ void SelectionOverlay::componentComplete(){
     QQuickPaintedItem::componentComplete();
     syncAnimation();
 }
-void SelectionOverlay::setMaskOnly(bool maskOnly){if(maskOnly==m_maskOnly)return;m_maskOnly=maskOnly;update();emit geometryChanged();}
+void SelectionOverlay::setMaskOnly(bool maskOnly){if(maskOnly==m_maskOnly)return;m_maskOnly=maskOnly;rebuild();}
 void SelectionOverlay::setSteps(const QVariantList &steps){if(steps==m_steps)return;m_steps=steps;m_shapes.clear();rebuild();}
 void SelectionOverlay::setEnabledSelection(bool enabled){if(m_enabled==enabled)return;m_enabled=enabled;syncAnimation();update();emit geometryChanged();}
 void SelectionOverlay::setDocumentRect(QRectF rect){if(rect==m_documentRect)return;const bool sizeChanged=rect.size()!=m_documentRect.size();m_documentRect=rect;if(sizeChanged && m_documentSize.isEmpty())rebuild();else{update();emit geometryChanged();}}
@@ -95,11 +109,40 @@ void SelectionOverlay::itemChange(ItemChange change,const ItemChangeData &value)
 void SelectionOverlay::rebuild(){
     QPainterPath full;full.addRect(QRectF(QPointF(),m_documentSize.isEmpty()?m_documentRect.size()/m_zoom:m_documentSize));
     m_path={};
+    // Disjoint coverage pages are already a mask. Avoid tracing hundreds of
+    // thousands of edges only to rasterize those edges back into a texture.
+    m_directAlpha=m_maskOnly && !m_steps.isEmpty() && (m_documentSize.width()>4096 || m_documentSize.height()>4096);
+    for(qsizetype i=0;m_directAlpha && i<m_steps.size();++i) {
+        const auto step=m_steps.at(i).toMap();
+        const int w=step.value("width").toInt(),h=step.value("height").toInt();
+        m_directAlpha=step.value("shape").toInt()==3 && step.value("operation").toInt()==(i?1:0)
+            && w>0 && h>0 && qint64(w)*h==step.value("mask").toByteArray().size();
+    }
+    if(m_directAlpha){syncAnimation();update();emit pathChanged();emit geometryChanged();return;}
+    // Adjacent alpha pages form one contour. Never boolean-union thousands
+    // of individual edges at each page seam, especially during view changes.
+    qsizetype cached=0;
     for(qsizetype index=0;index<m_steps.size();++index){
         const auto &entry=m_steps[index];
         const auto step=entry.toMap();const int operation=step.value("operation").toInt();
         QPainterPath shape;
-        if(index<m_shapes.size())shape=m_shapes[index];
+        QVariantList pages;
+        int pageHeight=0;
+        if(step.value("shape").toInt()==3) {
+            pages.append(step.value("mask"));
+            pageHeight=qRound(step.value("height").toDouble());
+            const int continuation=operation==0 ? 1 : operation;
+            while((continuation==1 || continuation==2) && index+1<m_steps.size()) {
+                const auto next=m_steps[index+1].toMap();
+                if(next.value("operation").toInt()!=continuation || next.value("shape").toInt()!=3 ||
+                   next.value("x")!=step.value("x") || next.value("width")!=step.value("width") ||
+                   next.value("y").toDouble()!=step.value("y").toDouble()+pageHeight)break;
+                ++index;
+                pageHeight+=qRound(next.value("height").toDouble());
+                pages.append(next.value("mask"));
+            }
+        }
+        if(cached<m_shapes.size())shape=m_shapes[cached];
         else {
         const QRectF rect(step.value("x").toDouble(),step.value("y").toDouble(),step.value("width").toDouble(),step.value("height").toDouble());
         if(step.value("shape").toInt()==2) {
@@ -107,11 +150,11 @@ void SelectionOverlay::rebuild(){
             for(qsizetype i=0;i<points.size();++i){const auto p=points[i].toPointF();if(i==0)shape.moveTo(p);else shape.lineTo(p);}
             shape.closeSubpath();shape.setFillRule(Qt::OddEvenFill);
         } else if(step.value("shape").toInt()==3) {
-            const auto mask=step.value("mask").toByteArray();const int w=qRound(rect.width()),h=qRound(rect.height());
-            shape=maskBoundary(mask,w,h,rect.topLeft());
+            shape=maskBoundary(pages,qRound(rect.width()),pageHeight,rect.topLeft());
         } else if(step.value("shape").toInt()==1)shape.addEllipse(rect);else shape.addRect(rect);
         m_shapes.append(shape);
         }
+        ++cached;
         switch(operation){case 0:m_path=shape;break;case 1:m_path=m_path.united(shape);break;case 2:m_path=m_path.subtracted(shape);break;case 3:m_path=m_path.intersected(shape);break;case 4:m_path=full.subtracted(m_path);break;default:break;}
     }
     if(!full.boundingRect().contains(m_path.boundingRect()))m_path=m_path.intersected(full);
@@ -120,7 +163,28 @@ void SelectionOverlay::rebuild(){
 void SelectionOverlay::paint(QPainter *painter){
     if(!m_enabled && m_preview.isEmpty() && m_previewPoints.isEmpty())return;
     painter->setRenderHint(QPainter::Antialiasing);
-    if(m_maskOnly){m_maskRasterizations.fetch_add(1,std::memory_order_relaxed);painter->fillPath(m_path,Qt::white);return;}
+    if(m_maskOnly){
+        m_maskRasterizations.fetch_add(1,std::memory_order_relaxed);
+        painter->save();
+        if(!m_documentSize.isEmpty())painter->scale(width()/m_documentSize.width(),height()/m_documentSize.height());
+        if(m_directAlpha) {
+            static const auto palette=[]{
+                QList<QRgb> colors(256,qRgba(0,0,0,0));
+                for(int i=128;i<256;++i)colors[i]=qRgb(255,255,255);
+                return colors;
+            }();
+            for(const auto &value:m_steps) {
+                const auto step=value.toMap();
+                const auto mask=step.value("mask").toByteArray();
+                const int w=step.value("width").toInt(),h=step.value("height").toInt();
+                QImage band(reinterpret_cast<const uchar*>(mask.constData()),w,h,w,QImage::Format_Indexed8);
+                band.setColorTable(palette);
+                painter->drawImage(QPointF(step.value("x").toDouble(),step.value("y").toDouble()),band);
+            }
+        } else painter->fillPath(m_path,Qt::white);
+        painter->restore();
+        return;
+    }
     painter->setBrush(Qt::NoBrush);
     // Solid black underlay in document space: it hugs the selection exactly.
     painter->save();

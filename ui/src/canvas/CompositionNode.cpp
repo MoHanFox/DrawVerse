@@ -121,6 +121,7 @@ struct Pass {
     bool mesh=false,precise=false;
 };
 struct PageMap {
+    bool needsUpload=true;
     std::unique_ptr<QRhiTexture> texture;
     QByteArray bytes;
     QSize size;
@@ -518,25 +519,30 @@ private:
                 }
             }
         }
-        using Key=std::tuple<int,qint32,qint32>;
-        using Entry=std::pair<quint64,QRect>;
-        const auto entries=[&](const CompositionPacket &p){
-            std::map<Key,Entry> result;
-            for(int n=0;n<p.nodes.size();++n){
-                const auto &node=p.nodes[n];
-                for(quint32 i=node.first_tile;i<node.first_tile+node.tile_count;++i){
-                    const auto &tile=p.tiles[int(i)];
-                    const qint64 left=qint64(tile.tile_x)*64+node.offset_x,top=qint64(tile.tile_y)*64+node.offset_y;
-                    const qint64 x0=std::max<qint64>(0,left),y0=std::max<qint64>(0,top);
-                    const qint64 x1=std::min<qint64>(full.width(),left+64),y1=std::min<qint64>(full.height(),top+64);
-                    result.emplace(Key{n,tile.tile_x,tile.tile_y},Entry{tile.content_id,x0<x1 && y0<y1?QRect(int(x0),int(y0),int(x1-x0),int(y1-y0)):QRect()});
+        // Merge the two tile streams per layer. Unmatched entries always
+        // damage their own footprint, even for noncanonical tile order.
+        changed=visibilityDamage;
+        for(int n=0;n<next->nodes.size();++n){
+            const auto &a=packet->nodes[n],&b=next->nodes[n];
+            auto damage=[&](const auto &t){
+                const qint64 x=qint64(t.tile_x)*64+b.offset_x,y=qint64(t.tile_y)*64+b.offset_y;
+                if(x<full.width() && y<full.height() && x>-64 && y>-64)
+                    changed=changed.united(full.intersected(QRect(int(x),int(y),64,64)));
+            };
+            auto key=[](const auto &t){return std::make_pair(quint32(t.tile_x),quint32(t.tile_y));};
+            quint32 i=0,j=0;
+            while(i<a.tile_count && j<b.tile_count){
+                const auto &oldTile=packet->tiles[a.first_tile+i],&newTile=next->tiles[b.first_tile+j];
+                if(key(oldTile)<key(newTile)){damage(oldTile);++i;}
+                else if(key(newTile)<key(oldTile)){damage(newTile);++j;}
+                else{
+                    if(oldTile.content_id!=newTile.content_id)damage(newTile);
+                    ++i;++j;
                 }
             }
-            return result;
-        };
-        const auto before=entries(*packet),after=entries(*next);changed=visibilityDamage;
-        for(const auto &[key,value]:before){const auto at=after.find(key);if(at==after.end() || at->second.first!=value.first)changed=changed.united(value.second);}
-        for(const auto &[key,value]:after){const auto at=before.find(key);if(at==before.end() || at->second.first!=value.first)changed=changed.united(value.second);}
+            while(i<a.tile_count)damage(packet->tiles[a.first_tile+i++]);
+            while(j<b.tile_count)damage(next->tiles[b.first_tile+j++]);
+        }
     }
     bool map(PageMap &out,const PaintCompositionNode &node,const QHash<quint64,int> &locations,QRect sourceRect={}){
         const int ox=node.offset_x,oy=node.offset_y;
@@ -548,15 +554,18 @@ private:
         const int w=floor64(sourceRect.right()-ox)-out.origin.x()+1;
         const int h=floor64(sourceRect.bottom()-oy)-out.origin.y()+1;
         if(w<1 || h<1 || w>rhi->resourceLimit(QRhi::TextureSizeMax) || h>rhi->resourceLimit(QRhi::TextureSizeMax) || quint64(w)*h>CompositionBudget::viewPixels())return fail("CPU: composition transform source table budget");
-        out.size={w,h};out.bytes=QByteArray(w*h*16,'\0');
+        out.size={w,h};auto bytes=QByteArray(w*h*16,'\0');
         for(quint32 i=node.first_tile;i<node.first_tile+node.tile_count;++i){
             if(i>=quint32(packet->tiles.size()))return fail("CPU: composition tile range");
             const auto &tile=packet->tiles[int(i)];const int x=tile.tile_x-out.origin.x(),y=tile.tile_y-out.origin.y();
             if(x<0 || y<0 || x>=w || y>=h)continue;
             const float slot=float(locations.value(tile.content_id,-1)+1);
-            std::memcpy(out.bytes.data()+(y*w+x)*16,&slot,4);
+            std::memcpy(bytes.data()+(y*w+x)*16,&slot,4);
         }
-        if(out.texture && out.texture->pixelSize()==out.size)return true;
+        const bool reuse=out.texture && out.texture->pixelSize()==out.size;
+        out.needsUpload=!reuse || out.bytes!=bytes;
+        if(out.needsUpload)out.bytes=std::move(bytes);
+        if(reuse)return true;
         out.texture.reset(rhi->newTexture(QRhiTexture::RGBA32F,out.size));if(!out.texture->create())return false;
         ++counters->pageTableCreates;return true;
     }
@@ -806,9 +815,6 @@ private:
         QVector<int> needed;
         if(paged(packet) && !sharedMaps)needed=pageTiles(packet,QRect(pageOrigin,workSize(packet)));
         else{needed.reserve(packet->tiles.size());for(int i=0;i<packet->tiles.size();++i)needed.append(i);}
-        QHash<quint64,int> locations;
-        // Retain every source needed by this packet before choosing eviction slots.
-        for(int i:needed){const auto &tile=packet->tiles[i];if(cache.contains(tile.content_id))locations.insert(tile.content_id,cache.value(tile.content_id));}
         // When all pages fit, protect later pages from eviction by earlier
         // pages. Under memory pressure retain only the current working set.
         const bool resident=paged(packet) && capacityTotal<=atlasCapacity;
@@ -819,9 +825,14 @@ private:
                 if(it!=cache.cend())slotUse[size_t(it.value())]=useClock;
             }
         }
-        for(auto slot:locations)slotUse[size_t(slot)]=useClock;
+        // The atlas already indexes immutable content. Pin the working set
+        // directly instead of rebuilding a second index for every page.
+        if(!resident)for(int i:needed){
+            const auto it=cache.constFind(packet->tiles[i].content_id);
+            if(it!=cache.cend())slotUse[size_t(it.value())]=useClock;
+        }
         std::vector<int> candidates;
-        if(std::any_of(needed.cbegin(),needed.cend(),[&](int i){return !locations.contains(packet->tiles[i].content_id);})){
+        if(std::any_of(needed.cbegin(),needed.cend(),[&](int i){return !cache.contains(packet->tiles[i].content_id);})){
             candidates.reserve(size_t(atlasCapacity));
             for(int slot=0;slot<atlasCapacity;++slot)
                 if(slotUse[size_t(slot)]!=useClock)candidates.push_back(slot);
@@ -833,11 +844,11 @@ private:
         if(frame<0 || frame>=staging.size())return fail("CPU: composition frame slot");
         if(!pageSourcesReady)staging[frame].clear();
         for(int i:needed){
-            const auto id=packet->tiles[i].content_id;if(locations.contains(id))continue;
+            const auto id=packet->tiles[i].content_id;if(cache.contains(id))continue;
             if(candidate>=candidates.size())return fail("CPU: composition cache full");
             const int next=candidates[candidate++];slotUse[size_t(next)]=useClock;
             const auto previous=slotIds[size_t(next)];if(previous)cache.remove(previous);
-            cache.insert(id,next);slotIds[size_t(next)]=id;locations.insert(id,next);
+            cache.insert(id,next);slotIds[size_t(next)]=id;
             QRhiTextureSubresourceUploadDescription upload(packet->data[i]->bytes);upload.setDestinationTopLeft({(next%(atlas->pixelSize().width()/64))*64,(next/(atlas->pixelSize().width()/64))*64});upload.setSourceSize({64,64});
             batch->uploadTexture(atlas.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,upload)}));
             staging[frame].append(packet->data[i]);++uploads;bytes+=65536;
@@ -863,8 +874,8 @@ private:
             QRect sourceRect=paged(packet) && !sharedMaps?pageSourceRect(packet,i,QRect(pageOrigin,workSize(packet))):packet->part(i)?packet->part(i)->sourceBounds.toAlignedRect().adjusted(-2,-2,2,2):QRect();
             if(!packet->selectionAlpha.isEmpty() && packet->part(i))
                 sourceRect=paged(packet) && !sharedMaps?sourceRect.united(QRect(pageOrigin,workSize(packet))):QRect();
-            if(!map(maps[size_t(i)],packet->nodes[i],locations,sourceRect))return fail("CPU: composition page table allocation");
-            batch->uploadTexture(maps[size_t(i)].texture.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,QRhiTextureSubresourceUploadDescription(maps[size_t(i)].bytes))}));
+            if(!map(maps[size_t(i)],packet->nodes[i],cache,sourceRect))return fail("CPU: composition page table allocation");
+            if(maps[size_t(i)].needsUpload)batch->uploadTexture(maps[size_t(i)].texture.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,QRhiTextureSubresourceUploadDescription(maps[size_t(i)].bytes))}));
         }
         if(maps.empty())return fail("CPU: composition empty plan");
         }
@@ -1032,12 +1043,12 @@ private:
         const QRect damage=changed;
         const auto work=workSize(packet);
         const bool streaming=paged(packet);
-        // A resident transform reads the same immutable tiles on every page.
+        // A resident stack reads the same immutable tiles on every page.
         // Share one table per node when it fits the paged metadata allowance.
         const quint64 cells=quint64((documentSize.width()+63)/64+2)*((documentSize.height()+63)/64+2);
         const quint64 pages=quint64((documentSize.width()+work.width()-1)/work.width())*
                             ((documentSize.height()+work.height()-1)/work.height());
-        sharedMaps=streaming && (packet->transform || packet->tiles.size()<=4096) && capacityTotal<=atlasCapacity &&
+        sharedMaps=streaming && capacityTotal<=atlasCapacity &&
                    cells<=pages*512 && cells<=CompositionBudget::viewPixels() &&
                    documentSize.width()/64+3<rhi->resourceLimit(QRhi::TextureSizeMax) &&
                    documentSize.height()/64+3<rhi->resourceLimit(QRhi::TextureSizeMax);
@@ -1061,7 +1072,11 @@ private:
             changed=QRect(x0,y0,x1-x0,y1-y0).intersected(pageRect).intersected(QRect(QPoint(),documentSize));
         }
         auto *batch=rhi->nextResourceUpdateBatch();
-        if(!prepare(batch,cb)){batch->release();return;}
+        if(!prepare(batch,cb)){
+            // Discard cached table contents if the upload never reaches the GPU.
+            for(auto &table:maps)table.bytes.clear();
+            batch->release();return;
+        }
         if(renderedPacket && packet->operations.isEmpty() && renderedPacket->operations.isEmpty() &&
            renderedPacket->info.document_width==packet->info.document_width && renderedPacket->info.document_height==packet->info.document_height &&
            !changed.isEmpty() && changed!=QRect(QPoint(),documentSize)){

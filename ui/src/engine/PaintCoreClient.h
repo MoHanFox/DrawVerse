@@ -290,6 +290,7 @@ public:
     /// not parse.
     Q_INVOKABLE void activateBrush();
     Q_INVOKABLE void formatText(QObject *editor,int first,int last,const QString &key,const QVariant &value);
+    Q_INVOKABLE bool commitPerspective(const QVariantList &nodes, bool reference, int mode);
     Q_INVOKABLE bool commitText(QObject *editor,int x,int y,bool editing,int alignment,int vertical,int tracking,int leading,int boxWidth,int boxHeight);
     Q_INVOKABLE void textSpacing(QObject *editor,int tracking,int leading);
     Q_INVOKABLE void loadText(QObject *editor,const QVariantMap &data);
@@ -319,6 +320,8 @@ public:
     void setBucketAntialias(bool value);
     void setBucketContiguous(bool value);
     void setBucketAllLayers(bool value);
+    Q_PROPERTY(bool bucketBusy READ bucketBusy NOTIFY stateChanged)
+    bool bucketBusy() const { return m_bucketSequence > m_completedSequence; }
     bool bucketFill(QPointF position);
     bool samplingRingEnabled() const {return m_samplingRingEnabled;}
     void setSamplingRingEnabled(bool enabled);
@@ -328,7 +331,7 @@ public:
     Q_INVOKABLE void activateMarquee();
     Q_INVOKABLE void activateLasso();
     bool moveTool() const { return m_moveTool; }
-    bool layerEditBusy() const { return m_adjustmentActive || m_layerMoveActive || m_pendingLayer != 0 || m_pendingCopy != 0; }
+    bool layerEditBusy() const { return m_guidePreparing || m_adjustmentActive || m_layerMoveActive || m_pendingLayer != 0 || m_pendingCopy != 0; }
     void setMoveTool(bool enabled);
     bool selectionEnabled() const { return m_selection.value("enabled").toBool(); }
     QVariantList selectionSteps() const { return m_selection.value("steps").toList(); }
@@ -479,7 +482,7 @@ public:
     bool beginStroke(const InputSample &sample);
     void strokeTo(const InputSample &sample);
     void airbrushTick();
-    void endStroke();
+    Q_INVOKABLE void endStroke();
     Q_INVOKABLE void cancelStroke();
     Q_INVOKABLE bool selectHistory(int depth);
     Q_INVOKABLE void undo();
@@ -595,6 +598,7 @@ signals:
     void stopped();
     void commandCompleted(bool onWorkerThread);
     void recentFileVisited(const QUrl &url);
+    void fileSaved(const QString &message);
     void fileFinished(bool success);
 private:
     void refreshCpuDisplayDemand();
@@ -695,6 +699,8 @@ private:
     int m_initialDpi=72;
     QUrl m_documentUrl, m_sourceUrl, m_fileUrl;
     int m_transferKind = 0;
+    bool m_guidePreparing=false,m_submittingGuide=false;
+    quint64 m_guideSequence=0;
     int m_copyKind = -1;
     quint64 m_fileId = 0;
     int m_width = 960, m_height = 640, m_undo = 0, m_redo = 0;
@@ -760,7 +766,7 @@ private:
     bool submitLiquifyDab(const InputSample &from,const InputSample &to,int elapsedMs);
     bool m_liquifyFocus=false,m_liquifyActive=false,m_liquifyPressure=false;
     int m_liquifyTool=0,m_liquifySize=200,m_liquifyStrength=50,m_liquifyDensity=100,m_liquifySpeed=100;
-    quint64 m_completedSequence=0;
+    quint64 m_completedSequence=0, m_bucketSequence=0;
     quint64 m_pendingLiquify=0,m_lastLiquifyDab=0;
     bool m_liquifyCommitting=false;
     InputSample m_liquifyLast;

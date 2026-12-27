@@ -53,6 +53,9 @@ public:
     QRectF visibleDocumentRect() const;
     QRectF prefetchedDocumentRect() const;
     bool gpuDisplay() const;
+    Q_PROPERTY(bool guideEditing MEMBER m_guideEditing NOTIFY guideOptionsChanged)
+    Q_PROPERTY(bool snapEnabled MEMBER m_snapEnabled NOTIFY guideOptionsChanged)
+    Q_INVOKABLE void projectPoint(QPointF point) { m_projected = point; }
     Q_INVOKABLE QVariantMap compositionStatistics()const;
     void observeCompositionReadback(std::shared_ptr<CompositionReadback> value){m_compositionCounters->readback=std::move(value);}
     bool forwardPreview() const {return !m_previewPart && m_residentPreview && m_residentPreview->forward;}
@@ -97,6 +100,9 @@ public:
     int selectionPreviewKind() const { return m_selectionKind; }
     Q_INVOKABLE void cancelSelectionDrag();
 signals:
+    void guideOptionsChanged();
+    void guideBegin(QPointF point);
+    void guideMove(QPointF point);
     void residentPresentationChanged();
     void gpuDisplayChanged();
     void clientChanged();
@@ -121,6 +127,11 @@ protected:
     void hoverLeaveEvent(QHoverEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 private:
+    bool beginGuided(InputSample sample, bool ctrl);
+    void moveGuided(InputSample sample);
+    void finishGuided();
+    bool m_guideEditing=false, m_snapEnabled=false, m_snapping=false;
+    QPointF m_projected;
     friend class CompositionStabilityTests;
     void resetCompositionDevice();
     void compositionFallback(QString reason,CompositionPacketPtr packet);

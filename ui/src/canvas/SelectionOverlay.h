@@ -66,7 +66,7 @@ private:
     qreal m_zoom=1;
     int m_previewKind=0;
     int m_phase=0;
-    bool m_enabled=false,m_maskOnly=false;
+    bool m_enabled=false,m_maskOnly=false,m_directAlpha=false;
     std::atomic<quint64> m_maskRasterizations{0};
     QTimer m_ants;
     QPointer<QWindow> m_hostWindow;
