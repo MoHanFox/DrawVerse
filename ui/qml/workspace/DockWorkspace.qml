@@ -9,6 +9,8 @@ Item {
     property var flyoutHost:null
     property var views: ({})
     property bool ready: false
+    property bool canvasOnly:false
+    onCanvasOnlyChanged:Qt.callLater(refresh)
     function releaseCanvas() {
         for(const id in views) if(views[id].releaseCanvas) views[id].releaseCanvas()
     }
@@ -18,10 +20,14 @@ Item {
         if(view)view.captureLayoutPosition()
         const items=Workspace.layoutItems(hostId,Math.round(width),Math.round(height)), live={}
         for(let i=0;i<items.length;i++) {
-            const data=items[i];live[data.id]=true
+            const data=items[i]
+            // Keep rail delegates alive: each owns the open panel windows.
+            if(canvasOnly && data.id==="__canvas")data.rect=Qt.rect(0,0,width,height)
+            live[data.id]=true
             if(views[data.id] && views[data.id].layoutData.kind!==data.kind){views[data.id].visible=false;views[data.id].destroy();delete views[data.id]}
             if(views[data.id]) views[data.id].updateLayout(data)
             else views[data.id]=(data.kind==="leaf"?leafFactory:data.kind==="railBackground"?railBackgroundFactory:data.kind==="railSeparator"?separatorFactory:splitFactory).createObject(root,{layoutData:data,workspace:root})
+            views[data.id].visible=!canvasOnly || data.id==="__canvas"
         }
         for(const id in views) if(!live[id]) {
             if(views[id].releaseCanvas) views[id].releaseCanvas()

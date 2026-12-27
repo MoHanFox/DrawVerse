@@ -142,7 +142,7 @@ Rectangle {
                             HoverHandler { id: tabHover }
                             // Only the top corners round; the active tab joins its content.
                             Rectangle {anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom;height:parent.radius;color:parent.color}
-                            Text { id:label; anchors.centerIn: parent; text: Workspace.panelDefinition(modelData).title; color: root.selected===modelData ? "#eeeeee" : Theme.muted; font.pixelSize: 9 }
+                            Text { id:label; anchors.centerIn: parent; text: Workspace.panelDefinition(modelData).title; color: root.selected===modelData ? "#eeeeee" : Theme.muted; font.pixelSize:Theme.controlSize }
                             Rectangle {anchors.bottom:parent.bottom;width:parent.width;height:2;color:Theme.accent;visible:root.tabDragPanel.length>0 && root.tabDropTarget===modelData && root.tabDragPanel!==modelData}
                             MouseArea {
                                 objectName:"panelTabGrip:"+modelData
@@ -190,6 +190,18 @@ Rectangle {
                 GlassMenu {
                     id: panelMenu
                     objectName: "panelOperationsMenu:"+root.groupData.id
+                    Instantiator {
+                        model:contents.menuOptions
+                        delegate:GlassMenuItem {
+                            required property var modelData
+                            text:modelData.title
+                            checked:contents.optionEnabled(modelData)
+                            onTriggered:Workspace.setPanelOption(modelData.key,!contents.optionEnabled(modelData))
+                        }
+                        onObjectAdded:(index,object)=>panelMenu.insertItem(index,object)
+                        onObjectRemoved:(index,object)=>panelMenu.removeItem(object)
+                    }
+                    MenuRule {visible:contents.menuOptions.length>0;height:visible?implicitHeight:0}
                     GlassMenuItem { text: "浮动当前面板"; onTriggered: Qt.callLater(() => Workspace.detachPanel(root.groupData.id,root.selected)) }
                     GlassMenuItem { text: root.groupData.location==="floating" ? "返回工作区" : "浮动整个面板组"; onTriggered: Qt.callLater(() => { if(root.groupData.location==="floating") Workspace.returnGroup(root.groupData.id); else Workspace.detachGroup(root.groupData.id) }) }
                     MenuRule {}

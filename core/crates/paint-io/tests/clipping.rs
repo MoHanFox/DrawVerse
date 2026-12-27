@@ -146,3 +146,68 @@ fn v2_masks_remain_readable_and_invalid_clipping_metadata_is_rejected() {
         }
     }
 }
+
+#[test]
+fn blend_ranges_undo_group_and_reopen() {
+    let mut d=Document::new(64,64).unwrap();
+    paint(&mut d,[0.,0.,1.,1.],30.);
+    let top=d.add_layer("red").unwrap();
+    paint(&mut d,[1.,0.,0.,1.],30.);
+    let group=d.group_layer(top,"group").unwrap();
+    let before=d.snapshot().pixel(32,32);
+    let mut ranges=[0;9];
+    ranges[1]=200 | (220<<8);
+    d.set_blending(group,BlendMode::Normal,0.75,0.8,ranges).unwrap();
+    let after=d.snapshot().pixel(32,32);
+    assert_ne!(before,after);
+    assert!(d.undo().unwrap());
+    assert_eq!(d.snapshot().pixel(32,32),before);
+    assert!(d.redo().unwrap());
+    assert_eq!(d.snapshot().pixel(32,32),after);
+    let temp=tempfile::tempdir().unwrap();
+    let path=temp.path().join("ranges.ora");
+    let token=CancellationToken::default();
+    save(&path,&d.snapshot(),group,options(Format::OpenRaster),&token).unwrap();
+    let reopened=load(&path,&token).unwrap();
+    assert_eq!(reopened.layer(reopened.active_layer()).unwrap().appearance().advanced,ranges);
+    assert_eq!(reopened.snapshot().pixel(32,32),after);
+}
+
+#[test]
+fn adjustment_layer_mask_chain_and_history_survive_ora() {
+    let temp = tempfile::tempdir().unwrap();
+    let token = CancellationToken::default();
+    let mut d = Document::new(64, 64).unwrap();
+    paint(&mut d, [0.,1.,0.,1.], 24.);
+    let base=d.active_layer();
+    let existing=d.add_layer("clipped").unwrap();
+    paint(&mut d,[1.,0.,0.,1.],16.);
+    d.set_layer_clipping(existing,true).unwrap();
+    let above=d.add_layer("above").unwrap();
+    d.set_layer_clipping(above,false).unwrap();
+    let settings=Adjustment {
+        kind:0,parameters:[0.;4],lut:vec![[0.,0.,1.,1.];4097],
+    };
+    d.set_filter_layer(0,base,settings.clone(),"{}".into(),"Curves".into()).unwrap();
+    let filter=d.active_layer();
+    let mask=d.mask_for(filter).unwrap().id();
+    assert_eq!(d.layers().iter().map(|l|l.id()).collect::<Vec<_>>(),[base,existing,mask,filter,above]);
+    assert_eq!(d.pixel(32,32).components(),[0.,0.,1.,1.]);
+    d.undo().unwrap();
+    assert_eq!(d.pixel(32,32).components(),[1.,0.,0.,1.]);
+    d.redo().unwrap();
+    d.set_active_layer(mask).unwrap();
+    paint(&mut d,[0.,0.,0.,1.],5.);
+    assert_eq!(d.pixel(32,32).components(),[1.,0.,0.,1.]);
+    assert_eq!(d.pixel(42,32).components(),[0.,0.,1.,1.]);
+    let path=temp.path().join("filter.ora");
+    save(&path,&d.snapshot(),filter,options(Format::OpenRaster),&token).unwrap();
+    let mut restored=load(&path,&token).unwrap();
+    assert_eq!(restored.active_layer(),filter);
+    assert_eq!(restored.layer(filter).unwrap().filter_controls(),"{}");
+    assert_eq!(restored.pixel(32,32),d.pixel(32,32));
+    assert_eq!(restored.pixel(42,32),d.pixel(42,32));
+    restored.set_filter_layer(0,0,settings,"{}".into(),"Curves".into()).unwrap();
+    assert_eq!(restored.layers().last().unwrap().id(),restored.active_layer());
+    assert_eq!(restored.pixel(32,32).components(),[0.,0.,1.,1.]);
+}

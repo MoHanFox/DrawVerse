@@ -59,6 +59,7 @@ class BrushLibrary final : public QObject {
     Q_PROPERTY(QVariantMap pressureDynamics READ pressureDynamics NOTIFY settingsChanged)
     Q_PROPERTY(QString sourceResource READ sourceResource NOTIFY settingsChanged)
     Q_PROPERTY(QString maskResource READ maskResource NOTIFY settingsChanged)
+    Q_PROPERTY(int maxDiameter READ maxDiameter CONSTANT)
     Q_PROPERTY(qreal radius READ radius WRITE setRadius NOTIFY settingsChanged)
     Q_PROPERTY(qreal opacity READ opacity WRITE setOpacity NOTIFY settingsChanged)
     Q_PROPERTY(qreal spacing READ spacing WRITE setSpacing NOTIFY settingsChanged)
@@ -82,6 +83,9 @@ class BrushLibrary final : public QObject {
     Q_PROPERTY(QString cursorSecondaryColor READ cursorSecondaryColor WRITE setCursorSecondaryColor NOTIFY cursorChanged)
     Q_PROPERTY(QVariantList recentColors READ recentColors NOTIFY recentColorsChanged)
 public:
+    static constexpr int MaxDiameter = 5000;
+    static constexpr double MaxRadius = MaxDiameter / 2.0;
+    int maxDiameter() const { return MaxDiameter; }
     QVariantMap organization() const {return m_organization.toVariantMap();}
     bool cursorOutline() const {return m_cursorOutline;}
     bool cursorCenter() const {return m_cursorCenter;}

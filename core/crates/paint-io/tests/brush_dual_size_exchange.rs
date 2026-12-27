@@ -166,8 +166,8 @@ fn sizing_dto_rejects_unknown_null_missing_and_pre_rounding_range() {
         ("model", serde_json::json!("unknown")),
         ("mode", serde_json::json!("bad")),
         ("widthRule", serde_json::json!("bad")),
-        ("diameterOffset", serde_json::json!(511.000000001)),
-        ("diameterOffset", serde_json::json!(-511.000000001)),
+        ("diameterOffset", serde_json::json!(4999.000000001)),
+        ("diameterOffset", serde_json::json!(-4999.000000001)),
         ("diameterOffset", serde_json::json!("8")),
         ("extra", serde_json::json!(1)),
     ] {
@@ -299,8 +299,8 @@ fn ratio_state38_and_vbr10_preserve_closed_values_and_reject_downgrade() {
             assert_eq!(pixels(&a), pixels(&b));
             for bad in [
                 serde_json::json!(-1.),
-                serde_json::json!(0.00049999),
-                serde_json::json!(2000.00000001),
+                serde_json::json!(0.00019999),
+                serde_json::json!(5000.00000001),
             ] {
                 let mut json = serde_json::to_value(&p).unwrap();
                 json["brushes"][0]["dualBrush"]["sizing"]["diameterRatio"] = bad;

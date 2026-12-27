@@ -1,9 +1,11 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Window
+import "../theme"
 
 Dialog {
     id: root
+    header: Label {text:root.title;font:Theme.dialogTitleFont;color:Theme.strongText;padding:12}
     required property Item anchorItem
     parent: anchorItem
     popupType: Popup.Window

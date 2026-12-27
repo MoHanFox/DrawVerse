@@ -136,7 +136,94 @@ pub enum Operator {
     RemapBlocks(RemapOp),
 }
 
+pub type BlurSegment = ([f32; 2], [f32; 2], f32);
+pub struct BlurBlock<'a> {
+    pub radius: usize,
+    pub side: usize,
+    pub origin: [i64; 2],
+    pub dims: [u32; 2],
+    pub passes: usize,
+    pub segments: &'a [BlurSegment],
+    pub effect: Option<(u32, [f32; 4])>,
+}
+
+/// Rasterize pixel-centred tip coverage independently of document storage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TipGrid {
+    pub size: [u32; 2],
+    pub origin: [f32; 2],
+    pub rotation: [f32; 2],
+    pub profile: [f32; 2], // core/shoulder or image half-extents
+    pub aspect: f32,
+    pub image: [u32; 2],
+}
+
+/// Constant white source, stored directly in brush descriptors.
+pub const WHITE_SOURCE: u64 = u64::MAX-1;
+/// Immutable tile versions. Zero denotes the layer default or an empty ledger.
+pub struct StampTile {
+    pub taps: [u64;4],
+    pub xy: [u32; 2],
+    pub versions: [u64; 3], // current, base, accumulated coverage
+    pub next: [u64; 2],
+}
+#[derive(Clone, Copy)]
+pub struct PairedTip<'a> {
+    pub center:[f32;2], pub profile:[f32;2], pub rotation:[f32;2],
+    pub image:[u32;2], pub mask:&'a [u8], pub flip:[f32;2],
+    pub flow:f32, pub mode:u32,
+}
+#[derive(Clone,Copy)]
+pub struct Stamp<'a> {
+    pub paired: Option<PairedTip<'a>>,
+    pub darken: Option<&'a (dyn Fn(u32,u32)->Option<Vec<f32>> + Sync)>,
+    pub tip_burn: Option<[f64;2]>,
+    pub selection: &'a [Option<Arc<[f32]>>],
+    pub white: [u32;2],
+    pub lock_alpha: bool,
+    pub finger: bool,
+    pub smudge: Option<([u32;2], [f64;2])>,
+    pub bounds: [u32; 4],
+    pub center: [f32; 2],
+    pub profile: [f32; 2],
+    pub color: Rgba,
+    pub flow: f32,
+    pub cap: Option<(f32, f32)>,
+    pub erase: bool,
+    pub image: [u32; 2],
+    pub rotation: [f32; 2],
+    pub mask: &'a [u8],
+    pub paper_depth: f32,
+    pub paper: &'a [f32],
+    pub period: [u32; 2],
+    pub compact: bool,
+}
+pub struct StampResult {
+    pub alpha: Option<Vec<f32>>,
+    pub color: Option<Vec<Rgba>>,
+    pub coverage: Option<Vec<f32>>,
+}
+
 pub trait Executor: Debug + Send + Sync {
+    fn stamp_supported(&self) -> bool {
+        false
+    }
+    fn stamp(
+        &self,
+        _stamp: &Stamp<'_>,
+        _tiles: &[StampTile],
+        _fetch: &dyn Fn(usize, usize) -> Option<Vec<Rgba>>,
+    ) -> Option<Vec<StampResult>> {
+        None
+    }
+
+    fn raster_tip(&self, _grid: TipGrid, _texels: &[u8]) -> Option<Arc<Vec<f32>>> {
+        None
+    }
+    /// Return the interior only. None asks the caller to replay the original on CPU.
+    fn blur(&self, _src: &[Rgba], _block: &BlurBlock<'_>) -> Option<Vec<Rgba>> {
+        None
+    }
     fn execute(&self, operator: &Operator) -> Result<Vec<Rgba>, String>;
     fn name(&self) -> String;
     fn prepare_sources(&self, _sources: &[SourceTile]) -> Result<(), String> {
@@ -145,68 +232,8 @@ pub trait Executor: Debug + Send + Sync {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn preview_block_reuse_matches_independent_pixels_exactly() {
-        for stride in [2, 4] {
-            for cubic in [false, true] {
-                let op = RemapOp {
-                    grid: Grid {
-                        origin: [-70, -6],
-                        width: 72,
-                        height: 38,
-                        cell: 2.,
-                        vectors: vec![[0.3, -0.7]; 72 * 38],
-                    },
-                    source: vec![SourceTile::new(
-                        [-1, 0],
-                        (0..4096)
-                            .map(|i| [(i % 64) as f32 / 128., 0.1, 0.2, 0.7])
-                            .collect(),
-                    )],
-                    white: [64, 64],
-                    tiles: vec![[-1, 0], [0, 0]],
-                    selection: (0..8192).map(|i| (i % 5) as f32 / 4.).collect(),
-                    stride,
-                    cubic,
-                };
-                assert_eq!(
-                    op.pixels(),
-                    (0..8192).map(|i| op.pixel(i)).collect::<Vec<_>>()
-                );
-                if !cubic {
-                    let mut compact = op.clone();
-                    compact.selection.clear();
-                    for v in compact.grid.vectors.iter_mut().take(600) {
-                        *v = [0.; 2];
-                    }
-                    let full = compact.pixels();
-                    for (i, pixel) in full.into_iter().enumerate() {
-                        let side = 64 / stride as usize;
-                        let block = i / 4096 * side * side
-                            + (i % 4096 / 64 / stride as usize) * side
-                            + i % 64 / stride as usize;
-                        let color = compact.block(block);
-                        let tile = compact.tiles[i / 4096];
-                        let color = if color[3] == -1. {
-                            compact.source_at(
-                                tile[0] * 64 + (i % 64) as i32,
-                                tile[1] * 64 + (i % 4096 / 64) as i32,
-                            )
-                        } else {
-                            color
-                        };
-                        assert_eq!(
-                            color, pixel,
-                            "compact preview must preserve identity pixels exactly"
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
+#[path = "tests/lib_tests.rs"]
+mod tests;
 #[derive(Debug, Default)]
 pub struct Cpu;
 

@@ -3,10 +3,13 @@ use crate::{Error, InputPoint, Result};
 use std::sync::Arc;
 
 pub const MAX_INPUT_PAGE_DABS: usize = 8192;
-pub const MAX_INPUT_PAGE_VISITS: usize = 8_000_000;
+pub const MAX_INPUT_PAGE_VISITS: usize = 8 * 1024 * 1024;
 pub const MAX_INPUT_SEGMENTS: usize = 4096;
 pub const MAX_INPUT_SCHEDULE_DABS: usize = 131_072;
-pub const MAX_INPUT_SCHEDULE_VISITS: usize = 512_000_000;
+// One indivisible stamp can occupy a page alone. Scale the estimate by
+// brush area while keeping the normal multi-stamp page budget unchanged.
+pub const MAX_INPUT_SCHEDULE_VISITS: usize =
+    512 * (crate::MAX_BRUSH_RADIUS as usize) * (crate::MAX_BRUSH_RADIUS as usize);
 
 // Keep a stream's original distance lattice across input/page boundaries.
 // Repeated local += step accumulates a different error after splitting a line;
@@ -68,6 +71,13 @@ impl InputScheduleBudget {
             work: InputScheduleWork { dabs, visits },
             events,
         })
+    }
+    // A single indivisible stamp can occupy a page alone.
+    pub(crate) fn fits_stamp(self, cost: InputScheduleWork) -> bool {
+        self.fits(cost)
+            || (self.work.visits == MAX_INPUT_PAGE_VISITS
+                && cost.dabs <= self.work.dabs
+                && cost.visits <= MAX_INPUT_SCHEDULE_VISITS)
     }
     pub(crate) fn fits(self, work: InputScheduleWork) -> bool {
         work.dabs <= self.work.dabs && work.visits <= self.work.visits
@@ -237,14 +247,11 @@ impl BrushInputSchedule {
             if matches!(event, InputScheduleEvent::Dab { .. }) {
                 emitted += 1;
                 let cost = schedule.cost(event);
-                if !InputScheduleBudget::default().fits(cost) {
+                if !InputScheduleBudget::default().fits_stamp(cost) {
                     return Err(Error::ResourceLimit("single input dab exceeds page budget"));
                 }
                 work = work.combined(cost);
-                if emitted > MAX_INPUT_SCHEDULE_DABS
-                    || work.visits > MAX_INPUT_SCHEDULE_VISITS
-                    || work.dabs > MAX_INPUT_SCHEDULE_DABS
-                {
+                if emitted > MAX_INPUT_SCHEDULE_DABS || work.dabs > MAX_INPUT_SCHEDULE_DABS {
                     return Err(Error::ResourceLimit("input schedule total work"));
                 }
             }
@@ -264,7 +271,7 @@ impl BrushInputSchedule {
                 break;
             };
             let next = work.combined(self.cost(event));
-            if !budget.fits(next) {
+            if !budget.fits(next) && !(events.is_empty() && budget.fits_stamp(next)) {
                 if events.is_empty() {
                     return Err(Error::ResourceLimit("single input dab exceeds page budget"));
                 }

@@ -550,16 +550,16 @@ private slots:
     void maximumBrushDiameterPaintsAndPersistsWithNativePose() {
         QTemporaryDir temp;const auto path=temp.filePath("maximum.ini");PaintCoreClient client(nullptr,path);QTRY_VERIFY(client.ready());
         WorkspaceManager workspace(temp.filePath("layout.ini"));QQmlApplicationEngine engine;engine.rootContext()->setContextProperty("PaintClient",&client);engine.rootContext()->setContextProperty("Workspace",&workspace);engine.setInitialProperties({{"createInitialDocument",true}});engine.load(QUrl("qrc:/qml/app/Main.qml"));QVERIFY(!engine.rootObjects().isEmpty());auto *window=qobject_cast<QQuickWindow*>(engine.rootObjects().first());QVERIFY(window);
-        auto *size=findVisualItem(window->contentItem(),"brushRadius");QVERIFY(size);QCOMPARE(size->property("to").toInt(),2000);
-        auto *library=client.brushLibrary();library->setRadius(1000);library->setPressureSize(false);library->setPressureFlow(false);QCOMPARE(library->radius(),1000.);
-        auto dual=library->dualBrush();dual["diameter"]=2000.;QVERIFY(library->setDualBrush(dual));auto tooLarge=dual;tooLarge["diameter"]=2000.25;QVERIFY(!library->setDualBrush(tooLarge));
-        const auto snapshot=library->snapshot();BrushLibrary restored;QVERIFY(restored.restore(snapshot));QCOMPARE(restored.radius(),1000.);QCOMPARE(restored.dualBrush().value("diameter").toDouble(),2000.);
+        auto *size=findVisualItem(window->contentItem(),"brushRadius");QVERIFY(size);QCOMPARE(size->property("to").toInt(),5000);
+        auto *library=client.brushLibrary();library->setRadius(2500);library->setPressureSize(false);library->setPressureFlow(false);QCOMPARE(library->radius(),2500.);
+        auto dual=library->dualBrush();dual["diameter"]=5000.;QVERIFY(library->setDualBrush(dual));auto tooLarge=dual;tooLarge["diameter"]=5000.25;QVERIFY(!library->setDualBrush(tooLarge));
+        const auto snapshot=library->snapshot();BrushLibrary restored;QVERIFY(restored.restore(snapshot));QCOMPARE(restored.radius(),2500.);QCOMPARE(restored.dualBrush().value("diameter").toDouble(),5000.);
         client.newTransparentDocument(32,32);QTRY_COMPARE(client.documentWidth(),32);QTRY_VERIFY(client.ready());client.setBrushColor(Qt::red);
         InputSample sample;sample.position={-500.,16.};sample.pressure=1;sample.tool=1;
-        const auto pose=client.brushCursorPose(sample,{},false,true);QVERIFY(pose.ready);QCOMPARE(pose.radius,1000.);
+        const auto pose=client.brushCursorPose(sample,{},false,true);QVERIFY(pose.ready);QCOMPARE(pose.radius,2500.);
         QVERIFY(client.beginStroke(sample));client.endStroke();QTRY_COMPARE(client.undoDepth(),1);QTRY_VERIFY(client.sampleDocumentPixel(.5,16.5).alpha()>0);client.undo();QTRY_COMPARE(client.undoDepth(),0);
         const auto saved=[&]{QSettings settings(path,QSettings::IniFormat);return settings.value("brushes/state").toByteArray()==library->snapshot();};QTRY_VERIFY(saved());
-        QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);PaintCoreClient reopened(nullptr,path);QTRY_VERIFY(reopened.ready());QCOMPARE(reopened.brushLibrary()->radius(),1000.);QCOMPARE(reopened.brushLibrary()->dualBrush().value("diameter").toDouble(),2000.);
+        QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);PaintCoreClient reopened(nullptr,path);QTRY_VERIFY(reopened.ready());QCOMPARE(reopened.brushLibrary()->radius(),2500.);QCOMPARE(reopened.brushLibrary()->dualBrush().value("diameter").toDouble(),5000.);
     }
 
     void cursorLegacyBrightnessIsIgnoredByAdaptiveDisplay() {
@@ -1346,7 +1346,7 @@ private slots:
         BrushLibrary library;auto data=library.dualBrush();QVariantMap sizing{{"model","relative-size-v1"},{"mode","relative"},{"diameterOffset",-8.},{"widthRule","fixed-width"}};data["sizing"]=sizing;QVERIFY(library.setDualBrush(data));data=library.dualBrush();
         const auto copy=library.saveCopy("相对尺寸基准");QVERIFY(!copy.isEmpty());auto edit=data;sizing["mode"]="independent";sizing["diameterOffset"]=17.;edit["sizing"]=sizing;QVERIFY(library.setDualBrush(edit));QVERIFY(library.resetPreset());QCOMPARE(library.dualBrush(),data);
         QVERIFY(library.select("round-wide"));auto smooth=library.smoothing();smooth["positionMs"]=24.;QVERIFY(library.setSmoothing(smooth));const auto state=library.snapshot();QCOMPARE(QJsonDocument::fromJson(state).object().value("version").toInt(),15);BrushLibrary restored;QVERIFY(restored.restore(state));QVERIFY(restored.select(copy));QCOMPARE(restored.dualBrush(),data);
-        const auto good=restored.snapshot();for(const auto &value:QVariantList{511.000000001,QString("8"),QVariant{}}){auto invalid=data;auto nested=data.value("sizing").toMap();nested["diameterOffset"]=value;invalid["sizing"]=nested;QVERIFY(!restored.setDualBrush(invalid));}QCOMPARE(restored.snapshot(),good);
+        const auto good=restored.snapshot();for(const auto &value:QVariantList{4999.000000001,QString("8"),QVariant{}}){auto invalid=data;auto nested=data.value("sizing").toMap();nested["diameterOffset"]=value;invalid["sizing"]=nested;QVERIFY(!restored.setDualBrush(invalid));}QCOMPARE(restored.snapshot(),good);
         auto old=QJsonDocument::fromJson(good).object();old["version"]=14;QVERIFY(!restored.restore(QJsonDocument(old).toJson()));QCOMPARE(restored.snapshot(),good);
         const auto package=restored.exportPackage();BrushLibrary imported;QVERIFY(imported.importPackage(package));QCOMPARE(imported.dualBrush(),data);QCOMPARE(QJsonDocument::fromJson(package).object().value("brushes").toArray()[0].toObject().value("behaviorVersion").toInt(),12);
     }
@@ -1780,6 +1780,47 @@ private slots:
         int instantiated=0;std::function<void(QQuickItem*)> count=[&](QQuickItem *item){if(item->objectName().startsWith("layerRow:"))++instantiated;for(auto *child:item->childItems())count(child);};count(main->contentItem());QVERIFY(instantiated>0 && instantiated<40);
         qInfo()<<"first layers panel dispatch"<<dispatch<<"ms; longest heartbeat gap"<<longest<<"ms; rows"<<instantiated;
         QCOMPARE(warnings,QStringList());QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);
+    }
+    void filterLayerMenuAndEditor(){
+        QTemporaryDir temp;PaintCoreClient client(nullptr,temp.filePath("storage.ini"));QTRY_VERIFY(client.ready());
+        WorkspaceManager workspace(temp.filePath("layout.ini"));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("PaintClient",&client);
+        engine.rootContext()->setContextProperty("Workspace",&workspace);
+        engine.setInitialProperties({{"createInitialDocument",true}});
+        engine.load(QUrl("qrc:/qml/app/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *main=qobject_cast<QQuickWindow*>(engine.rootObjects().first());
+        client.newDocument(128,128);
+        QTRY_COMPARE(client.documentWidth(),128);
+        workspace.showPanel("layers");
+        QTRY_VERIFY(findVisualItem(main->contentItem(),"addFilterLayer"));
+        auto *panel=findVisualItem(main->contentItem(),"layersPanel");
+        QVERIFY(panel);
+        auto *menu=panel->findChild<QObject*>("topFilterMenu");
+        QVERIFY(menu);
+        for(int kind:{0,1,2,11,12}){
+            const auto count=client.layers().size();
+            QVariant k=kind;
+            QVERIFY(QMetaObject::invokeMethod(menu,"create",Q_ARG(QVariant,k)));
+            QTRY_VERIFY(!client.layerEditBusy() && client.layers().size()==count+2);
+            const auto layer=client.layers().first().toMap();
+            QCOMPARE(layer["filter"].toMap()["kind"].toInt(),kind);
+            QVERIFY(client.layers()[1].toMap()["mask"].toBool());
+        }
+        const auto id=client.activeLayer();
+        auto *context=panel->findChild<QObject*>("contextFilterLayer");
+        QVERIFY(context);
+        QVariant k=1;
+        QVERIFY(QMetaObject::invokeMethod(context,"create",Q_ARG(QVariant,k)));
+        QTRY_VERIFY(!client.layerEditBusy() && client.activeLayer()!=id);
+        QVERIFY(client.layers().first().toMap()["clipped"].toBool());
+        const auto item="contentLayerThumbnail:"+QString::number(client.activeLayer());
+        QTRY_VERIFY(findVisualItem(main->contentItem(),item));
+        QVERIFY(QMetaObject::invokeMethod(findVisualItem(main->contentItem(),item),"editFilter"));
+        QTRY_VERIFY(client.adjustmentActive());
+        QVERIFY(client.finishAdjustment(false));
+        QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);
     }
     void automaticClippingReleaseKeepsMetadataAndHistoryLive() {
         QTemporaryDir temp;PaintCoreClient client(nullptr,temp.filePath("storage.ini"));QTRY_VERIFY(client.ready());
@@ -3467,6 +3508,32 @@ private slots:
         for(int i=0;i<groups.size();++i){auto g=groups[i].toObject();if(g.value("id")==brush){g.insert("collapsed",true);groups[i]=g;}}
         saved.insert("groups",groups);settings.setValue("workspace",QJsonDocument(saved).toJson());settings.sync();WorkspaceManager migrated(temp.filePath("layout.ini"));QVERIFY(migrated.groupDefinition(brush).value("icons").toBool());QVERIFY(!migrated.groupDefinition(brush).value("collapsed").toBool());
         QCOMPARE(warnings,QStringList());QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);
+    }
+    void flyoutCrossMonitor() {
+        const auto screens=QGuiApplication::screens();if(screens.size()<2)QSKIP("two screens required");
+        QTemporaryDir temp;PaintCoreClient client(nullptr,temp.filePath("storage.ini"));WorkspaceManager workspace(temp.filePath("layout.ini"));QQmlApplicationEngine engine;QStringList warnings;
+        connect(&engine,&QQmlEngine::warnings,this,[&](const QList<QQmlError>&errors){for(const auto &e:errors)warnings.append(e.toString());});
+        engine.rootContext()->setContextProperty("PaintClient",&client);engine.rootContext()->setContextProperty("Workspace",&workspace);engine.setInitialProperties({{"createInitialDocument",true}});engine.load(QUrl("qrc:/qml/app/Main.qml"));QVERIFY2(!engine.rootObjects().isEmpty(),qPrintable(warnings.join('\n')));
+        auto *main=qobject_cast<QQuickWindow*>(engine.rootObjects().first());QVERIFY(main);QTRY_VERIFY(client.ready());
+        const auto color=workspace.rightGroups().first().toMap().value("id").toString(),group=workspace.rightGroups().last().toMap().value("id").toString();workspace.detachPanel(group,"history");const auto historyClass=workspace.groupForPanel("history");const auto detachColumn=[&]{workspace.detachGroup(group);QVERIFY(workspace.dockPayload(QString::fromUtf8(QJsonDocument(QJsonObject{{"group",historyClass},{"whole",true}}).toJson()),"floating",group,"after"));};
+        workspace.setColumnCollapsed(group,true);detachColumn();
+        const auto floatingWindow=[&]()->QQuickWindow*{for(auto *w:applicationWindows())if(w->objectName()=="floatingDock:"+group && w->isVisible())return qobject_cast<QQuickWindow*>(w);return nullptr;};
+        QTRY_VERIFY(floatingWindow());QQuickWindow *rail=floatingWindow();const auto available=workspace.availableScreenGeometry(rail);
+        rail->setPosition(available.left(),available.top()+20);rail->resize(30,130);QTRY_COMPARE(rail->height(),130);
+        const auto click=[&](const QString &panel){auto *icon=findVisualItem(rail->contentItem(),"railPanel:"+panel);if(!icon)return false;QTest::mouseClick(rail,Qt::LeftButton,Qt::NoModifier,icon->mapToScene({14,14}).toPoint());return true;};
+        const auto flyout=[&](const QString &panel)->QQuickWindow*{for(auto *w:applicationWindows())if(w->objectName().startsWith("panelFlyout:") && w->objectName().endsWith(":"+panel) && w->isVisible())return qobject_cast<QQuickWindow*>(w);return nullptr;};
+        QVERIFY(click("layers"));QTRY_VERIFY(flyout("layers"));QPointer<QQuickWindow> layers=flyout("layers");
+        QTRY_VERIFY(findVisualItem(layers->contentItem(),"layerList"));
+        for(int i=0;i<8;i++){
+            auto *screen=screens[i%2];
+            rail->setPosition(screen->availableGeometry().topLeft()+QPoint(140,140));
+            QTRY_COMPARE(rail->screen(),screen);
+            QTRY_COMPARE(layers->screen(),screen);
+            QTRY_VERIFY(layers->isVisible() && screen->availableGeometry().contains(layers->geometry().center()));
+            QTest::qWait(70);
+        }
+        QCOMPARE(warnings,QStringList());
+        QSignalSpy stopped(&client,&PaintCoreClient::stopped);client.shutdown();QTRY_COMPARE(stopped.size(),1);
     }
     void floatingIconRailsKeepBackgroundSidePanelsAndReturnState() {
         QTemporaryDir temp;PaintCoreClient client(nullptr,temp.filePath("storage.ini"));WorkspaceManager workspace(temp.filePath("layout.ini"));QQmlApplicationEngine engine;QStringList warnings;
@@ -5957,6 +6024,12 @@ ParameterSlider {width:360;x:20;y:20;sliderName:"deferredSpacing";from:1;to:100;
         QTemporaryDir temp;const auto file=temp.filePath("keys.ini");
         ShortcutSettings keys(nullptr,file);
         QCOMPARE(keys.binding("brush"),QString("B"));
+        QCOMPARE(keys.binding("flipHorizontal"),QString("Ctrl+Alt+H"));
+        QCOMPARE(keys.binding("flipVertical"),QString("Ctrl+Alt+V"));
+        QCOMPARE(keys.binding("blending"),QString("Ctrl+Alt+L"));
+        QCOMPARE(keys.binding("colorBalance"),QString("Ctrl+B"));
+        QCOMPARE(keys.binding("blackWhite"),QKeySequence("Ctrl+Alt+Shift+B").toString(QKeySequence::PortableText));
+        QVERIFY(!keys.assign("flipHorizontal",keys.binding("flipVertical")).isEmpty());
         QVERIFY(!keys.assign("brush","Ctrl+S").isEmpty());
         QVERIFY(!keys.assign("brush","Escape").isEmpty());
         QVERIFY(!keys.assign("brush","Ctrl++").isEmpty());
@@ -5980,12 +6053,21 @@ ParameterSlider {width:360;x:20;y:20;sliderName:"deferredSpacing";from:1;to:100;
         // that only reports a model without drawing rows would still fail.
         QObject *list=nullptr;QTRY_VERIFY((list=dialog->findChild<QObject*>("shortcutList")));
         const auto rows=dialog->property("rows").toList();
-        QCOMPARE(rows.size(),36);QTRY_COMPARE(list->property("count").toInt(),rows.size());
+        QCOMPARE(rows.size(),43);
+        for(const auto *id:{"flipHorizontal","flipVertical","blending","colorBalance","blackWhite"}) {
+            bool found=false;
+            for(const auto &entry:rows)if(entry.toMap().value("id").toString()==id){found=true;break;}
+            QVERIFY2(found,id);
+        }
+        QTRY_COMPARE(list->property("count").toInt(),rows.size());
         auto *settings=engine.singletonInstance<ShortcutSettings*>("DrawVerse","ShortcutSettings");QVERIFY(settings);
         const auto originalNew=settings->binding("new");const auto restoreNew=qScopeGuard([&]{settings->assign("new",originalNew);});
         QObject *capture=nullptr;QTRY_VERIFY((capture=findVisualItem(qobject_cast<QQuickItem*>(dialog->property("contentItem").value<QObject*>()),"shortcutKey:new")));
+        auto *recordWindow=qobject_cast<QQuickItem*>(capture)->window();QVERIFY(recordWindow);
+        recordWindow->requestActivate();QTRY_VERIFY(recordWindow->isActive());
         QVERIFY(QMetaObject::invokeMethod(capture,"clicked"));QVERIFY(settings->recording());
-        QTest::keyClick(main,Qt::Key_F8);QTRY_COMPARE(settings->binding("new"),QString("F8"));QVERIFY(!settings->recording());
+        QTRY_VERIFY(qobject_cast<QQuickItem*>(capture)->hasActiveFocus());
+        QTest::keyClick(recordWindow,Qt::Key_F8);QTRY_COMPARE(settings->binding("new"),QString("F8"));QVERIFY(!settings->recording());
         auto *search=dialog->findChild<QQuickItem*>("shortcutSearch");
         auto *modified=dialog->findChild<QQuickItem*>("shortcutModifiedOnly");
         auto *reset=dialog->findChild<QQuickItem*>("resetKeyboardShortcuts");

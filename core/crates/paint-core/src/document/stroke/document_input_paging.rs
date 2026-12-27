@@ -29,9 +29,7 @@ pub(super) struct PendingInput {
 impl PendingInput {
     fn charge(&mut self, work: InputScheduleWork) -> Result<()> {
         let next = self.work.combined(work);
-        if next.visits > crate::MAX_INPUT_SCHEDULE_VISITS
-            || next.dabs > crate::MAX_INPUT_SCHEDULE_DABS
-        {
+        if next.dabs > crate::MAX_INPUT_SCHEDULE_DABS {
             return Err(Error::ResourceLimit(
                 "input execution including tail exceeds total budget",
             ));
@@ -205,10 +203,9 @@ impl Document {
                     .work
                     .dabs
                     .min(crate::MAX_INPUT_SCHEDULE_DABS.saturating_sub(pending.work.dabs)),
-                visits: budget
-                    .work
-                    .visits
-                    .min(crate::MAX_INPUT_SCHEDULE_VISITS.saturating_sub(pending.work.visits)),
+                // Visit estimates control the slice, not the length of a
+                // continuous movement. Completed pages release their scratch.
+                visits: budget.work.visits,
             },
             events: budget.events,
         };
@@ -261,7 +258,9 @@ impl Document {
                         _ => secondary,
                     };
                     let next = work.combined(cost);
-                    if !budget.fits(next) || count == budget.events {
+                    if (!budget.fits(next) && !(count == 0 && budget.fits_stamp(next)))
+                        || count == budget.events
+                    {
                         if count == 0 {
                             return Err(Error::ResourceLimit(
                                 "single final dab exceeds page budget",

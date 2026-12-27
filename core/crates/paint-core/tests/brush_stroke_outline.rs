@@ -48,7 +48,7 @@ fn width_modes_keep_both_values_and_closed_settings_keep_source_and_colour() {
     for bad in [-1., 10000.1, f32::NAN, f32::INFINITY] {
         assert!(OutlineWidth::new(false, 2., bad).is_err());
     }
-    for bad in [0., 2000.1, f32::NAN, f32::INFINITY] {
+    for bad in [0., 5000.1, f32::NAN, f32::INFINITY] {
         assert!(absolute.effective(bad).is_err());
     }
 }

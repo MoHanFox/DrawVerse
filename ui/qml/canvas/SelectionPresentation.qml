@@ -8,7 +8,10 @@ Item {
     // The transform cage presents the live boundary; publish the precise
     // transformed selection once final sampling completes.
     visible:!(canvasSurface.forwardPreview && client.transformActive)
-    readonly property bool resident:canvasSurface.gpuDisplay && client.documentWidth>0 && client.documentHeight>0 && client.documentWidth<=4096 && client.documentHeight<=4096
+    readonly property bool largeAlpha:client.selectionEnabled && client.selectionSteps.length>0 &&
+        client.selectionSteps[0].shape===3 && client.selectionSteps[0].operation===0
+    readonly property bool resident:canvasSurface.gpuDisplay && client.documentWidth>0 && client.documentHeight>0 &&
+        (largeAlpha || (client.documentWidth<=4096 && client.documentHeight<=4096))
     Loader {
         anchors.fill:parent
         active:root.resident && root.client.selectionEnabled
@@ -16,9 +19,10 @@ Item {
             SelectionOutline {
                 id:maskItem
                 objectName:"selectionOutline"
-                width:root.client.documentWidth;height:root.client.documentHeight
+                readonly property real factor:Math.min(1,4096/Math.max(1,root.client.documentWidth,root.client.documentHeight))
+                width:Math.ceil(root.client.documentWidth*factor);height:Math.ceil(root.client.documentHeight*factor)
                 textureSize:Qt.size(width,height)
-                documentSize:Qt.size(width,height);documentRect:Qt.rect(0,0,width,height);zoom:1
+                documentSize:Qt.size(root.client.documentWidth,root.client.documentHeight);documentRect:Qt.rect(0,0,width,height);zoom:1
                 enabledSelection:true;steps:root.client.selectionSteps;maskOnly:true
             }
             ShaderEffectSource {

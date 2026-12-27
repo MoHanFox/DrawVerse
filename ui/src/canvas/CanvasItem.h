@@ -53,6 +53,9 @@ public:
     QRectF visibleDocumentRect() const;
     QRectF prefetchedDocumentRect() const;
     bool gpuDisplay() const;
+    Q_PROPERTY(bool guideEditing MEMBER m_guideEditing NOTIFY guideOptionsChanged)
+    Q_PROPERTY(bool snapEnabled MEMBER m_snapEnabled NOTIFY guideOptionsChanged)
+    Q_INVOKABLE void projectPoint(QPointF point) { m_projected = point; }
     Q_INVOKABLE QVariantMap compositionStatistics()const;
     void observeCompositionReadback(std::shared_ptr<CompositionReadback> value){m_compositionCounters->readback=std::move(value);}
     bool forwardPreview() const {return !m_previewPart && m_residentPreview && m_residentPreview->forward;}
@@ -80,9 +83,12 @@ public:
     qreal initialFitRatio() const { return m_initialFitRatio; }
     void setInitialFitRatio(qreal ratio);
     QPointF documentPoint(QPointF local) const;
+    Q_INVOKABLE void setSyncActive(bool active);
     Q_INVOKABLE void fitToView();
     Q_INVOKABLE void actualSize();
     Q_INVOKABLE void zoomBy(qreal factor);
+    Q_INVOKABLE bool spaceDown() const;
+    Q_INVOKABLE void zoomAt(qreal factor,QPointF point){zoomAround(factor,point);}
     Q_INVOKABLE void panBy(qreal dx, qreal dy);
     Q_INVOKABLE void captureLayoutPosition();
     Q_INVOKABLE void restoreLayoutPosition();
@@ -94,6 +100,9 @@ public:
     int selectionPreviewKind() const { return m_selectionKind; }
     Q_INVOKABLE void cancelSelectionDrag();
 signals:
+    void guideOptionsChanged();
+    void guideBegin(QPointF point);
+    void guideMove(QPointF point);
     void residentPresentationChanged();
     void gpuDisplayChanged();
     void clientChanged();
@@ -118,6 +127,11 @@ protected:
     void hoverLeaveEvent(QHoverEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 private:
+    bool beginGuided(InputSample sample, bool ctrl);
+    void moveGuided(InputSample sample);
+    void finishGuided();
+    bool m_guideEditing=false, m_snapEnabled=false, m_snapping=false;
+    QPointF m_projected;
     friend class CompositionStabilityTests;
     void resetCompositionDevice();
     void compositionFallback(QString reason,CompositionPacketPtr packet);
@@ -206,6 +220,7 @@ private:
     QPointF m_cursorPosition;
     bool m_cursorInside=false,m_capsLock=false;
     bool m_picking=false;
+    QTimer m_pickRetry;
     bool m_pendingSample=false;
     QPointF m_pendingSamplePoint;
     quint64 m_sampleGeneration=0,m_sampleRevision=0;
@@ -239,6 +254,7 @@ private:
     void updateCursorPoll();
     bool m_selecting = false;
     bool m_resizeNavigation = false;
+    bool m_syncPassive = false;
     bool m_interactive = true, m_space = false, m_panning = false, m_stroke = false, m_tablet = false, m_fitPending = true;
     QElapsedTimer m_clock;
 };

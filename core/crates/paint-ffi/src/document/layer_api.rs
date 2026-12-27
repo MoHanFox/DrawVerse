@@ -382,6 +382,7 @@ fn model(a: PaintLayerAppearance) -> ApiResult<LayerAppearance> {
         return Err(ApiError::invalid("layer appearance reserved fields"));
     }
     let value = LayerAppearance {
+        advanced:[0;9],
         fill: a.fill,
         dissolve_seed: a.dissolve_seed,
         locks: a.locks,
@@ -656,5 +657,40 @@ pub unsafe extern "C" fn paint_session_layer_mask_linked(
             .find(|l| l.info.layer_id == layer_id)
             .ok_or_else(|| ApiError::new(PAINT_NOT_FOUND, "layer not found"))?;
         pointers::write(out, u32::from(layer.mask_linked))
+    })
+}
+
+/// Read the flags and eight packed blend ranges for an exact publication.
+/// # Safety
+/// out must point to nine writable u32 words. Session lifetime rules apply.
+#[no_mangle]
+pub unsafe extern "C" fn paint_session_blend_ranges(core:*mut PaintCore,session:*mut PaintSession,publication:u64,layer_id:u64,out:*mut u32)->PaintStatus {
+    boundary(|| unsafe {
+        let state=runtime::registry()?.session(core,session)?.publication();
+        if state.info.publication!=publication{return Err(ApiError::new(PAINT_BUSY,"publication changed"));}
+        let layer=state.layers.iter().find(|l| l.info.layer_id==layer_id).ok_or_else(||ApiError::new(PAINT_NOT_FOUND,"layer not found"))?;
+        pointers::write_slice(out,&layer.appearance.advanced)
+    })
+}
+/// Null viewport commits one atomic edit. A viewport requests a transient preview.
+/// # Safety
+/// ranges must point to nine readable u32 words, out to a writable sequence.
+/// Non-null viewport must be initialized. Session lifetime rules apply.
+#[no_mangle]
+pub unsafe extern "C" fn paint_session_blending(core:*mut PaintCore,session:*mut PaintSession,layer_id:u64,mode:u32,opacity:f32,fill:f32,ranges:*const u32,viewport:*const PaintViewport,out:*mut u64)->PaintStatus {
+    boundary(|| unsafe {
+        pointers::write(out,0)?;
+        runtime::outside_callback()?;
+        let advanced=pointers::read(ranges.cast::<[u32;9]>())?;
+        let blend=BlendMode::from_id(mode)?;
+        LayerAppearance{advanced,fill,blend,..Default::default()}.validate()?;
+        if !(0.0..=1.0).contains(&opacity){return Err(ApiError::invalid("invalid opacity"));}
+        let actor=runtime::registry()?.session(core,session)?;
+        let seq=if viewport.is_null(){
+            actor.submit(Operation::Blending(layer_id,blend,opacity,fill,advanced))?
+        }else{
+            actor.blending_preview(pointers::read_sized(viewport)?,layer_id,blend,(opacity,fill,advanced))?
+        };
+        pointers::write(out,seq)
     })
 }

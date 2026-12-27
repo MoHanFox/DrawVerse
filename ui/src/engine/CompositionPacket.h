@@ -1,4 +1,5 @@
 #pragma once
+#include <QMap>
 #include "paint_api.h"
 #include <QByteArray>
 #include <QHash>
@@ -40,6 +41,10 @@ inline bool compositionDisplayRequested(){
 // Immutable CPU transport only. No QObject, document mutation, or GPU handle.
 struct CompositionTileData {
     QByteArray bytes;
+    const void *pixelOwner=nullptr;
+    CompositionTileData()=default;
+    CompositionTileData(const CompositionTileData &)=delete;
+    CompositionTileData &operator=(const CompositionTileData &)=delete;
     ~CompositionTileData();
     static std::shared_ptr<CompositionTileData> allocate();
 };
@@ -52,6 +57,7 @@ struct CompositionTransform {
     QRectF sourceBounds;
     int node=-1;
     double scale=1;
+    PaintTransform input{}; // original controls before per-layer mapping
 };
 struct CompositionAdjustment {
     int node=-1,kind=0;
@@ -60,9 +66,28 @@ struct CompositionAdjustment {
     QByteArray lut; // 4097 RGBA32F entries, immutable CPU transport
 };
 struct CompositionPacket {
+    QMap<int,std::shared_ptr<const CompositionTransform>> parts;
+    bool movingMask=false;
+    QByteArray selectionAlpha; // R32F, local to the initial transform bounds
+    const CompositionTransform *part(int i) const {
+        if(transform && transform->node==i)return transform.get();
+        return parts.value(i).get();
+    }
     PaintCompositionInfo info{};
     quint64 transportReadTiles=0;
+    QHash<quint64,std::shared_ptr<CompositionAdjustment>> filters;
+    bool sameFilters(const CompositionPacket &other) const {
+        if(filters.size()!=other.filters.size())return false;
+        for(auto it=filters.cbegin();it!=filters.cend();++it){
+            const auto &a=it.value();
+            const auto b=other.filters.value(it.key());
+            if(a!=b && (!b || a->kind!=b->kind || a->neutral!=b->neutral ||
+                        a->parameters!=b->parameters || a->lut!=b->lut))return false;
+        }
+        return true;
+    }
     QVector<PaintCompositionNode> nodes;
+    QVector<std::array<quint32,9>> ranges;
     QVector<PaintCompositionOperation> operations;
     int surfaceCount=2,outputSurface=0;
     QVector<PaintCompositionTile> tiles;
@@ -142,11 +167,15 @@ class CompositionReader {
 public:
     ~CompositionReader();
     void reset(PaintCore *core,PaintSession *session,bool keepSources=false);
+    bool hasUnreadTiles() const { return m_packet && !m_packet->nodes.isEmpty(); }
+    bool retryRequested() const { return m_retryRequested; }
     CompositionPacketPtr poll(PaintCore *core,PaintSession *session,const PaintSessionInfo &state,
                               const CompositionViewRequest &view,QString &fallback);
 private:
+    quint32 m_maxNodes=0;
     PaintCore *m_core=nullptr;
     PaintSession *m_session=nullptr;
+    bool m_retryRequested=false;
     quint64 m_lease=0,m_next=0,m_attemptRevision=~quint64(0),m_serial=0,m_epoch=0,m_generation=0;
     std::shared_ptr<CompositionPacket> m_packet;
     QHash<quint64,std::weak_ptr<const CompositionTileData>> m_cache;

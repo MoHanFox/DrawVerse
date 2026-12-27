@@ -39,6 +39,8 @@ pub struct Layer {
     pub(crate) mask_linked: bool,
     pub(crate) clipped: bool,
     pub(crate) white: (u32, u32),
+    pub(crate) filter: Option<Arc<crate::Adjustment>>,
+    pub(crate) filter_controls: Arc<str>,
     pub(crate) placed: Option<Arc<crate::PlacedImage>>,
     pub(crate) tiles: BTreeMap<TileCoord, Arc<Tile>>,
 }
@@ -53,6 +55,8 @@ impl Layer {
                 dissolve_seed: id as u32,
                 ..Default::default()
             },
+            filter: None,
+            filter_controls: Arc::from(""),
             placed: None,
             tiles: BTreeMap::new(),
             parent: 0,
@@ -64,8 +68,27 @@ impl Layer {
         }
     }
 
+    pub fn text_placement(&self) -> Option<[f64;3]> {
+        let image=self.placed.as_ref()?;
+        image.text.as_ref()?;
+        let [x,y]=image.geometry.points[0];
+        let [a,b]=image.geometry.points[12];
+        Some([x,y,(a-x).hypot(b-y)/image.bounds[3]])
+    }
+    pub fn adjustment_filter(&self) -> Option<&crate::Adjustment> {
+        self.filter.as_deref()
+    }
+    pub fn filter_controls(&self) -> &str {
+        &self.filter_controls
+    }
+    pub fn text_source(&self) -> Option<Arc<str>> {
+        self.placed.as_ref()?.text.clone()
+    }
     pub fn is_image(&self) -> bool {
         self.placed.is_some()
+    }
+    pub(crate) fn filter_bytes(&self) -> usize {
+        self.filter_controls.len() + self.filter.as_ref().map_or(0, |v|v.lut.len()*16 + 64)
     }
     pub fn retained_tile_count(&self) -> usize {
         self.tiles.len() + self.placed.as_ref().map_or(0, |p| p.source.tiles.len())
@@ -113,6 +136,8 @@ impl Layer {
         node.clipped = self.clipped;
         node.white = self.white;
         node.placed = self.placed.clone();
+        node.filter = self.filter.clone();
+        node.filter_controls = self.filter_controls.clone();
         node
     }
     pub fn properties(&self) -> LayerProperties {
@@ -219,10 +244,8 @@ impl Layer {
                 col.div_euclid(64) as i32,
                 y.div_euclid(64) as i32,
             )) {
-                let pixels = tile.try_pixels()?;
                 let start = (y.rem_euclid(64) * 64 + col.rem_euclid(64)) as usize;
-                row[(col - x) as usize..(stop - x) as usize]
-                    .copy_from_slice(&pixels[start..start + (stop - col) as usize]);
+                tile.copy_span(start,&mut row[(col-x) as usize..(stop-x) as usize])?;
             }
             col = stop;
         }

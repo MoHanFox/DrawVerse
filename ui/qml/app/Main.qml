@@ -7,6 +7,7 @@ import DrawVerse 1.0
 import "../canvas"
 import "../controls"
 import "../documents"
+import "../layers"
 import "../menus"
 import "../preferences"
 import "../theme"
@@ -15,9 +16,111 @@ import "../windows"
 import "../workspace"
 
 ApplicationWindow {
+    BlendingWindow {id:blendingWindow;transientParent:root}
     AdjustmentWindow {id:adjustmentWindow;transientParent:root}
+    Connections {
+        target:PaintClient
+        function onFilterEditorRequested(kind,target,editId,controls){
+            adjustmentWindow.filterRequest(kind,target,editId,controls)
+        }
+    }
     id: root
     objectName: "mainWindow"
+    readonly property bool canReceiveImage: !editing && !documentsBlocked && !quitting &&
+        !PaintClient.drawing && !PaintClient.fileBusy && (!workspaceVisible || (PaintClient.ready && !PaintClient.layerEditBusy))
+    DropArea {
+        anchors.fill:parent
+        id:imageDrop
+        z:100001
+        enabled:root.canReceiveImage
+        keys:["text/uri-list","image/png","image/jpeg","image/webp","image/bmp"]
+        property bool place:false
+        function files(event) {
+            return Array.from(event.urls).filter(url=>/^file:.*[.](png|jpg|jpeg|webp)$/i.test(url.toString()))
+        }
+        function format(event) {
+            return Array.from(event.formats).find(f=>/^image\/(png|jpeg|webp|bmp)$/i.test(f))
+        }
+        onEntered:drag=>{
+            const list=files(drag)
+            drag.accepted=(list.length>0 && list.length===drag.urls.length) || !!format(drag)
+            place=root.workspaceVisible && list.length<=1
+        }
+        onDropped:drop=>{
+            const list=files(drop)
+            let ok=false
+            if(list.length && list.length===drop.urls.length){
+                if(place)ok=PaintClient.placeImage(list[0])
+                else for(const url of list)ok=!!documents.openDocument(url) || ok
+            } else {
+                const type=format(drop)
+                if(type)ok=documents.dropImage(drop.getDataAsArrayBuffer(type),!place)
+            }
+            if(ok){root.browsingHome=false;drop.accept(Qt.CopyAction)}
+            else {drop.accepted=false;root.reportFileNotice("无法导入图片")}
+        }
+        Rectangle {
+            anchors.fill:parent;visible:parent.containsDrag;color:"#b018191b"
+            Column {
+                anchors.centerIn:parent;spacing:12
+                Icon {anchors.horizontalCenter:parent.horizontalCenter;name:"imageImport";width:40;height:40;color:Theme.strongText}
+                Label {text:imageDrop.place?"置入图片":"打开图片";color:Theme.strongText;font.pixelSize:18;font.weight:Font.DemiBold}
+            }
+        }
+    }
+    DropArea {
+        id: brushDrop
+        anchors.fill: parent
+        z: 100000
+        keys: ["text/uri-list"]
+        property var queue: []
+        property int total:0
+        property var owner: null
+        function valid(event) {
+            return !owner && PaintClient.ready && !PaintClient.brushFileBusy &&
+                event.hasUrls && event.urls.length > 0 &&
+                Array.from(event.urls).every(url => /^file:.*[.](abr|vbr)$/i.test(url.toString()))
+        }
+        function next() {
+            const file=queue[0]
+            queue=queue.slice(1)
+            if (!owner || !file || !owner.importBrushes(file)) {
+                queue = []
+                owner = null
+            }
+        }
+        onEntered: drag => { drag.accepted = valid(drag) }
+        onDropped: drop => {
+            if (!valid(drop)) { drop.accepted = false; return }
+            queue = Array.from(drop.urls)
+            total = queue.length
+            owner = PaintClient
+            drop.accept(Qt.CopyAction)
+            next()
+        }
+        Connections {
+            target: brushDrop.owner
+            function onBrushFileFinished(success) { Qt.callLater(brushDrop.next) }
+        }
+        Rectangle {
+            anchors.fill: parent
+            visible: brushDrop.containsDrag
+            color: "#b018191b"
+            Column {
+                anchors.centerIn: parent
+                spacing: 12
+                Icon { anchors.horizontalCenter: parent.horizontalCenter; name: "importBrush"; width: 40; height: 40; color: Theme.text }
+                Label { text: "导入笔刷"; color: Theme.text; font.pixelSize: 18; font.weight: Font.DemiBold }
+            }
+        }
+    }
+    TaskProgressOverlay {
+        anchors.fill:parent;z:99999
+        controller:brushDrop.owner || PaintClient
+        brushOnly:true
+        packages:brushDrop.owner ? brushDrop.total : 1
+        current:brushDrop.owner ? packages-brushDrop.queue.length : 1
+    }
     visible: true
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowSystemMenuHint | Qt.WindowMinimizeButtonHint | Qt.WindowMaximizeButtonHint
     width: 1480; height: 780; minimumWidth: 980; minimumHeight: 640
@@ -74,7 +177,7 @@ ApplicationWindow {
             color: Theme.background
         }
     }
-    font.pixelSize: 10
+    font.pixelSize:Theme.bodySize
     palette.window: Theme.surface
     palette.windowText: Theme.text
     palette.base: Theme.background
@@ -86,7 +189,11 @@ ApplicationWindow {
     // Explicit document bootstrap for embedded preview/benchmark hosts.
     property bool createInitialDocument: false
     property var startupClient: null
-    readonly property bool canAdjustImage:hasDocuments && PaintClient.ready && !editing && !PaintClient.drawing && !PaintClient.fileBusy && !PaintClient.layerEditBusy && PaintClient.layers.some(function(layer){return layer.id===PaintClient.activeLayer && !layer.group && !layer.mask && !layer.image && !(layer.effectiveLocks & 4)})
+    readonly property bool canAdjustImage:workspaceVisible && PaintClient.ready && !editing && !PaintClient.drawing && !PaintClient.fileBusy && !PaintClient.layerEditBusy && PaintClient.layers.some(function(layer){return layer.id===PaintClient.activeLayer && !layer.group && !layer.mask && !layer.image && !(layer.filter && layer.filter.kind!==undefined) && !(layer.effectiveLocks & 4)})
+    property bool browsingHome:false
+    readonly property bool workspaceVisible:hasDocuments && !browsingHome
+    readonly property int documentCount:documents.documents.length
+    onDocumentCountChanged:browsingHome=false
     readonly property bool hasDocuments: documents.documents.length>0
     readonly property bool startupReady: startupClient!==null && startupClient.ready && startupClient.brushLibraryReady && startupClient.brushCatalogPrepared
     property bool quitting: false
@@ -94,21 +201,62 @@ ApplicationWindow {
     property url pendingOpen: ""
     property bool savingBeforeAction: false
     property string fileNotice: ""
-    property string statusWarning: ""
     function showWarning(message) {
-        if (!message || !hasDocuments) return
-        statusWarning = message
-        warningTimeout.restart()
-        Workspace.playWarningSound()
-    }
-    Timer {
-        id: warningTimeout
-        interval: 5000
-        onTriggered: root.statusWarning = ""
+        if (!message) return
+        const recoverable=/^(请|正在|当前|不能|不支持|已取消)/.test(message)
+        if (message.includes("rasterize image before painting"))
+            message="请先栅格化图片图层，或新建像素图层后再绘制。"
+        notification.show(message,recoverable ? 1 : 2)
     }
     function reportFileNotice(message) {
-        fileNotice = message
-        showWarning(message)
+        fileNotice=message
+        if (message) notification.show(message,/^(无法|文件操作未完成)/.test(message) ? 2 : 1)
+    }
+    Rectangle {
+        id:notification
+        objectName:"messageToast"
+        property int severity:0
+        property real remaining:0
+        readonly property color accent:["#76aaff","#f2c451","#ff6767"][severity]
+        function show(message,level) {
+            if (!message) return
+            countdown.stop()
+            severity=level
+            caption.text=message
+            remaining=1
+            countdown.start()
+            if (level>0) Workspace.playWarningSound()
+        }
+        NumberAnimation {
+            id:countdown;target:notification;property:"remaining";from:1;to:0
+            duration:3000+notification.severity*1000
+        }
+        visible:remaining>0
+        anchors.horizontalCenter:parent.horizontalCenter
+        anchors.bottom:parent.bottom
+        anchors.bottomMargin:PaintClient.longTaskVisible || PaintClient.transferTask.length || PaintClient.importingBrushName.length ? 124 : 44
+        width:Math.min(340,parent.width-24)
+        height:Math.max(64,caption.implicitHeight+36)
+        radius:8;color:Theme.surface;border.color:Theme.controlEdge;z:100000
+        Rectangle {
+            x:14;y:(parent.height-16-height)/2
+            width:28;height:28;radius:6;color:Theme.hover
+            Icon {
+                anchors.centerIn:parent;width:17;height:17
+                name:notification.severity===0?"message":"warning"
+                color:notification.accent
+            }
+        }
+        Label {
+            id:caption;objectName:"statusWarning"
+            x:51;width:parent.width-x-14;y:(parent.height-16-height)/2
+            textFormat:Text.PlainText;wrapMode:Text.Wrap;color:Theme.strongText;font.pixelSize:12
+        }
+        Rectangle {
+            x:15;y:parent.height-16;width:parent.width-30;height:3;radius:1.5
+            color:Theme.controlEdge
+            Rectangle {width:parent.width*notification.remaining;height:3;radius:1.5;color:notification.accent}
+        }
     }
     property var canvasResizeTarget:null
     readonly property bool canvasAdjusting:canvasResizeTarget!==null
@@ -122,7 +270,9 @@ ApplicationWindow {
     }
     function endCanvasResize(){canvasResizeTarget=null;Workspace.canvasAdjusting=false}
     readonly property bool liquifying:PaintClient.liquifyActive || canvasAdjusting
-    readonly property bool editing:liquifying || PaintClient.transformActive
+    property bool filterEditing:false
+    readonly property bool blurring:filterEditing || !!canvas?.guideEditing
+    readonly property bool editing:blurring || liquifying || PaintClient.transformActive
     onEditingChanged:if(!editing && (fileNotice==="请先确定或取消调整画布" || fileNotice==="请先确定或取消液化" || fileNotice==="请先确定或取消自由变换"))fileNotice=""
     property var floatingWindows: ({})
     property var dockingHint:null
@@ -136,13 +286,24 @@ ApplicationWindow {
     }
     Connections {target:Workspace;function onDragModifiersChanged(){root.updateDockHint()}}
     property var documentWindows: ({})
+    Connections {
+        target: documents
+        function onFocusHostRequested(host) {
+            root.browsingHome = false
+            const win = host === "main" ? root : root.documentWindows[host]
+            if (!win) return
+            if (win.visibility === Window.Minimized) win.showNormal()
+            win.raise()
+            win.requestActivate()
+        }
+    }
     property var documentPanes: ({})
     property string initialDocumentId:""
     property var canvas: documentPane.canvasView
     signal newDocumentRequested()
     onNewDocumentRequested:newDialog.open()
-    readonly property bool documentsBlocked:root.savingBeforeAction || closeDialog.opened || busyCloseDialog.opened || saveDialog.visible || exportDialog.visible
-    DocumentManager {id:documents;objectName:"documentManager";interactionBlocked:root.canvasAdjusting || root.documentsBlocked || (PaintClient.liquifyActive || PaintClient.transformActive)}
+    readonly property bool documentsBlocked:root.savingBeforeAction || closeDialog.opened || busyCloseDialog.opened || saveDialog.visible || exportDialog.visible || jpegSettings.visible
+    DocumentManager {id:documents;objectName:"documentManager";interactionBlocked:root.blurring || root.canvasAdjusting || root.documentsBlocked || (PaintClient.liquifyActive || PaintClient.transformActive)}
     Item {id:canvasParking;visible:false}
     CanvasPane {id:documentPane;parent:canvasParking;initialDocument:true;parkingParent:canvasParking;mainWindow:root;savingBlocked:root.documentsBlocked || PaintClient.liquifyActive && !documentPane.ownClient.liquifyActive}
     function paneFor(id){return documentPanes[id] || null}
@@ -160,7 +321,20 @@ ApplicationWindow {
                 else documentPanes[d.id]=documentFactory.createObject(canvasParking,{documentId:d.id,ownClient:d.client,parkingParent:canvasParking,mainWindow:root,savingBlocked:Qt.binding(()=>root.documentsBlocked || PaintClient.liquifyActive && !d.client.liquifyActive)})
             }
         }
-        for(const id in documentPanes)if(!live[id]) {documentPanes[id].park();if(id!==initialDocumentId)documentPanes[id].destroy();delete documentPanes[id]}
+        for(const id in documentPanes)if(!live[id]) {documentPanes[id].canvasView.setSyncActive(false);documentPanes[id].park();if(id!==initialDocumentId)documentPanes[id].destroy();delete documentPanes[id]}
+        // One editing viewport per client. Detached siblings retain their own camera.
+        const owners=new Map()
+        for(const d of all) {
+            const pane=documentPanes[d.id]
+            if(!owners.has(d.client) || (pane.canvasView.interactive && pane.visible) || d.id===documents.activeId)
+                if(owners.get(d.client)!==documents.activeId)owners.set(d.client,d.id)
+        }
+        for(const d of all)if(owners.get(d.client)!==d.id)documentPanes[d.id].canvasView.setSyncActive(false)
+        for(const id of owners.values()) {
+            const view=documentPanes[id].canvasView
+            view.setSyncActive(true)
+            documents.bindOutputView(id,view)
+        }
         const windows=documents.windows,keep={}
         for(let i=0;i<windows.length;i++) {const g=windows[i];keep[g.id]=true;if(documentWindows[g.id])documentWindows[g.id].updateLayout(g);else documentWindows[g.id]=documentWindowFactory.createObject(root,{windowData:g,documents:documents,presentation:root})}
         for(const id in documentWindows)if(!keep[id]){documentWindows[id].releaseCanvas();documentWindows[id].visible=false;documentWindows[id].destroy();delete documentWindows[id]}
@@ -177,7 +351,7 @@ ApplicationWindow {
         for(let i=0;i<groups.length;i++) {
             const g=groups[i]; live[g.id]=true
             if(floatingWindows[g.id]) floatingWindows[g.id].updateLayout(g)
-            else floatingWindows[g.id]=floatingFactory.createObject(root,{windowData:g,canvasPane:mainDocumentArea,canvasView:Qt.binding(()=>root.canvas),appClosing:Qt.binding(()=>root.quitting),liquifyHidden:Qt.binding(()=>root.liquifying),workspaceHidden:Qt.binding(()=>!root.hasDocuments)})
+            else floatingWindows[g.id]=floatingFactory.createObject(root,{windowData:g,canvasPane:mainDocumentArea,canvasView:Qt.binding(()=>root.canvas),appClosing:Qt.binding(()=>root.quitting),liquifyHidden:Qt.binding(()=>root.liquifying || root.blurring),workspaceHidden:Qt.binding(()=>!root.workspaceVisible)})
         }
         for(const id in floatingWindows) if(!live[id]) {
             floatingWindows[id].releaseCanvas();floatingWindows[id].visible=false; floatingWindows[id].destroy(); delete floatingWindows[id]
@@ -215,10 +389,11 @@ ApplicationWindow {
         else if (action === "new") newDialog.createDocument()
     }
     function requestAction(action) {
-        if(editing){reportFileNotice(canvasAdjusting?"请先确定或取消调整画布":PaintClient.transformActive?"请先确定或取消自由变换":"请先确定或取消液化");return}
+        if(editing){reportFileNotice(blurring?"请先确定或取消滤镜":canvasAdjusting?"请先确定或取消调整画布":PaintClient.transformActive?"请先确定或取消自由变换":"请先确定或取消液化");return}
 
         pendingAction = action
         if (action==="close") {executePending();return}
+        if (action==="closeDocument" && documents.hasOtherView(pendingDocument)) {executePending();return}
         if (action==="closeDocument" && PaintClient.fileBusy) busyCloseDialog.open()
         else if (action==="closeDocument" && PaintClient.modified) closeDialog.open()
         else executePending()
@@ -287,11 +462,11 @@ ApplicationWindow {
             }
             Row {
                 anchors.right: parent.right; height: parent.height
-                IconButton { objectName:"windowMinimize";width:32;height:28;padding:10;glyph:"minimize";tooltip:"最小化";onClicked:root.showMinimized() }
-                IconButton { objectName:"windowMaximize";width:32;height:28;padding:10;glyph:root.visibility===Window.Maximized?"restore":"maximize";tooltip:"最大化 / 还原";onClicked:{if(root.visibility===Window.Maximized)root.showNormal();else root.showMaximized()} }
+                IconButton { objectName:"windowMinimize";width:32;height:28;padding:7;glyph:"minimize";tooltip:"最小化";onClicked:root.showMinimized() }
+                IconButton { objectName:"windowMaximize";width:32;height:28;padding:7;glyph:root.visibility===Window.Maximized?"restore":"maximize";tooltip:"最大化 / 还原";onClicked:{if(root.visibility===Window.Maximized)root.showNormal();else root.showMaximized()} }
                 IconButton {
                     id: closeButton
-                    objectName:"windowClose";width:32;height:28;padding:10;glyph:"close";tooltip:"关闭";onClicked:root.close()
+                    objectName:"windowClose";width:32;height:28;padding:7;glyph:"close";tooltip:"关闭";onClicked:root.close()
                     background: MenuSurface {
                         objectName: "windowCloseBackground"
                         radius: root.cornerRadius
@@ -301,11 +476,23 @@ ApplicationWindow {
                     contentItem: Icon { name: "close"; color: "#ffffff" }
                 }
             }
+            MouseArea {
+                id: homeToggle
+                x: 3; width: 28; height: parent.height
+                enabled: root.hasDocuments && !root.editing && !PaintClient.drawing && !PaintClient.fileBusy
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                ToolTip.visible: enabled && containsMouse && !pressed
+                ToolTip.delay: 500
+                ToolTip.text: root.browsingHome ? "返回工作区" : "返回主页"
+                onClicked: root.browsingHome = !root.browsingHome
+                Rectangle { anchors.fill:parent; color:homeToggle.containsMouse ? Theme.hover : "transparent" }
+            }
             Image { objectName: "applicationLogo"; x: 8; y: 5; width: 18; height: 18; source: "../assets/logo.png"; fillMode: Image.PreserveAspectFit; mipmap: true }
         }
         delegate: MenuBarItem {
             id: menuEntry
-            enabled:!root.canvasAdjusting
+            enabled:!root.blurring && !root.canvasAdjusting
             hoverEnabled:true
             objectName: "menuEntry:"+text
             implicitHeight: 28; implicitWidth:contentItem.implicitWidth+16
@@ -316,21 +503,24 @@ ApplicationWindow {
             }
         }
         GlassMenu {
-            objectName:"fileMenuPopup";topLevel:true
+            id:fileMenu;objectName:"fileMenuPopup";topLevel:true
             title: "文件"
             Action { text: "新建画布…"; icon.name: "newPage"; shortcut: ShortcutSettings.bindings.new; enabled: !root.canvasAdjusting && root.startupReady && (!root.hasDocuments || PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: newDialog.open() }
             Action { text: "打开…"; icon.name: "folder"; shortcut: ShortcutSettings.bindings.open; enabled: !root.canvasAdjusting && root.startupReady && (!root.hasDocuments || PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: openDialog.open() }
             MenuRule {}
-            Action { text: "保存"; icon.name: "saveFile"; shortcut: ShortcutSettings.bindings.save; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: root.saveCurrent() }
-            Action { text: "另存为 OpenRaster…"; shortcut: ShortcutSettings.bindings.saveAs; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: saveDialog.open() }
+            Action { text: "保存"; icon.name: "saveFile"; shortcut: ShortcutSettings.bindings.save; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: root.saveCurrent() }
+            Action { text: "另存为 DVS 工程文件…"; shortcut: ShortcutSettings.bindings.saveAs; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: saveDialog.open() }
             MenuRule {}
-            Action { text: "导出为 PNG…"; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: exportDialog.open() }
-            Action { text: "导出 WebP…"; enabled: false }
-            Action { text: "导出 JPEG…"; enabled: false }
-            Action { text: "导出 TIFF…（待支持）"; enabled: false }
-            Action { text: "导出 GIF…（待支持）"; enabled: false }
+            GlassMenu {
+                title: "导出"; cascadeParent: fileMenu
+                enabled: root.workspaceVisible && !root.editing && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy
+                Action { text: "导出为 PNG"; onTriggered: exportDialog.choose(1, 95) }
+                Action { text: "导出为 JPG"; onTriggered: jpegSettings.open() }
+                Action { text: "导出为 DVS 工程文件"; onTriggered: exportDialog.choose(5, 95) }
+                Action { text: "导出为 PSD 工程文件（待支持）"; enabled: false }
+            }
             MenuRule {}
-            Action { objectName:"placeImageAction";text:"置入图片…";enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.ready && !PaintClient.fileBusy && !PaintClient.drawing && !root.editing);onTriggered:placeDialog.open() }
+            Action { objectName:"placeImageAction";text:"置入图片…";enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.ready && !PaintClient.fileBusy && !PaintClient.drawing && !root.editing);onTriggered:placeDialog.open() }
             MenuRule {}
             Action { text: "退出"; onTriggered: root.close() }
         }
@@ -340,48 +530,61 @@ ApplicationWindow {
             GlassMenu {
                 objectName:"layerMenu";cascadeParent:editMenu
                 title: "图层"
-                Action {objectName:"rasterizeImageAction";text:"栅格化图片";enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.activeImage && !root.editing && !PaintClient.fileBusy && !PaintClient.drawing);onTriggered:PaintClient.rasterizeImage()}
-                Action { text: "新建图层"; icon.name: "plus"; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.addDefaultLayer() }
-                Action {objectName:"duplicateLayersAction";text:"复制图层";enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy);onTriggered:PaintClient.duplicateSelectedLayers()}
-                Action {objectName:"mergeLayersAction";text:PaintClient.mergeLayersText;enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.canMergeLayers);onTriggered:PaintClient.mergeSelectedLayers()}
-                Action { text: "删除图层"; icon.name: "trash"; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && PaintClient.layers.length>0); onTriggered: PaintClient.requestSelectedLayerRemoval() }
+                Action {
+                    objectName:"layerBlendingAction"
+                    text:"混合设置…"
+                    shortcut:ShortcutSettings.bindings.blending
+                    enabled:root.workspaceVisible && !root.canvasAdjusting && !root.editing &&
+                            PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy && !!PaintClient.activeLayer
+                    onTriggered:{
+                        const layers=PaintClient.layers
+                        let target=layers.find(l=>l.id===PaintClient.activeLayer)
+                        if(target && target.mask)target=layers.find(l=>l.id===target.parent)
+                        if(target && !(target.effectiveLocks & 4))blendingWindow.openFor(target)
+                    }
+                }
+                Action {objectName:"rasterizeImageAction";text:"栅格化图片";enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.activeImage && !root.editing && !PaintClient.fileBusy && !PaintClient.drawing);onTriggered:PaintClient.rasterizeImage()}
+                Action { text: "新建图层"; icon.name: "plus"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.addDefaultLayer() }
+                Action {objectName:"duplicateLayersAction";text:"复制图层";enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy);onTriggered:PaintClient.duplicateSelectedLayers()}
+                Action {objectName:"mergeLayersAction";text:PaintClient.mergeLayersText;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.canMergeLayers);onTriggered:PaintClient.mergeSelectedLayers()}
+                Action { text: "删除图层"; icon.name: "trash"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && PaintClient.layers.length>0); onTriggered: PaintClient.requestSelectedLayerRemoval() }
                 MenuRule {}
-                Action { objectName:"newLayerGroupAction";text: "新建组"; icon.name: "folder"; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.groupSelectedLayers("组") }
-                Action { text: "解组（移除组属性）"; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.ungroupLayer(PaintClient.activeLayer) }
+                Action { objectName:"newLayerGroupAction";text: "新建组"; icon.name: "folder"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.groupSelectedLayers("组") }
+                Action { text: "解组（移除组属性）"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.ungroupLayer(PaintClient.activeLayer) }
                 MenuRule {}
-                Action { text: "添加白色蒙版"; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.addMask(PaintClient.activeLayer) }
-                Action { text: "创建剪贴蒙版"; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy && !PaintClient.layerEditBusy); onTriggered: PaintClient.toggleActiveClipping() }
+                Action { text: "添加白色蒙版"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.addMask(PaintClient.activeLayer) }
+                Action { text: "创建剪贴蒙版"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy && !PaintClient.layerEditBusy); onTriggered: PaintClient.toggleActiveClipping() }
             }
             GlassMenu {
                 id:imageMenu;objectName:"imageMenu";cascadeParent:editMenu
                 title: "图像"
-                Action { objectName:"canvasSizeAction";text:"调整画布…";enabled:root.hasDocuments && PaintClient.ready && !root.editing && !PaintClient.fileBusy && !PaintClient.layerEditBusy && !PaintClient.drawing;onTriggered:root.beginCanvasResize() }
+                Action { objectName:"canvasSizeAction";text:"调整画布…";enabled:root.workspaceVisible && PaintClient.ready && !root.editing && !PaintClient.fileBusy && !PaintClient.layerEditBusy && !PaintClient.drawing;onTriggered:root.beginCanvasResize() }
                 GlassMenu {
                     objectName:"imageRotateSubmenu";title:"画布旋转";cascadeParent:imageMenu
-                    Action { objectName:"canvasRotateCwAction";text:"顺时针 90°";enabled:!root.canvasAdjusting && root.hasDocuments && (PaintClient.ready && !PaintClient.fileBusy && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.transformActive && !PaintClient.liquifyActive);onTriggered:PaintClient.rotateImage(true) }
-                    Action { objectName:"canvasRotateCcwAction";text:"逆时针 90°";enabled:!root.canvasAdjusting && root.hasDocuments && (PaintClient.ready && !PaintClient.fileBusy && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.transformActive && !PaintClient.liquifyActive);onTriggered:PaintClient.rotateImage(false) }
-                    Action { objectName:"canvasFlipVerticalAction";text:"垂直翻转";enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.ready && !PaintClient.fileBusy && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.transformActive && !PaintClient.liquifyActive);onTriggered:PaintClient.flipImage(false) }
-                    Action { objectName:"canvasFlipHorizontalAction";text:"水平翻转";enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.ready && !PaintClient.fileBusy && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.transformActive && !PaintClient.liquifyActive);onTriggered:PaintClient.flipImage(true) }
+                    Action { objectName:"canvasRotateCwAction";text:"顺时针 90°";enabled:!root.canvasAdjusting && root.workspaceVisible && (PaintClient.ready && !PaintClient.fileBusy && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.transformActive && !PaintClient.liquifyActive);onTriggered:PaintClient.rotateImage(true) }
+                    Action { objectName:"canvasRotateCcwAction";text:"逆时针 90°";enabled:!root.canvasAdjusting && root.workspaceVisible && (PaintClient.ready && !PaintClient.fileBusy && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.transformActive && !PaintClient.liquifyActive);onTriggered:PaintClient.rotateImage(false) }
+                    Action { objectName:"canvasFlipVerticalAction";shortcut:ShortcutSettings.bindings.flipVertical;text:"垂直翻转";enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.ready && !PaintClient.fileBusy && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.transformActive && !PaintClient.liquifyActive);onTriggered:PaintClient.flipImage(false) }
+                    Action { objectName:"canvasFlipHorizontalAction";shortcut:ShortcutSettings.bindings.flipHorizontal;text:"水平翻转";enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.ready && !PaintClient.fileBusy && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.transformActive && !PaintClient.liquifyActive);onTriggered:PaintClient.flipImage(true) }
                 }
             }
             GlassMenu {
                 objectName:"selectionMenu";cascadeParent:editMenu
                 title: "选择"
-                Action { text: "矩形选框（M）"; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing); onTriggered: PaintClient.selectionTool=1 }
-                Action { text: "椭圆选框（Shift+M）"; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing); onTriggered: PaintClient.selectionTool=2 }
+                Action { text: "矩形选框（M）"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing); onTriggered: PaintClient.selectionTool=1 }
+                Action { text: "椭圆选框（Shift+M）"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing); onTriggered: PaintClient.selectionTool=2 }
                 MenuRule {}
-                Action { objectName:"selectionAllAction"; text: "全选"; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.selectAll() }
-                Action { objectName:"selectionLayerPixelsAction"; text: "选取不透明像素"; enabled: !root.canvasAdjusting && root.hasDocuments && PaintClient.ready && !root.editing && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy; onTriggered: PaintClient.selectLayerPixels() }
-                Action { objectName:"selectionClearAction"; text: "取消选择"; enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.selectionEnabled && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.clearSelection() }
-                Action { objectName:"selectionInvertAction"; text: "反向选择"; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.invertSelection() }
+                Action { objectName:"selectionAllAction"; text: "全选"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.selectAll() }
+                Action { objectName:"selectionLayerPixelsAction"; text: "选取不透明像素"; enabled: !root.canvasAdjusting && root.workspaceVisible && PaintClient.ready && !root.editing && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy; onTriggered: PaintClient.selectLayerPixels() }
+                Action { objectName:"selectionClearAction"; text: "取消选择"; enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.selectionEnabled && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.clearSelection() }
+                Action { objectName:"selectionInvertAction"; text: "反向选择"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.invertSelection() }
             }
             MenuRule {}
             Action { objectName:"storagePreferencesAction"; text: "首选项…"; icon.name: "settings"; shortcut: ShortcutSettings.bindings.preferences; enabled: !PaintClient.closing; onTriggered: preferencesDialog.open() }
             Action { objectName:"keyboardShortcutsAction"; text: "键盘快捷键…"; icon.name: "keyboard"; enabled: !PaintClient.closing; onTriggered: shortcutsDialog.open() }
             MenuRule {}
-            Action { text: "撤销"; icon.name: "undo"; shortcut: ShortcutSettings.bindings.undo; enabled:root.canvasAdjusting?root.canvasResizeTarget.canvasResizeOverlay.canUndo:root.hasDocuments && (PaintClient.undoDepth>0 && !PaintClient.drawing); onTriggered:if(root.canvasAdjusting)root.canvasResizeTarget.canvasResizeOverlay.undo();else PaintClient.undo() }
-            Action {objectName:"freeTransformAction";text:"自由变换"; icon.name: "transform";shortcut: ShortcutSettings.bindings.transform;enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.textInputFocused && PaintClient.ready && !root.editing && !PaintClient.drawing && !PaintClient.fileBusy);onTriggered:PaintClient.beginTransform()}
-            Action { text: "重做"; icon.name: "redo"; shortcut: ShortcutSettings.bindings.redo; enabled:root.canvasAdjusting?root.canvasResizeTarget.canvasResizeOverlay.canRedo:root.hasDocuments && (PaintClient.redoDepth>0 && !PaintClient.drawing); onTriggered:if(root.canvasAdjusting)root.canvasResizeTarget.canvasResizeOverlay.redo();else PaintClient.redo() }
+            Action { text: "撤销"; icon.name: "undo"; shortcut: ShortcutSettings.bindings.undo; enabled:root.canvasAdjusting?root.canvasResizeTarget.canvasResizeOverlay.canUndo:root.workspaceVisible && (PaintClient.undoDepth>0 && !PaintClient.drawing); onTriggered:if(root.canvasAdjusting)root.canvasResizeTarget.canvasResizeOverlay.undo();else PaintClient.undo() }
+            Action {objectName:"freeTransformAction";text:"自由变换"; icon.name: "transform";shortcut: ShortcutSettings.bindings.transform;enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.textInputFocused && PaintClient.ready && !root.editing && !PaintClient.drawing && !PaintClient.fileBusy);onTriggered:PaintClient.beginTransform()}
+            Action { text: "重做"; icon.name: "redo"; shortcut: ShortcutSettings.bindings.redo; enabled:root.canvasAdjusting?root.canvasResizeTarget.canvasResizeOverlay.canRedo:root.workspaceVisible && (PaintClient.redoDepth>0 && !PaintClient.drawing); onTriggered:if(root.canvasAdjusting)root.canvasResizeTarget.canvasResizeOverlay.redo();else PaintClient.redo() }
         }
         GlassMenu {
             id:filterMenu;objectName:"filterMenu";topLevel:true
@@ -391,42 +594,68 @@ ApplicationWindow {
                     Action { objectName:"adjustCurvesAction";shortcut: ShortcutSettings.bindings.curves;text:"曲线…";enabled:root.canAdjustImage;onTriggered:adjustmentWindow.openFor(0) }
                     Action { objectName:"adjustLevelsAction";shortcut: ShortcutSettings.bindings.levels;text:"色阶…";enabled:root.canAdjustImage;onTriggered:adjustmentWindow.openFor(1) }
                     Action { objectName:"adjustHsvAction";shortcut: ShortcutSettings.bindings.hsv;text:"色相/饱和度/明度…";enabled:root.canAdjustImage;onTriggered:adjustmentWindow.openFor(2) }
+                    Action {objectName:"adjustColorBalanceAction";shortcut:ShortcutSettings.bindings.colorBalance;text:"色彩平衡…";enabled:root.canAdjustImage;onTriggered:adjustmentWindow.openFor(11)}
+                    Action {objectName:"adjustBlackWhiteAction";shortcut:ShortcutSettings.bindings.blackWhite;text:"黑白…";enabled:root.canAdjustImage;onTriggered:adjustmentWindow.openFor(12)}
                 }
                 MenuRule {}
-            Action {objectName:"liquifyAction";text:"液化…"; icon.name: "liquify";enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy);onTriggered:PaintClient.beginLiquify()}
+            Action {objectName:"liquifyAction";shortcut:ShortcutSettings.bindings.liquify;text:"液化…"; icon.name: "liquify";enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy);onTriggered:{if(root.canvas && root.canvas.typeEditor)root.canvas.typeEditor.leave();PaintClient.beginLiquify()}}
             MenuRule {}
             GlassMenu {
                 objectName: "filterBlurSubmenu"
                 title: "模糊";cascadeParent:filterMenu
-                Action { objectName:"filterGaussianBlurAction"; text: "高斯模糊…（待支持）"; enabled: false }
-                Action { text: "动感模糊…（待支持）"; enabled: false }
-                Action { text: "径向模糊…（待支持）"; enabled: false }
-                Action { text: "方框模糊…（待支持）"; enabled: false }
+                Action { objectName:"filterGaussianBlurAction"; text:"高斯模糊"; enabled:root.canAdjustImage; onTriggered:root.paneFor(documents.activeId).startBlur(3) }
+                Action { objectName:"filterBoxBlurAction"; text:"方框模糊"; enabled:root.canAdjustImage; onTriggered:root.paneFor(documents.activeId).startBlur(6) }
+                MenuRule {}
+                Action { objectName:"filterPathBlurAction"; text:"路径模糊"; icon.name:"pathBlur"; enabled:root.canAdjustImage; onTriggered:root.paneFor(documents.activeId).startBlur(5) }
             }
-            Action { text: "锐化…（待支持）"; enabled: false }
-            Action { text: "杂色…（待支持）"; enabled: false }
-            Action { text: "风格化…（待支持）"; enabled: false }
-            MenuRule {}
-            Action { text: "像素化…（待支持）"; enabled: false }
-            Action { text: "扭曲…（待支持）"; enabled: false }
-            Action { text: "渲染…（待支持）"; enabled: false }
+            Action { text:"锐化"; enabled:root.canAdjustImage; onTriggered:root.paneFor(documents.activeId).startBlur(7) }
+            Action { text:"杂色"; enabled:root.canAdjustImage; onTriggered:root.paneFor(documents.activeId).startBlur(8) }
+            GlassMenu {
+                title:"风格化"; cascadeParent:filterMenu
+                Action { text:"像素化"; enabled:root.canAdjustImage; onTriggered:root.paneFor(documents.activeId).startBlur(9) }
+                Action { text:"查找边缘"; enabled:root.canAdjustImage; onTriggered:root.paneFor(documents.activeId).startBlur(10) }
+            }
+        }
+        GlassMenu {
+            topLevel:true
+            id:toolsMenu; objectName:"toolsMenu"
+            readonly property var guides:root.workspaceVisible && root.canvas ? root.canvas.assist : null
+            title:"工具"
+            GlassMenu {
+                title:"透视辅助"; cascadeParent:toolsMenu
+                Action { text:"添加"; icon.name:"plus"; enabled:!!toolsMenu.guides?.available
+                    onTriggered:toolsMenu.guides.openSettings() }
+                Action { text:"管理"; icon.name:"settings"; enabled:!!toolsMenu.guides?.canManage
+                    onTriggered:toolsMenu.guides.manage() }
+            }
+            Action { text:"形状辅助（待支持）"; enabled:false }
+            Action { text:"即时回放（待支持）"; enabled:false }
         }
         GlassMenu {
             topLevel:true
             id: windowMenu
             objectName: "windowMenu"
             title: "窗口"
-            Action {text:"工具条归位";enabled:Workspace.toolsFloating;onTriggered:Workspace.dockToolStrip("drawverse-tools-v1")}
-            Action {text:"浮动画布";enabled: !root.canvasAdjusting && root.hasDocuments && (documents.activeId.length>0 && !PaintClient.drawing);onTriggered:documents.floatDocument(documents.activeId)}
-            Action {text:"画布返回工作区";enabled: !root.canvasAdjusting && root.hasDocuments && (documents.activeId.length>0 && !PaintClient.drawing);onTriggered:documents.moveDocument(documents.activeId,"main")}
             MenuRule {
                 objectName:"windowMenuSeparator:tools"
             }
-            Action { enabled:root.hasDocuments; text: "适合窗口"; icon.name: "fit"; shortcut: ShortcutSettings.bindings.fit; onTriggered: canvas.fitToView() }
-            Action { enabled:root.hasDocuments; text: "实际像素"; onTriggered: canvas.actualSize() }
+            Action { enabled:root.workspaceVisible; text: "适合窗口"; icon.name: "fit"; shortcut: ShortcutSettings.bindings.fit; onTriggered: canvas.fitToView() }
+            Action { enabled:root.workspaceVisible; text: "实际像素"; onTriggered: canvas.actualSize() }
             MenuRule {
                 objectName:"windowMenuSeparator:view"
             }
+            Action {
+                text:"为该画布创建新窗口"
+                enabled:root.workspaceVisible && PaintClient.ready && !root.editing && !PaintClient.drawing
+                onTriggered:documents.newView()
+            }
+            GlassMenu {
+                title:"直播窗口";cascadeParent:windowMenu
+                Action {text:"创建";icon.name:"plus";enabled:root.workspaceVisible && PaintClient.ready;onTriggered:liveCreate.open()}
+                MenuRule {}
+                Action {text:"管理";icon.name:"settings";onTriggered:liveManage.open()}
+            }
+            MenuRule {}
             Instantiator {
                 model: Workspace.allPanels
                 delegate: GlassMenuItem {
@@ -445,17 +674,38 @@ ApplicationWindow {
                 onObjectAdded: (index,object) => windowMenu.insertItem(index,object)
                 onObjectRemoved: (index,object) => windowMenu.removeItem(object)
             }
-            Action { objectName:"customPanelAction"; text: "自定义面板…"; onTriggered: panelDialog.open() }
-            Action { text: "保存当前布局"; onTriggered: Workspace.saveLayout() }
-            Action { objectName:"defaultLayoutAction";text: "默认布局"; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.drawing);onTriggered: Workspace.resetLayout() }
+            GlassMenu {
+                id:layoutMenu; title:"自定义布局";cascadeParent:windowMenu
+                enabled:!root.editing && !PaintClient.drawing
+                Action {objectName:"defaultLayoutAction";text:"默认布局";onTriggered:Workspace.resetLayout()}
+                Instantiator {
+                    model:Workspace.layoutNames
+                    delegate:GlassMenuItem {
+                        required property string modelData
+                        text:modelData
+                        onTriggered:if(!Workspace.applyLayout(modelData))root.reportFileNotice("无法加载布局")
+                    }
+                    onObjectAdded:(index,object)=>layoutMenu.insertItem(index+1,object)
+                    onObjectRemoved:(index,object)=>layoutMenu.removeItem(object)
+                }
+                MenuRule {}
+                Action {text:"自定义布局设置";icon.name:"settings";onTriggered:layoutDialog.begin(false)}
+            }
+            Action {text:"保存当前布局";enabled:!root.editing && !PaintClient.drawing;onTriggered:layoutDialog.begin(true)}
         }
     }
     header: Rectangle {
         objectName: "brushOptionsBar"
-        visible:root.hasDocuments
+        readonly property var typeTarget:root.canvas && root.canvas.typeEditor?root.canvas.typeEditor:null
+        TextOptionsBar {
+            id:typeBar;anchors.fill:parent;anchors.leftMargin:10;anchors.rightMargin:10
+            editor:parent.typeTarget
+            visible:!!editor && editor.active && editor.enabled
+        }
+        visible:root.workspaceVisible && !root.blurring && !PaintClient.liquifyActive
         height: visible?36:0; color: Theme.raised
         RowLayout {
-            visible: !root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && !PaintClient.selectionTool && !PaintClient.eyedropperTool && !PaintClient.bucketTool && !PaintClient.smudgeTool
+            visible: !typeBar.visible && !root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && !PaintClient.selectionTool && !PaintClient.eyedropperTool && !PaintClient.bucketTool && !PaintClient.smudgeTool
             anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12; spacing: 8
             Icon { name: PaintClient.selectionTool ? (PaintClient.selectionTool===2 ? "ellipseSelection":"rectangleSelection") : PaintClient.moveTool ? "move" : PaintClient.eraser ? "eraser" : "brush"; Layout.preferredWidth: 17; Layout.preferredHeight: 17 }
             Label { text: PaintClient.selectionTool ? (PaintClient.selectionTool===2?"椭圆选框":"矩形选框") : PaintClient.moveTool ? "移动图层" : PaintClient.eraser ? "橡皮擦" : "画笔"; color: Theme.text; Layout.preferredWidth: 42 }
@@ -463,7 +713,7 @@ ApplicationWindow {
             Label {visible:!PaintClient.moveTool && !PaintClient.eraser;text:"模式";color:Theme.muted}
             CompactComboBox {highPriorityMenu:true;objectName:"brushWriteBlend";visible:!PaintClient.moveTool && !PaintClient.eraser;implicitWidth:126;Layout.preferredWidth:126;model:["正常","溶解","变暗","正片叠底","颜色加深","线性加深","深色","变亮","滤色","颜色减淡","线性减淡（添加）","浅色","叠加","柔光","强光","亮光","线性光","点光","实色混合","差值","排除","减去","划分","色相","饱和度","颜色","明度"];currentIndex:PaintClient.brushWriteBlend;onActivated:PaintClient.brushWriteBlend=currentIndex;tooltip:"笔触颜色直接按此模式与目标层像素混合；不改变图层模式。"}
             Label {id:valueCaption; text: "大小"; color: Theme.muted }
-            CompactSpinBox {scrubLabel: valueCaption; objectName: "brushRadius"; from: 1; to: 2000; value: Math.round(PaintClient.brushRadius*2); editable: true; implicitWidth: 76; implicitHeight: 20; onValueModified: PaintClient.brushRadius=value/2 }
+            CompactSpinBox {scrubLabel: valueCaption; objectName: "brushRadius"; from: 1; to: PaintClient.brushLibrary.maxDiameter; value: Math.round(PaintClient.brushRadius*2); editable: true; implicitWidth: 76; implicitHeight: 20; onValueModified: PaintClient.brushRadius=value/2 }
             Label { text: "px"; color: Theme.muted }
             Label {id: opacityCaption;  visible:!PaintClient.moveTool;text: "不透明度"; color: Theme.muted }
             LayerPercent {
@@ -486,30 +736,29 @@ ApplicationWindow {
             Item { Layout.fillWidth: true }
         }
         CanvasResizeOptionsBar {visible:root.canvasAdjusting;anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8;editor:root.canvasResizeTarget?root.canvasResizeTarget.canvasResizeOverlay:null}
-        TransformOptionsBar {visible:PaintClient.transformActive;anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8;controller:PaintClient}
-        LiquifyOptionsBar {visible:PaintClient.liquifyActive;anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8;controller:PaintClient}
+        TransformOptionsBar {visible:PaintClient.transformUiVisible;anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8;controller:PaintClient}
         SelectionOptionsBar {
-            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.selectionTool>0 && PaintClient.selectionTool<5
+            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && PaintClient.selectionTool>0 && PaintClient.selectionTool<5
             anchors.fill:parent;anchors.leftMargin:12;anchors.rightMargin:12
             client:PaintClient
         }
         BucketOptionsBar {
-            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.bucketTool
+            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && PaintClient.bucketTool
             anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8
             client:PaintClient
         }
         WandOptionsBar {
-            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.selectionTool===5
+            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && PaintClient.selectionTool===5
             anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8
             client:PaintClient
         }
         SmudgeOptionsBar {
-            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.smudgeTool
+            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && PaintClient.smudgeTool
             anchors.fill:parent;anchors.leftMargin:8;anchors.rightMargin:8
             client:PaintClient
         }
         RowLayout {
-            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.eyedropperTool
+            visible:!root.canvasAdjusting && !PaintClient.liquifyActive && !PaintClient.transformUiVisible && PaintClient.eyedropperTool
             anchors.fill:parent;anchors.leftMargin:12;anchors.rightMargin:12;spacing:8
             Icon {name:"eyedropper";Layout.preferredWidth:17;Layout.preferredHeight:17}
             Label {text:"吸色";color:Theme.text}
@@ -525,36 +774,48 @@ ApplicationWindow {
     }
     WelcomeScreen {
         objectName:"welcomeScreen"
-        anchors.fill:parent;visible:!root.hasDocuments
+        anchors.fill:parent;visible:!root.workspaceVisible
+        manager:documents
+        onRecentRequested: url => { root.pendingOpen=url; root.requestAction("open") }
         ready:root.startupReady
         stage:!root.startupClient || !root.startupClient.brushLibraryReady?"正在加载笔刷与偏好设置…":!root.startupClient.ready?"正在初始化绘画引擎…":"正在准备笔刷资源…"
-        error:root.fileNotice.length?root.fileNotice:PaintClient.lastError
+        error:root.startupReady ? "" : (root.fileNotice.length?root.fileNotice:PaintClient.lastError)
         onNewCanvasRequested:newDialog.open()
         onOpenRequested:openDialog.open()
     }
     ColumnLayout {
         objectName:"editorWorkspace"
-        visible:root.hasDocuments
+        visible:root.workspaceVisible
         anchors.fill: parent; spacing: 0
         RowLayout {
             Layout.fillWidth: true; Layout.fillHeight: true; spacing: 0
-            DockWorkspace {objectName:"mainDockWorkspace";Layout.fillWidth:true;Layout.fillHeight:true;canvasPane:mainDocumentArea;canvasView:canvas}
+            DockWorkspace {objectName:"mainDockWorkspace";canvasOnly:root.blurring;Layout.fillWidth:true;Layout.fillHeight:true;canvasPane:mainDocumentArea;canvasView:canvas}
         }
         WorkspaceStatusBar {
             Layout.fillWidth:true
             client:PaintClient;canvasView:root.canvas;hasDocument:documents.activeId.length>0
-            cornerRadius:root.cornerRadius;notice:root.statusWarning
+            cornerRadius:root.cornerRadius
         }
     }
-    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.copy;enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.copySelectedLayers()}
-    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.cut;enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.cutSelectedLayers()}
-    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.paste;enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.layerShortcutsAllowed && PaintClient.canPasteLayers);onActivated:PaintClient.pasteLayers()}
-    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.delete;enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.deleteSelectionOrLayers()}
-    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.duplicate;enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.duplicateSelectedLayers()}
-    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.merge;enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.layerShortcutsAllowed && PaintClient.canMergeLayers);onActivated:PaintClient.mergeSelectedLayers()}
-    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.group;enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.groupSelectedLayers("组")}
-    Shortcut { context:Qt.ApplicationShortcut; sequence: "Esc"; enabled: !root.canvasAdjusting && root.hasDocuments && (PaintClient.drawing); onActivated: PaintClient.cancelStroke() }
-    Shortcut { context:Qt.ApplicationShortcut; sequence: ShortcutSettings.bindings.clip; enabled: !root.canvasAdjusting && root.hasDocuments && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy); onActivated: PaintClient.toggleActiveClipping() }
+    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.copy;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.copySelectedLayers()}
+    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.cut;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.cutSelectedLayers()}
+    Shortcut {
+        context:Qt.ApplicationShortcut
+        sequence:ShortcutSettings.bindings.paste
+        enabled:root.canReceiveImage && !PaintClient.textInputFocused &&
+            ((root.workspaceVisible && PaintClient.layerShortcutsAllowed && PaintClient.canPasteLayers) || PaintClient.clipboardHasImage)
+        onActivated:{
+            if(root.workspaceVisible && PaintClient.canPasteLayers)PaintClient.pasteLayers()
+            else if(documents.pasteImage(!root.workspaceVisible))root.browsingHome=false
+            else root.reportFileNotice("无法粘贴图片")
+        }
+    }
+    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.delete;enabled: !root.blurring &&  !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.deleteSelectionOrLayers()}
+    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.duplicate;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.duplicateSelectedLayers()}
+    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.merge;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed && PaintClient.canMergeLayers);onActivated:PaintClient.mergeSelectedLayers()}
+    Shortcut {context:Qt.ApplicationShortcut;sequence: ShortcutSettings.bindings.group;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.layerShortcutsAllowed);onActivated:PaintClient.groupSelectedLayers("组")}
+    Shortcut { context:Qt.ApplicationShortcut; sequence: "Esc"; enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.drawing); onActivated: PaintClient.cancelStroke() }
+    Shortcut { context:Qt.ApplicationShortcut; sequence: ShortcutSettings.bindings.clip; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy); onActivated: PaintClient.toggleActiveClipping() }
     Connections {
         target:PaintClient
         function onGroupDeletionRequested() {groupDeleteDialog.owner=PaintClient;groupDeleteDialog.open()}
@@ -562,16 +823,56 @@ ApplicationWindow {
     Dialog {
         id:groupDeleteDialog;objectName:"groupDeleteDialog"
         property var owner:null
-        title:"删除图层组";modal:true;anchors.centerIn:parent;width:340
-        background:Rectangle {color:Theme.surface;border.color:Theme.categorySeparator;radius:3}
+        title: "删除图层组？"
+        modal: true; focus: true; anchors.centerIn: parent; width: 354
+        padding: 18; spacing: 0
+        header: null
+        Overlay.modal: Rectangle { color: "#38000000" }
+        background: Rectangle { color: Theme.surface; radius: 9; border.color: Theme.controlEdge }
+        onOpened: cancelGroupDelete.forceActiveFocus()
         onClosed:{if(owner)owner.confirmSelectedLayerRemoval(0);owner=null}
-        ColumnLayout {
-            width:parent.width;spacing:10
-            Label {text:"如何处理选中的图层组？";color:Theme.text;Layout.fillWidth:true}
-            Label {text:"仅删除组会保留内部图层，移除组的属性及蒙版。";color:Theme.muted;wrapMode:Text.WordWrap;Layout.fillWidth:true;font.pixelSize:10}
-            Button {objectName:"deleteGroupKeepChildren";text:"仅删除组，保留内部图层";Layout.fillWidth:true;onClicked:{groupDeleteDialog.owner.confirmSelectedLayerRemoval(1);groupDeleteDialog.close()}}
-            Button {objectName:"deleteGroupSubtree";text:"删除组及全部图层";Layout.fillWidth:true;onClicked:{groupDeleteDialog.owner.confirmSelectedLayerRemoval(2);groupDeleteDialog.close()}}
-            Button {objectName:"deleteGroupCancel";text:"取消";Layout.fillWidth:true;onClicked:groupDeleteDialog.close()}
+        contentItem: ColumnLayout {
+            spacing: 10
+            RowLayout {
+                spacing: 10
+                Rectangle {
+                    implicitWidth: 32; implicitHeight: 32; radius: 6; color: Theme.hover
+                    Icon { anchors.centerIn: parent; name: "folder"; width: 19; height: 19; color: Theme.strongText }
+                }
+                Label {
+                    text: groupDeleteDialog.title; color: Theme.strongText
+                    font: Theme.dialogTitleFont
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: "保留图层：仅移除组及其属性和蒙版。\n整组删除：同时删除组内的所有图层。"
+                font.pixelSize: 11; color: Theme.muted; wrapMode: Text.Wrap; lineHeight: 1.25
+            }
+            Rectangle { Layout.fillWidth: true; Layout.topMargin: 3; Layout.bottomMargin: 2; implicitHeight: 1; color: Theme.menuRule }
+            RowLayout {
+                Layout.fillWidth: true; spacing: 8
+                SettingsButton {
+                    id: deleteEntireGroup
+                    objectName: "deleteGroupSubtree"; text: "整组删除"; flatAction: true
+                    contentItem: Text {
+                        text: deleteEntireGroup.text; font: deleteEntireGroup.font
+                        color: deleteEntireGroup.hovered ? "#ffb1aa" : "#e99791"
+                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                    }
+                    onClicked: { groupDeleteDialog.owner.confirmSelectedLayerRemoval(2); groupDeleteDialog.close() }
+                }
+                Item { Layout.fillWidth: true }
+                SettingsButton {
+                    id: cancelGroupDelete
+                    objectName: "deleteGroupCancel"; text: "取消"; Layout.preferredWidth: 66
+                    onClicked: groupDeleteDialog.close()
+                }
+                SettingsButton {
+                    objectName: "deleteGroupKeepChildren"; text: "保留图层"; primary: true; Layout.preferredWidth: 84
+                    onClicked: { groupDeleteDialog.owner.confirmSelectedLayerRemoval(1); groupDeleteDialog.close() }
+                }
+            }
         }
     }
     NewCanvasDialog {
@@ -581,16 +882,198 @@ ApplicationWindow {
         manager: documents
         onCreateRequested: root.requestAction("new")
     }
-    Dialog {
-        id: panelDialog; objectName:"customPanelDialog"
-        title: "创建自定义面板"; modal: true; anchors.centerIn: parent; width: 390
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        onAccepted: Workspace.addCustomPanel(panelName.text,["palette","brush"][panelKind.currentIndex])
+    component LiveHeading: RowLayout {
+        id:heading
+        readonly property vector2d offset: titleDrag.persistentTranslation
+        DragHandler {
+            id: titleDrag
+            target: null
+            cursorShape: active ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+        }
+        required property string title
+        required property string glyph
+        property string subtitle:""
+        Layout.fillWidth:true;spacing:10
+        Rectangle {
+            implicitWidth:34;implicitHeight:34;radius:7;color:"#16ffffff"
+            Icon {anchors.centerIn:parent;width:19;height:19;name:heading.glyph;color:Theme.strongText}
+        }
         ColumnLayout {
-            width: parent.width; spacing: 12
-            TextField { id: panelName; placeholderText: "面板名称"; text: "自定义色板"; maximumLength: 80; Layout.fillWidth: true }
-            CompactComboBox { id: panelKind; model: ["色板","画笔参数"]; Layout.fillWidth: true }
-            Label { text: "可自由组合、浮动为独立窗口，随工作区保存。"; wrapMode: Text.WordWrap; Layout.fillWidth: true; color: Theme.muted }
+            Layout.fillWidth:true;spacing:2
+            Label {text:heading.title;font:Theme.dialogTitleFont;color:Theme.strongText}
+            Label {Layout.fillWidth:true;visible:text.length>0;text:heading.subtitle;textFormat:Text.PlainText;elide:Text.ElideMiddle;color:Theme.muted}
+        }
+    }
+    Popup {
+        id:liveCreate
+        x: Math.max(0, Math.min(parent.width-width, Math.round((parent.width-width)/2+createHeading.offset.x)))
+        y: Math.max(0, Math.min(parent.height-height, Math.round((parent.height-height)/2+createHeading.offset.y)))
+        modal:false;dim:false;focus:true;width:392;padding:18
+        closePolicy:Popup.CloseOnEscape
+        onAboutToShow:liveManage.close()
+        background:Rectangle {radius:9;color:Theme.surface;border.color:Theme.controlEdge}
+        contentItem:ColumnLayout {
+            spacing:14
+            LiveHeading { id:createHeading; title:"创建直播窗口"; glyph:"plus"; subtitle:PaintClient.documentName }
+            RowLayout {
+                Label {text:"输出比例";color:Theme.text}
+                TextField {
+                    id:ratioField;text:"25";Layout.preferredWidth:64;Layout.preferredHeight:30
+                    validator:IntValidator {bottom:1;top:100}
+                    horizontalAlignment:Text.AlignHCenter;selectByMouse:true;color:Theme.strongText
+                    background:Rectangle {radius:4;color:Theme.field;border.color:ratioField.activeFocus?Theme.primaryButton:Theme.controlEdge}
+                }
+                Label {text:"%";color:Theme.text}
+                Item {Layout.fillWidth:true}
+                Label {
+                    readonly property real factor:Number(ratioField.text)/100
+                    text:ratioField.acceptableInput?Math.max(1,Math.round(PaintClient.documentWidth*factor))+" × "+Math.max(1,Math.round(PaintClient.documentHeight*factor))+" px":"1 – 100%"
+                    color:Theme.muted
+                }
+            }
+            RowLayout {
+                Label {text:"帧率上限";color:Theme.text}
+                TextField {
+                    id:fpsField;text:"60";Layout.preferredWidth:64;Layout.preferredHeight:30
+                    validator:IntValidator {bottom:1;top:1000}
+                    horizontalAlignment:Text.AlignHCenter;selectByMouse:true;color:Theme.strongText
+                    background:Rectangle {radius:4;color:Theme.field;border.color:fpsField.activeFocus?Theme.primaryButton:Theme.controlEdge}
+                }
+                Label {text:"FPS";color:Theme.muted}
+                Item {Layout.fillWidth:true}
+            }
+            RowLayout {
+                SettingsButton {text:"全图";primary:liveCreate.nav;Layout.fillWidth:true;onClicked:liveCreate.nav=true}
+                SettingsButton {text:"跟随主画面";primary:!liveCreate.nav;Layout.fillWidth:true;onClicked:liveCreate.nav=false}
+            }
+            RowLayout {
+                Layout.fillWidth:true;Layout.preferredHeight:24
+                CompactCheckBox {id:liveNavigator;objectName:"liveNavigator";visible:liveCreate.nav;text:"导航器";checked:true}
+                Label {text:liveCreate.nav?"用红框标出主画布当前视野":"随画布缩放和平移，自动补足画面边缘";color:Theme.muted}
+            }
+            Label {Layout.fillWidth:true;text:"请以游戏模式捕获 drawVerseLive";font.pixelSize:11;color:Theme.muted}
+            Rectangle {Layout.fillWidth:true;height:1;color:Theme.controlEdge}
+            RowLayout {
+                Item {Layout.fillWidth:true}
+                SettingsButton {text:"取消";onClicked:liveCreate.close()}
+                SettingsButton {text:"创建";primary:true;enabled:ratioField.acceptableInput && fpsField.acceptableInput && root.workspaceVisible
+                    onClicked:if(documents.startLive(root.paneFor(documents.activeId).canvasView,Number(ratioField.text),liveCreate.nav,Number(fpsField.text),liveNavigator.checked))liveCreate.close()}
+            }
+        }
+        property bool nav:true
+    }
+    Popup {
+        id:liveManage
+        x: Math.max(0, Math.min(parent.width-width, Math.round((parent.width-width)/2+manageHeading.offset.x)))
+        y: Math.max(0, Math.min(parent.height-height, Math.round((parent.height-height)/2+manageHeading.offset.y)))
+        modal:false;dim:false;focus:true;width:492;padding:18
+        closePolicy:Popup.CloseOnEscape
+        onAboutToShow:liveCreate.close()
+        background:Rectangle {radius:9;color:Theme.surface;border.color:Theme.controlEdge}
+        contentItem:ColumnLayout {
+            spacing:14
+            LiveHeading { id:manageHeading; title:"管理直播窗口"; glyph:"settings" }
+            Label {visible:!outputList.count;text:"暂无直播窗口";color:Theme.muted}
+            ListView {
+                id:outputList;model:documents.liveOutputs;clip:true
+                Layout.fillWidth:true;Layout.preferredHeight:Math.min(320,count*44)
+                ScrollBar.vertical:ScrollBar {}
+                delegate:RowLayout {
+                    required property var modelData
+                    width:outputList.width-10;height:44
+                    ColumnLayout {
+                        Layout.fillWidth:true
+                        Label {Layout.fillWidth:true;elide:Text.ElideMiddle;textFormat:Text.PlainText;text:modelData.name;color:Theme.strongText}
+                        Label {text:modelData.percent+"%   ·   PID "+modelData.pid;color:Theme.muted}
+                    }
+                    TextField {
+                        id:rate;Layout.preferredWidth:54;Layout.preferredHeight:28
+                        text:String(modelData.fps);color:Theme.strongText;selectByMouse:true
+                        horizontalAlignment:Text.AlignHCenter
+                        validator:IntValidator {bottom:1;top:1000}
+                        background:Rectangle {radius:4;color:Theme.field;border.color:rate.activeFocus?Theme.primaryButton:Theme.controlEdge}
+                        onEditingFinished:if(modelData && acceptableInput && Number(text)!==modelData.fps)documents.setLiveFps(modelData.id,Number(text))
+                    }
+                    Label {text:"FPS";color:Theme.muted}
+                    SettingsButton {enabled:!modelData.stopping;text:modelData.overview?"全图":"跟随主画面";onClicked:documents.setLiveOverview(modelData.id,!modelData.overview)}
+                    SettingsButton {text:"停止";enabled:!modelData.stopping;onClicked:documents.stopLive(modelData.id)}
+                }
+            }
+            Rectangle {Layout.fillWidth:true;height:1;color:Theme.controlEdge}
+            SettingsButton {Layout.alignment:Qt.AlignRight;text:"关闭";primary:true;onClicked:liveManage.close()}
+        }
+    }
+    Dialog {
+        id:layoutDialog
+        objectName:"layoutSettings"
+        anchors.centerIn:parent; modal:true; width:390;padding:20
+        property bool saving:false
+        property string original:""
+        property bool confirming:false
+        function begin(save){
+            saving=save
+            original=save?"":(Workspace.layoutNames[0] || "")
+            open()
+            selectName(original)
+        }
+        function selectName(name){
+            original=name;confirming=false;layoutName.text=name;layoutError.text=""
+            if(saving || name){layoutName.forceActiveFocus();layoutName.selectAll()}
+        }
+        function submit(){
+            if(!Workspace.editLayout(original,layoutName.text,confirming)){
+                layoutError.text="操作失败，请检查名称是否重复或为保留名称。"
+                return
+            }
+            if(saving){Workspace.saveLayout();close();return}
+            selectName(confirming?(Workspace.layoutNames[0] || ""):layoutName.text.trim())
+        }
+        background:Rectangle {radius:9;color:Theme.surface;border.color:Theme.controlEdge}
+        contentItem:ColumnLayout {
+            spacing:14
+            RowLayout {
+                spacing:10
+                Rectangle {
+                    implicitWidth:32;implicitHeight:32;radius:6;color:Theme.hover
+                    Icon {anchors.centerIn:parent;name:layoutDialog.saving?"saveFile":"layoutGrid";width:19;height:19;color:Theme.strongText}
+                }
+                Label {text:layoutDialog.saving?"保存当前布局":"自定义布局设置";font:Theme.dialogTitleFont;color:Theme.strongText}
+            }
+            ListView {
+                visible:!layoutDialog.saving && count>0
+                Layout.fillWidth:true;Layout.preferredHeight:Math.min(168,count*32)
+                clip:true;model:Workspace.layoutNames
+                ScrollBar.vertical:ScrollBar {}
+                delegate:ItemDelegate {
+                    required property string modelData
+                    width:ListView.view.width;height:32
+                    background:Rectangle {radius:4;color:layoutDialog.original===modelData?Theme.selected:parent.hovered?Theme.hover:Theme.field}
+                    contentItem:Label {text:modelData;textFormat:Text.PlainText;color:Theme.strongText;elide:Text.ElideMiddle}
+                    onClicked:layoutDialog.selectName(modelData)
+                }
+            }
+            Label {visible:!layoutDialog.saving && !layoutDialog.original;text:"还没有保存的布局";color:Theme.muted}
+            TextField {
+                id:layoutName;Layout.fillWidth:true;Layout.preferredHeight:32
+                visible:!layoutDialog.confirming && (layoutDialog.saving || !!layoutDialog.original)
+                placeholderText:"布局名称";maximumLength:48;selectByMouse:true;color:Theme.strongText
+                background:Rectangle {radius:4;color:Theme.field;border.color:layoutName.activeFocus?Theme.primaryButton:Theme.controlEdge}
+                onAccepted:if(layoutSubmit.enabled)layoutDialog.submit()
+            }
+            Label {visible:layoutDialog.confirming;Layout.fillWidth:true;elide:Text.ElideMiddle;textFormat:Text.PlainText;text:"删除布局「"+layoutDialog.original+"」？";color:Theme.strongText}
+            Label {id:layoutError;visible:!!text;color:"#ff9898";font.pixelSize:11}
+            RowLayout {
+                Layout.fillWidth:true
+                SettingsButton {visible:!layoutDialog.saving && !!layoutDialog.original && !layoutDialog.confirming;flatAction:true;text:"删除";onClicked:{layoutError.text="";layoutDialog.confirming=true}}
+                Item {Layout.fillWidth:true}
+                SettingsButton {text:layoutDialog.confirming || layoutDialog.saving?"取消":"关闭";onClicked:if(layoutDialog.confirming)layoutDialog.confirming=false;else layoutDialog.close()}
+                SettingsButton {
+                    id:layoutSubmit;primary:true;visible:layoutDialog.saving || !!layoutDialog.original
+                    text:layoutDialog.confirming?"确认删除":layoutDialog.saving?"保存":"重命名"
+                    enabled:layoutDialog.confirming || (!!layoutName.text.trim() && layoutName.text.trim()!==layoutDialog.original)
+                    onClicked:layoutDialog.submit()
+                }
+            }
         }
     }
     Dialog {
@@ -616,7 +1099,7 @@ ApplicationWindow {
                 }
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 2
-                    Label { text: closeDialog.title; font.pixelSize: 16; font.bold: true; font.family: Qt.platform.os==="windows" ? "Microsoft YaHei UI" : Qt.application.font.family; color: Theme.strongText }
+                    Label { text: closeDialog.title; font: Theme.dialogTitleFont; color: Theme.strongText }
                     Label {
                         Layout.fillWidth: true; Layout.minimumWidth: 0
                         text: PaintClient.documentName || "未命名绘画"
@@ -651,34 +1134,137 @@ ApplicationWindow {
     }
     Dialog {
         id: busyCloseDialog;objectName:"busyDocumentDialog"
-        title: "文件操作尚未完成"; modal: true; anchors.centerIn: parent; width: 390
-        standardButtons: Dialog.Discard | Dialog.Cancel
+        title: "文件操作尚未完成"
+        modal: true; focus: true; anchors.centerIn: parent; width: 354
+        padding: 18; spacing: 0; header: null
+        closePolicy: Popup.CloseOnEscape
+        Overlay.modal: Rectangle { color: "#38000000" }
+        background: Rectangle { color: Theme.surface; radius: 9; border.color: Theme.controlEdge }
+        onOpened: keepWaiting.forceActiveFocus()
         onDiscarded: root.executePending()
         onRejected: {root.pendingAction="";root.exiting=false}
-        Label { text: "关闭会取消未完成的文件任务，并丢弃尚未保存的绘画。"; width: parent.width; wrapMode: Text.WordWrap; color: Theme.muted }
+        contentItem: ColumnLayout {
+            spacing: 8
+            RowLayout {
+                spacing: 10
+                Rectangle {
+                    implicitWidth: 32; implicitHeight: 32; radius: 6; color: Theme.hover
+                    Icon { anchors.centerIn: parent; name: "warning"; width: 19; height: 19; color: Theme.strongText }
+                }
+                ColumnLayout {
+                    spacing: 2
+                    Label { text: busyCloseDialog.title; font: Theme.dialogTitleFont; color: Theme.strongText }
+                    Label {
+                        Layout.fillWidth: true; Layout.minimumWidth: 0
+                        text: PaintClient.documentName || "未命名绘画"
+                        textFormat: Text.PlainText; elide: Text.ElideMiddle
+                        font.pixelSize: 10; color: Theme.text
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true; Layout.topMargin: 3
+                text: "现在关闭会中止文件操作，未保存的更改将丢失。"
+                font.pixelSize: 11; color: Theme.muted; wrapMode: Text.Wrap
+            }
+            Rectangle { Layout.fillWidth: true; Layout.topMargin: 6; Layout.bottomMargin: 4; implicitHeight: 1; color: Theme.menuRule }
+            RowLayout {
+                SettingsButton {
+                    text: "仍然关闭"; flatAction: true
+                    onClicked: { busyCloseDialog.close(); busyCloseDialog.discarded() }
+                }
+                Item { Layout.fillWidth: true }
+                SettingsButton {
+                    id: keepWaiting
+                    text: "继续等待"; primary: true
+                    onClicked: busyCloseDialog.reject()
+                    Keys.onReturnPressed: busyCloseDialog.reject()
+                    Keys.onEnterPressed: busyCloseDialog.reject()
+                }
+            }
+        }
     }
     FileDialogs.FileDialog {id:placeDialog;title:"置入图片";nameFilters:["图片 (*.png *.jpg *.jpeg *.webp)"];onAccepted:PaintClient.placeImage(selectedFile)}
     FileDialogs.FileDialog {
         id: openDialog; objectName:"openDocumentDialog"; title: "打开绘画或图片"
-        nameFilters: ["绘画与图片 (*.ora *.png *.jpg *.jpeg *.webp)"]
+        nameFilters: ["绘画与图片 (*.dvs *.ora *.png *.jpg *.jpeg *.webp)"]
         onAccepted: { root.pendingOpen=selectedFile; Qt.callLater(()=>root.requestAction("open")) }
     }
     FileDialogs.FileDialog {
-        id: saveDialog; title: "保存图层 · OpenRaster（8 位 sRGB）"
-        fileMode: FileDialogs.FileDialog.SaveFile; defaultSuffix: "ora"
-        nameFilters: ["OpenRaster (*.ora)"]
+        id: saveDialog; title: "保存 DVS 工程文件"
+        fileMode: FileDialogs.FileDialog.SaveFile; defaultSuffix: "dvs"
+        nameFilters: ["DVS 工程文件 (*.dvs)"]
         onAccepted: { if (!PaintClient.saveDocument(selectedFile)) {root.savingBeforeAction=false;root.pendingAction="";root.exiting=false} }
         onRejected: { root.savingBeforeAction=false; root.pendingAction="";root.exiting=false }
     }
     FileDialogs.FileDialog {
-        id: exportDialog; title: "导出合成图 · JPEG 使用白色背景"
+        id: exportDialog
+        property int outputFormat: 1
+        property int quality: 95
+        function choose(format, value) {
+            selectedFile = ""
+            outputFormat = format
+            quality = value
+            open()
+        }
+        title: outputFormat === 5 ? "导出为 DVS 工程文件" : outputFormat === 2 ? "导出为 JPG" : "导出为 PNG"
         fileMode: FileDialogs.FileDialog.SaveFile
-        defaultSuffix: ["png","jpg","webp"][selectedNameFilter.index]
-        nameFilters: ["PNG (*.png)","JPEG (*.jpg *.jpeg)","WebP (*.webp)"]
-        onAccepted: PaintClient.saveDocument(selectedFile,selectedNameFilter.index+1)
+        defaultSuffix: outputFormat === 5 ? "dvs" : outputFormat === 2 ? "jpg" : "png"
+        nameFilters: outputFormat === 5 ? ["DVS 工程文件 (*.dvs)"] : outputFormat === 2 ? ["JPG (*.jpg *.jpeg)"] : ["PNG (*.png)"]
+        onAccepted: PaintClient.exportDocument(selectedFile, outputFormat, quality)
+    }
+    SettingsDialog {
+        id: jpegSettings
+        transientParent: root
+        title: "导出为 JPG"
+        preferredWidth: 364
+        preferredHeight: 212
+        onPresented: estimateTimer.restart()
+        onDismissed: estimateTimer.stop()
+        Timer {
+            id: estimateTimer
+            interval: 90
+            onTriggered: jpegSize.text = "预估大小  " + PaintClient.jpegEstimate(Math.round(jpegQuality.value))
+        }
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 20
+            anchors.topMargin: 50
+            spacing: 6
+            RowLayout {
+                Label { text: "图像质量"; color: Theme.text }
+                Item { Layout.fillWidth: true }
+                Label { text: Math.round(jpegQuality.value) + "%"; color: Theme.strongText }
+            }
+            CompactSlider {
+                id: jpegQuality
+                Layout.fillWidth: true
+                from: 1; to: 100; stepSize: 1; value: 95
+                snapMode: Slider.SnapAlways
+                onMoved: estimateTimer.restart()
+            }
+            Label { id: jpegSize; color: Theme.text }
+            Label { text: PaintClient.documentWidth + " × " + PaintClient.documentHeight + " px    透明区域将填充为白色"; color: Theme.muted }
+            Item { Layout.fillHeight: true }
+            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.controlEdge }
+            RowLayout {
+                Layout.topMargin: 6
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                SettingsButton { text: "取消"; Layout.preferredWidth: 72; onClicked: jpegSettings.close() }
+                SettingsButton {
+                    text: "导出"; primary: true; Layout.preferredWidth: 72
+                    onClicked: {
+                        jpegSettings.close()
+                        Qt.callLater(() => exportDialog.choose(2, Math.round(jpegQuality.value)))
+                    }
+                }
+            }
+        }
     }
     Connections {
         target: PaintClient
+        function onFileSaved(message) {notification.show(message,0)}
         function onErrorChanged() { root.showWarning(PaintClient.lastError) }
         function onFileFinished(success) {
             root.reportFileNotice(success || PaintClient.lastError.length ? "" : "文件操作未完成")

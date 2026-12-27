@@ -1,6 +1,9 @@
 //! Strict, versioned secondary diameter sizing parameters.
 use paint_core::{DualSizeMode, DualSizing, DualWidthRule};
 use serde::{Deserialize, Serialize};
+
+const DIAMETER: f64 = paint_core::MAX_BRUSH_RADIUS as f64 * 2.;
+const OFFSET: f64 = DIAMETER - 1.;
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Data {
@@ -62,7 +65,7 @@ impl Serialize for SizingParameters {
             diameter_ratio: self
                 .settings
                 .diameter_ratio()
-                .map(|v| f64::from(v).max(0.0005)),
+                .map(|v| f64::from(v).max(DIAMETER.recip())),
             width_rule: match self.settings.width_rule() {
                 DualWidthRule::FollowPressure => "follow-pressure",
                 DualWidthRule::FixedWidth => "fixed-width",
@@ -91,12 +94,12 @@ impl<'de> Deserialize<'de> for SizingParameters {
             data.diameter_ratio,
         ) {
             ("relative-size-v1", Some(offset), None)
-                if offset.is_finite() && (-511. ..=511.).contains(&offset) =>
+                if offset.is_finite() && (-OFFSET..=OFFSET).contains(&offset) =>
             {
                 DualSizing::new(mode, offset as f32, rule)
             }
             ("relative-ratio-v1", None, Some(ratio))
-                if ratio.is_finite() && (0.0005..=2000.).contains(&ratio) =>
+                if ratio.is_finite() && (DIAMETER.recip()..=DIAMETER).contains(&ratio) =>
             {
                 DualSizing::new_ratio(mode, ratio as f32, rule)
             }

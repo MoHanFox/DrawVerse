@@ -222,6 +222,24 @@ SettingsDialog {
                         ColumnLayout {
                             visible: root.section === 2
                             Layout.fillWidth: true; spacing: 12
+                            Heading { text: "界面缩放（DPI）" }
+                            RowLayout {
+                                Layout.fillWidth:true
+                                Option {
+                                    id:uiScale
+                                    objectName:"interfaceScale"
+                                    readonly property var steps:[100,110,115,120,125,130,140,150,175]
+                                    model:steps.map(n=>n+"%"+(n===125?"（默认）":""))
+                                    currentIndex:steps.indexOf(Workspace.interfaceScale)
+                                    onActivated:index=>Workspace.interfaceScale=steps[index]
+                                }
+                                SettingsButton {
+                                    text:"恢复默认"
+                                    enabled:Workspace.interfaceScale!==125
+                                    onClicked:Workspace.interfaceScale=125
+                                }
+                            }
+                            Note {text:"在系统缩放基础上调整菜单、面板和窗口大小。自动保存，重启 DrawVerse 后生效，不改变文档分辨率。"}
                             Heading { text: "工作区" }
                             CompactCheckBox {
                                 objectName: "developerConsoleToggle"

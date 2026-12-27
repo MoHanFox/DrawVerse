@@ -14,6 +14,10 @@ class QWindow;
 
 class WorkspaceManager final : public QObject, public QAbstractNativeEventFilter {
     Q_OBJECT
+    Q_PROPERTY(int interfaceScale READ interfaceScale WRITE setInterfaceScale NOTIFY interfaceScaleChanged)
+    Q_PROPERTY(QVariantMap panelOptions READ panelOptions NOTIFY panelOptionsChanged)
+    Q_PROPERTY(int hueDrag MEMBER m_hueDrag NOTIFY hueDragChanged)
+    Q_PROPERTY(QStringList layoutNames READ layoutNames NOTIFY layoutNamesChanged)
     Q_PROPERTY(bool canvasAdjusting READ canvasAdjusting WRITE setCanvasAdjusting NOTIFY canvasAdjustingChanged)
     Q_PROPERTY(bool developerConsole READ developerConsole WRITE setDeveloperConsole NOTIFY developerConsoleChanged)
     Q_PROPERTY(bool windowsWindowFrames READ windowsWindowFrames CONSTANT)
@@ -39,6 +43,8 @@ class WorkspaceManager final : public QObject, public QAbstractNativeEventFilter
     Q_PROPERTY(int toolStripX READ toolStripX NOTIFY toolStripChanged)
     Q_PROPERTY(int toolStripY READ toolStripY NOTIFY toolStripChanged)
 public:
+    QVariantMap panelOptions() const {return m_panelOptions;}
+    Q_INVOKABLE void setPanelOption(const QString &key,bool enabled);
     bool canvasAdjusting() const {return m_canvasAdjusting;}
     void setCanvasAdjusting(bool value);
     bool developerConsole() const;
@@ -47,6 +53,10 @@ public:
     bool windowsWindowFrames() const;
     Q_INVOKABLE QRect availableScreenGeometry(QWindow *window) const;
     Q_INVOKABLE void playWarningSound();
+    int interfaceScale() const;
+    void setInterfaceScale(int percent);
+    Q_INVOKABLE QStringList favoriteFonts() const;
+    Q_INVOKABLE void setFavoriteFonts(const QStringList &fonts);
     Q_INVOKABLE void watchMenuWindow(QWindow *window, bool visible);
     Q_INVOKABLE void promoteMenuWindow(QQuickItem *content);
     Q_INVOKABLE void watchPanelFlyout(QWindow *window,QQuickItem *owner,bool visible);
@@ -120,7 +130,15 @@ public:
     Q_INVOKABLE void resetLayout();
     Q_INVOKABLE void saveLayout() const;
     bool restoreLayout();
+    QStringList layoutNames() const;
+    Q_INVOKABLE bool applyLayout(const QString &name);
+    Q_INVOKABLE bool editLayout(const QString &oldName,const QString &newName,bool remove=false);
+
 signals:
+    void interfaceScaleChanged();
+    void panelOptionsChanged();
+    void hueDragChanged();
+    void layoutNamesChanged();
     void canvasAdjustingChanged();
     void developerConsoleChanged();
     void groupsChanged();
@@ -132,6 +150,8 @@ signals:
 protected:
     bool eventFilter(QObject *, QEvent *event) override;
 private:
+    QVariantMap m_panelOptions;
+    int m_hueDrag=0;
     bool m_canvasAdjusting=false;
     QSet<QString> m_canvasSavedIcons;
     struct Group {
@@ -147,6 +167,9 @@ private:
     QString payload(const QString &group, const QString &panel, bool whole) const;
     int index(const QString &id) const;
     QRect safeGeometry(QRect geometry,int minimumWidth=150) const;
+    QByteArray layoutBytes() const;
+    bool loadLayoutBytes(const QByteArray &bytes);
+    QVariantMap presets() const;
     QString m_settingsFile;
     QList<Group> m_groups;
     QHash<QString,QVariantMap> m_panels;

@@ -55,6 +55,11 @@ fn attributes(event: &quick_xml::events::BytesStart<'_>) -> Result<BTreeMap<Stri
     }
     Ok(result)
 }
+fn append_ranges(xml:&mut String, ranges:[u32;9]) {
+    for (i,value) in ranges.iter().enumerate() {
+        if *value!=0 {xml.push_str(&format!(" dv:range{i}=\"{value}\""));}
+    }
+}
 fn number<T: std::str::FromStr>(
     attrs: &mut BTreeMap<String, String>,
     name: &str,
@@ -152,7 +157,12 @@ fn parse_node(
         let ly = number(&mut a, "dv:local-y", Some(y))?;
         let dissolve_seed = number(&mut a, "dv:seed", Some(0u32))?;
         opacity = number(&mut a, "dv:opacity", Some(opacity))?;
+        let mut advanced=[0;9];
+        for (i,v) in advanced.iter_mut().enumerate() {
+            *v=number(&mut a,&format!("dv:range{i}"),Some(0u32))?;
+        }
         let options = paint_core::LayerAppearance {
+            advanced,
             fill,
             blend,
             locks,
@@ -529,7 +539,12 @@ pub(crate) fn decode(
     } else {
         (sw, sh, standard_specs, standard_selection, standard_version)
     };
+    let selection=if names.contains("drawverse/selection.txt") && !selection.enabled() {
+        let encoded=entry(&mut zip,"drawverse/selection.txt",128*1024*1024)?;
+        paint_core::Selection::from_text(std::str::from_utf8(&encoded).map_err(|_|Error::Invalid("selection encoding"))?)?
+    } else {selection};
     let active = specs.iter().position(|l| l.selected).unwrap_or(0);
+    let embedded_active = specs.get(active).map_or(0, |l|l.explicit_id);
     let mut layers = Vec::new();
     let mut appearances = Vec::new();
     let mut has_extension = false;
@@ -616,7 +631,7 @@ pub(crate) fn decode(
             w,
             h,
             &model,
-            document.active_layer(),
+            if embedded_active==0 {document.active_layer()}else{embedded_active},
             options,
             storage,
         )?;
@@ -665,7 +680,7 @@ pub(crate) fn encode(
     )?;
     zip.write_all(b"image/openraster")?;
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    if snapshot.layers().iter().any(|l| l.is_image()) {
+    if snapshot.layers().iter().any(|l| l.is_image() || l.adjustment_filter().is_some()) {
         zip.start_file("drawverse/layers.bin", options)?;
         zip.write_all(&snapshot.embedded_layers()?)?;
     }
@@ -673,13 +688,19 @@ pub(crate) fn encode(
         .layers()
         .iter()
         .any(|l| l.is_mask() && !l.mask_linked());
-    let model_version = match (snapshot.layers().iter().any(|l| l.is_image()), unlinked) {
+    let model_version = match (snapshot.layers().iter().any(|l| l.is_image() || l.adjustment_filter().is_some()), unlinked) {
         (false, false) => 4,
         (true, false) => 5,
         (false, true) => 6,
         (true, true) => 7,
     };
-    let mut xml=format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><image w=\"{}\" h=\"{}\" version=\"0.0.6\" xmlns:dv=\"urn:drawverse:layers:1\" dv:version=\"{}\" dv:selection=\"{}\"><stack>",snapshot.width,snapshot.height,model_version,snapshot.selection().to_text());
+    let selection_text=snapshot.selection().to_text();
+    let inline_selection=if selection_text.len()>512*1024 {
+        zip.start_file("drawverse/selection.txt",options)?;
+        zip.write_all(selection_text.as_bytes())?;
+        "3|0"
+    } else {selection_text.as_str()};
+    let mut xml=format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><image w=\"{}\" h=\"{}\" version=\"0.0.6\" xmlns:dv=\"urn:drawverse:layers:1\" dv:version=\"{}\" dv:selection=\"{}\"><stack>",snapshot.width,snapshot.height,model_version,inline_selection);
     let mut pixels = 0u64;
     let mut open_groups = Vec::new();
     for (index, layer) in snapshot.layers().iter().rev().enumerate() {
@@ -707,12 +728,13 @@ pub(crate) fn encode(
         if layer.is_group() {
             let p = layer.properties();
             let a = layer.appearance();
-            let extension = format!(
+            let mut extension = format!(
                 " dv:id=\"{}\" dv:parent=\"{}\" dv:clipped=\"{}\"",
                 layer.id(),
                 layer.parent_id(),
                 u32::from(layer.is_clipped())
             );
+            append_ranges(&mut extension,a.advanced);
             xml.push_str(&format!("<stack{extension} name=\"{}\" opacity=\"{}\" visibility=\"{}\" composite-op=\"{}\" isolation=\"{}\" selected=\"{}\" dv:fill=\"{}\" dv:blend=\"{}\" dv:locks=\"{}\" dv:opacity=\"{}\" dv:seed=\"{}\">",escaped(layer.name())?,p.opacity*a.fill,if p.visible {"visible"} else {"hidden"},standard_blend(a.blend),if a.blend==paint_core::BlendMode::PassThrough {"auto"} else {"isolate"},layer.id()==active,a.fill,a.blend as u32,a.locks,p.opacity,a.dissolve_seed));
             open_groups.push(layer.id());
             continue;
@@ -765,6 +787,7 @@ pub(crate) fn encode(
         if layer.is_mask() && !layer.mask_linked() {
             extension.push_str(" dv:mask-linked=\"0\"");
         }
+        append_ranges(&mut extension,a.advanced);
         xml.push_str(&format!("<layer{extension} name=\"{}\" src=\"{path}\" x=\"{}\" y=\"{}\" opacity=\"{}\" visibility=\"{}\" composite-op=\"{}\" selected=\"{}\" dv:fill=\"{}\" dv:blend=\"{}\" dv:locks=\"{}\" dv:offset-x=\"{}\" dv:offset-y=\"{}\" dv:local-x=\"{x}\" dv:local-y=\"{y}\" dv:opacity=\"{}\" dv:seed=\"{}\"/>",escaped(layer.name())?,x+i64::from(a.offset_x),y+i64::from(a.offset_y),props.opacity*a.fill,if props.visible {"visible"}else{"hidden"},standard_blend(a.blend),layer.id()==active,a.fill,a.blend as u32,a.locks,a.offset_x,a.offset_y,props.opacity,a.dissolve_seed));
     }
     for _ in open_groups {
@@ -777,7 +800,7 @@ pub(crate) fn encode(
     let extended = snapshot
         .layers()
         .iter()
-        .any(|l| l.is_mask() || l.is_clipped() || l.white_extent() != (0, 0));
+        .any(|l| l.adjustment_filter().is_some() || l.is_mask() || l.is_clipped() || l.white_extent() != (0, 0));
     zip.start_file(
         if extended {
             "drawverse/stack.xml"

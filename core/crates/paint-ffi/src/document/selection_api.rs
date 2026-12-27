@@ -372,3 +372,40 @@ pub unsafe extern "C" fn paint_session_selection_pixels(
         pointers::write(out_sequence, seq)
     })
 }
+
+/// Read one band of the published selection at document pixel centers.
+/// # Safety
+/// The caller must provide writable storage for capacity floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn paint_session_selection_coverage(
+    core: *mut PaintCore,
+    session: *mut PaintSession,
+    generation: u64,
+    revision: u64,
+    left: i32,
+    top: i32,
+    width: u32,
+    height: u32,
+    output: *mut f32,
+    capacity: u64,
+) -> PaintStatus {
+    boundary(|| unsafe {
+        let state = runtime::registry()?.session(core, session)?.publication();
+        if generation != state.info.document_generation || revision != state.info.revision {
+            return Err(ApiError::new(PAINT_BUSY, "selection changed"));
+        }
+        let count = u64::from(width) * u64::from(height);
+        if !state.selection.enabled() || count == 0 || count > capacity || count > 1024 * 1024 {
+            return Err(ApiError::invalid("invalid selection band"));
+        }
+        let mut values = vec![0f32; count as usize];
+        for (i, row) in values.chunks_exact_mut(width as usize).enumerate() {
+            state.selection.coverage_span(
+                f64::from(left) + 0.5,
+                f64::from(top) + i as f64 + 0.5,
+                row,
+            );
+        }
+        pointers::write_slice(output, &values)
+    })
+}

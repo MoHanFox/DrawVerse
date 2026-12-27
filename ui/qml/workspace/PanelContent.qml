@@ -6,6 +6,7 @@ import DrawVerse 1.0
 import "../brushes"
 import "../canvas"
 import "../color"
+import "../color/Lab.js" as Lab
 import "../controls"
 import "../layers"
 import "../theme"
@@ -16,6 +17,12 @@ Item {
     property var canvasView
     readonly property var definition: Workspace.panelDefinition(panelId)
     readonly property string kind: definition.kind || ""
+    // Panel components can register independent menu toggles with stable, namespaced keys.
+    readonly property var menuOptions:content.item && content.item.panelMenuOptions || []
+    function optionEnabled(option){
+        const enabled=Workspace.panelOptions[option.key]
+        return enabled===undefined ? option.initial : !!enabled
+    }
     Component.onDestruction: {
         // Category replacement can destroy this item before requested changes.
         // Complete deferred controls while their creation context still exists.
@@ -48,6 +55,17 @@ Item {
     Component {
         id: colorPanel
         ColumnLayout {
+            id:colors
+            readonly property var panelMenuOptions:[
+                {key:"color.hsv",title:"HSV 滑块",initial:true},
+                {key:"color.lab",title:"Lab 滑块",initial:false}
+            ]
+            readonly property bool showHsv:root.optionEnabled(panelMenuOptions[0])
+            readonly property bool showLab:root.optionEnabled(panelMenuOptions[1])
+            readonly property var lab:showLab?Lab.fromColor(PaintClient.brushColor):null
+            function pickLab(channels,index,n){
+                PaintClient.brushColor=Lab.withChannel(channels,index,n)
+            }
             spacing: 3
             RowLayout {
                 Layout.fillWidth: true; spacing: 6
@@ -63,7 +81,7 @@ Item {
                 ColumnLayout {
                     Layout.fillWidth: true; spacing: 0
                     Repeater {
-                        model: ["H","S","B"]
+                        model: colors.showHsv?["H","S","B"]:[]
                         RowLayout {
                             required property string modelData
                             required property int index
@@ -73,15 +91,55 @@ Item {
                                 Layout.fillWidth: true; Layout.minimumWidth: 24
                                 axis:index;hue:wheel.hue;saturation:wheel.saturation;brightness:wheel.value
                                 value:index===0?wheel.hue:index===1?wheel.saturation:wheel.value
-                                onMoved:wheel.pickHsv(index===0?value:wheel.hue,index===1?value:wheel.saturation,index===2?value:wheel.value)
+                                onPressedChanged:if(index<2 && !pressed){wheel.endHueDrag();Workspace.hueDrag=0}
+                                onMoved:{
+                                    if(index===2){wheel.pickHsv(wheel.hue,wheel.saturation,value);return}
+                                    if(index===0)wheel.pickHue(value)
+                                    else wheel.pickSaturation(value)
+                                    if(pressed)Workspace.hueDrag=wheel.locked?2:1
+                                    else wheel.endHueDrag()
+                                }
                             }
                             CompactSpinBox {scrubLabel: valueCaption;
                                 objectName:"hsvValue:"+modelData
-                                Layout.preferredWidth:30;implicitHeight:16;leftPadding:2;rightPadding:2;topPadding:0;bottomPadding:0;font.pixelSize:8
+                                Layout.preferredWidth:34;implicitHeight:16;leftPadding:2;rightPadding:2;topPadding:0;bottomPadding:0;font.pixelSize:8
                                 from:0;to:index===0?360:100;editable:true
                                 value:Math.round((index===0?wheel.hue:index===1?wheel.saturation:wheel.value)*to)
 
-                                onValueModified:wheel.pickHsv(index===0?value/360:wheel.hue,index===1?value/100:wheel.saturation,index===2?value/100:wheel.value)
+                                onValueModified:{
+                                    wheel.endHueDrag()
+                                    if(index===0)wheel.pickHue(value/360)
+                                    else if(index===1)wheel.pickSaturation(value/100)
+                                    else wheel.pickHsv(wheel.hue,wheel.saturation,value/100)
+                                    wheel.endHueDrag()
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {visible:colors.showHsv && colors.showLab;Layout.fillWidth:true;Layout.topMargin:5;Layout.bottomMargin:5;Layout.preferredHeight:1;color:Theme.line}
+                    Repeater {
+                        model:colors.showLab?["L","a","b"]:[]
+                        RowLayout {
+                            required property int index
+                            required property string modelData
+                            Layout.fillWidth:true;spacing:3
+                            Label {id:labCaption;text:modelData;color:Theme.muted;font.pixelSize:8;Layout.preferredWidth:7}
+                            HsvSlider {
+                                id:labSlider
+                                Layout.fillWidth:true;Layout.minimumWidth:24
+                                axis:index;from:index===0?0:-128;to:index===0?100:127
+                                property var dragStart:null
+                                labChannels:dragStart || colors.lab
+                                value:colors.lab?colors.lab[index]:0
+                                onPressedChanged:dragStart=pressed?colors.lab:null
+                                onMoved:colors.pickLab(labChannels,index,value)
+                            }
+                            CompactSpinBox {
+                                scrubLabel:labCaption;objectName:"labValue:"+modelData
+                                Layout.preferredWidth:34;implicitHeight:16;leftPadding:2;rightPadding:2;topPadding:0;bottomPadding:0;font.pixelSize:8
+                                from:labSlider.from;to:labSlider.to;editable:true
+                                value:colors.lab?Math.round(colors.lab[index]):0
+                                onValueModified:colors.pickLab(colors.lab,index,value)
                             }
                         }
                     }
@@ -89,7 +147,10 @@ Item {
             }
             ColorWheel {
                 id:wheel;objectName:"colorWheel"
-                Layout.fillWidth:true;Layout.fillHeight:true;Layout.preferredHeight:145;Layout.minimumHeight:100;Layout.maximumHeight:190
+                Layout.fillWidth:true;Layout.fillHeight:true;Layout.preferredHeight:145;Layout.minimumHeight:colors.showLab && colors.showHsv?48:100;Layout.maximumHeight:190
+                onHueGesture:state=>Workspace.hueDrag=state
+                onVisibleChanged:if(!visible)Workspace.hueDrag=0
+                Icon {name:"layerLock";anchors.right:parent.right;width:16;height:16;color:Theme.primaryButton;visible:Workspace.hueDrag===2}
                 color:PaintClient.brushColor;onPicked:color=>PaintClient.brushColor=color
             }
             GridLayout {

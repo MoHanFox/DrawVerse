@@ -5,6 +5,7 @@ import "../controls"
 
 MenuItem {
     id: control
+    property string shortcutLabel: action && action.shortcut ? String(action.shortcut) : ""
     hoverEnabled: true
     objectName: "glassMenuItem:"+text
     font.pixelSize: Theme.menuFontSize
@@ -39,7 +40,7 @@ MenuItem {
             anchors.right: parent.right
             anchors.rightMargin: control.subMenu ? 10 : 0
             anchors.verticalCenter: parent.verticalCenter
-            text: control.action && control.action.shortcut ? String(control.action.shortcut) : ""
+            text: control.shortcutLabel
             font.pixelSize: Theme.menuFontSize
             color: !control.enabled ? Theme.disabled : control.activeRow ? Theme.text : Theme.muted
         }

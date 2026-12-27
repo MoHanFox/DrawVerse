@@ -228,11 +228,11 @@ fn units_missing_fields_range_and_late_failure_never_return_a_partial_batch() {
     .is_err());
 }
 #[test]
-fn photoshop_extreme_size_spacing_and_roundness_are_clamped_and_reported() {
+fn photoshop_maximum_size_is_preserved_while_spacing_and_roundness_are_clamped() {
     let token = CancellationToken::default();
     let source = preset();
     let mut shape = shape(false);
-    shape.entries[0].1 = unit(*b"#Pxl", 2500.);
+    shape.entries[0].1 = unit(*b"#Pxl", 5000.);
     shape.entries[2].1 = unit(*b"#Prc", 0.);
     shape.entries[3].1 = unit(*b"#Prc", 400.);
     let converted = convert(
@@ -247,10 +247,11 @@ fn photoshop_extreme_size_spacing_and_roundness_are_clamped_and_reported() {
     )
     .unwrap();
     let preset = &converted[0];
-    assert_eq!(preset.settings.diameter, 2000.);
+    assert_eq!(preset.settings.diameter, 5000.);
     assert_eq!(preset.settings.spacing, 0.5);
     assert_eq!(preset.settings.tip.roundness, 0.01);
-    for path in ["Brsh.Dmtr", "Brsh.Spcn", "Brsh.Rndn"] {
+    assert!(preset.issues.iter().any(|i| i.path == "Brsh.Dmtr" && i.status == Status::Mapped));
+    for path in ["Brsh.Spcn", "Brsh.Rndn"] {
         assert!(preset
             .issues
             .iter()

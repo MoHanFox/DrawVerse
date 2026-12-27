@@ -1,6 +1,10 @@
 pragma Singleton
 import QtQuick
 QtObject {
+    readonly property font dialogTitleFont: Qt.font({
+        family: Qt.platform.os==="windows" ? "Microsoft YaHei UI" : Qt.application.font.family,
+        pixelSize:16, bold:true
+    })
     readonly property string numberFamily: Qt.platform.os === "windows" && Qt.fontFamilies().includes("Cascadia Mono")
                                           ? "Cascadia Mono" : Qt.application.font.family
     readonly property color background: "#17191c"
@@ -32,7 +36,10 @@ QtObject {
     readonly property int documentTabRadius: 10
     readonly property color hover: "#343537"
     readonly property color disabled: "#707174"
-    readonly property int menuFontSize: 10
+    readonly property int bodySize: 11
+    readonly property int controlSize: 10
+    readonly property int captionSize: 9
+    readonly property int menuFontSize: bodySize
     readonly property int menuRowHeight: 23
     readonly property color menuRule: "#393c41"
     readonly property color menuHighlight: "#393a3d"

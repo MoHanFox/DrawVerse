@@ -443,7 +443,7 @@ impl Document {
             } else {
                 secondary
             });
-            if !budget.fits(next) {
+            if !budget.fits(next) && !(count == 0 && budget.fits_stamp(next)) {
                 if count == 0 {
                     return Err(Error::ResourceLimit("single taper dab exceeds page budget"));
                 }

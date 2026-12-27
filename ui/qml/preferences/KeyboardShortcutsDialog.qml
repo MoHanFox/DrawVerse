@@ -54,7 +54,7 @@ SettingsDialog {
                 Layout.fillWidth: true
                 implicitHeight: 30
                 leftPadding: 30
-                font.pixelSize: 11
+                font.pixelSize: Theme.bodySize
                 placeholderText: "搜索命令或快捷键"
                 rowCount: list.count
                 onTextChanged: root.changeFilter()
@@ -68,9 +68,9 @@ SettingsDialog {
                 id: category
                 objectName: "shortcutCategory"
                 implicitWidth: 112; implicitHeight: 30
-                font.pixelSize: 11
+                font.pixelSize: Theme.bodySize
                 leftPadding: 10
-                model: ["全部分类", "文档", "编辑", "调整", "图层", "选择", "工具", "视图", "画布"]
+                model: ["全部分类", "文档", "编辑", "调整", "滤镜", "图层", "选择", "工具", "视图", "画布"]
                 background: Rectangle { radius: 5; color: Theme.raised; border.color: category.popup.visible || category.hovered ? Theme.controlEdge : Theme.menuRule }
                 onActivated: root.changeFilter()
             }
@@ -94,9 +94,9 @@ SettingsDialog {
                     Layout.fillWidth: true; Layout.preferredHeight: 25
                     Layout.leftMargin: 12; Layout.rightMargin: 12
                     spacing: 8
-                    Label { text: "分类"; Layout.preferredWidth: 60; color: Theme.muted; font.pixelSize: 10 }
-                    Label { text: "命令"; Layout.fillWidth: true; color: Theme.muted; font.pixelSize: 10 }
-                    Label { text: "快捷键"; Layout.preferredWidth: 168; horizontalAlignment: Text.AlignHCenter; color: Theme.muted; font.pixelSize: 10 }
+                    Label { text: "分类"; Layout.preferredWidth: 60; color: Theme.muted; font.pixelSize: Theme.controlSize }
+                    Label { text: "命令"; Layout.fillWidth: true; color: Theme.muted; font.pixelSize: Theme.controlSize }
+                    Label { text: "快捷键"; Layout.preferredWidth: 168; horizontalAlignment: Text.AlignHCenter; color: Theme.muted; font.pixelSize: Theme.controlSize }
                     Item { Layout.preferredWidth: 60 }
                 }
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.hover }
@@ -126,7 +126,7 @@ SettingsDialog {
                         RowLayout {
                             anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
                             spacing: 8
-                            Label { text: entry.modelData.category; color: Theme.muted; font.pixelSize: 10; Layout.preferredWidth: 60 }
+                            Label { text: entry.modelData.category; color: Theme.muted; font.pixelSize: Theme.controlSize; Layout.preferredWidth: 60 }
                             Label { text: entry.modelData.label; color: Theme.strongText; Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight }
                             SettingsButton {
                                 id: capture
@@ -179,7 +179,7 @@ SettingsDialog {
         }
         Label {
             Layout.fillWidth: true
-            wrapMode: Text.WordWrap; font.pixelSize: 10
+            wrapMode: Text.WordWrap; font.pixelSize: Theme.controlSize
             color: root.message ? "#e5aa89" : Theme.muted
             text: root.message || (root.confirmingReset ? "恢复默认会替换所有自定义快捷键。"
                   : root.editingId ? "按下新的快捷键，或按 Esc 取消录入。"

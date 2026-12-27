@@ -1,4 +1,7 @@
 //! Device ownership is outside paint-core. CPU data remains authoritative.
+mod blur;
+mod tip;
+mod stamp;
 use paint_ops::{Cpu, Executor, Operator, Rgba};
 use std::collections::BTreeMap;
 use std::sync::{
@@ -61,6 +64,9 @@ pub struct Gpu {
     label: String,
     failed: Arc<AtomicBool>,
     serial: Mutex<Option<Buffers>>,
+    blur_cache: Mutex<Option<blur::Cache>>,
+    tip_cache: Mutex<tip::Cache>,
+    stamps: Mutex<stamp::Cache>,
     sources: Mutex<SourceCache>,
     submissions: AtomicU64,
 }
@@ -155,6 +161,10 @@ impl Gpu {
         let (device, queue) =
             pollster::block_on(adapter.adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("DrawVerse compute"),
+                required_limits: wgpu::Limits {
+                    max_storage_buffer_binding_size: adapter.adapter.limits().max_storage_buffer_binding_size.min(200 * 1024 * 1024),
+                    ..Default::default()
+                },
                 ..Default::default()
             }))
             .map_err(|e| e.to_string())?;
@@ -190,6 +200,9 @@ impl Gpu {
             label: format!("{} ({})", adapter.hardware.name, adapter.hardware.backend),
             failed,
             serial: Mutex::new(None),
+            blur_cache: Mutex::new(None),
+            tip_cache: Mutex::new(tip::Cache::default()),
+            stamps: Default::default(),
             sources: Mutex::new(SourceCache::default()),
             submissions: AtomicU64::new(0),
         })
@@ -199,6 +212,13 @@ impl Gpu {
     }
 }
 impl Executor for Gpu {
+    fn stamp_supported(&self)->bool { !self.failed.load(Ordering::Acquire) }
+    fn stamp(&self,s:&paint_ops::Stamp<'_>,t:&[paint_ops::StampTile],fetch:&dyn Fn(usize,usize)->Option<Vec<Rgba>>)->Option<Vec<paint_ops::StampResult>>{
+        self.run_stamp(s,t,fetch)
+    }
+    fn raster_tip(&self, grid: paint_ops::TipGrid, texels: &[u8]) -> Option<Arc<Vec<f32>>> {
+        self.run_tip(grid, texels)
+    }
     fn prepare_sources(&self, tiles: &[paint_ops::SourceTile]) -> Result<(), String> {
         let mut buffers = self.serial.lock().map_err(|_| "GPU queue poisoned")?;
         let mut sources = self.sources.lock().map_err(|_| "GPU sources poisoned")?;
@@ -316,6 +336,27 @@ impl Executor for Gpu {
         encoder.copy_buffer_to_buffer(output, 0, readback, 0, output_size);
         self.queue.submit([encoder.finish()]);
         self.submissions.fetch_add(1, Ordering::Relaxed);
+        self.read_result(readback,output_size)
+    }
+
+    fn blur(&self,src:&[Rgba],block:&paint_ops::BlurBlock<'_>)->Option<Vec<Rgba>> {
+        self.run_blur(src,block).ok()
+    }
+}
+
+impl Gpu {
+    fn read_result(&self, readback:&wgpu::Buffer,output_size:u64)->Result<Vec<Rgba>,String>{
+        let result = self.read_mapped(readback, output_size, |mapped| {
+            bytemuck::try_cast_slice::<u8, Rgba>(mapped)
+                .map_err(|e| e.to_string()).map(|x| x.to_vec())
+        })?;
+        if result.iter().flatten().any(|v| !v.is_finite()) {
+            return Err("non-finite GPU result".into());
+        }
+        Ok(result)
+    }
+    fn read_mapped<T>(&self, readback:&wgpu::Buffer,output_size:u64,
+        consume: impl FnOnce(&[u8])->Result<T,String>)->Result<T,String>{
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         readback
             .slice(..output_size)
@@ -345,42 +386,50 @@ impl Executor for Gpu {
             }
         }
         let mapped = readback.slice(..output_size).get_mapped_range();
-        let result = bytemuck::try_cast_slice::<u8, Rgba>(&mapped)
-            .map_err(|e| e.to_string())?
-            .to_vec();
+        let result = consume(&mapped);
         drop(mapped);
         readback.unmap();
         if self.failed.load(Ordering::Acquire) {
             return Err("GPU device failed during execution".into());
         }
-        if result.iter().flatten().any(|v| !v.is_finite()) {
-            return Err("non-finite GPU result".into());
-        }
-        Ok(result)
+        result
     }
 }
 
 /// Retains a visible fallback reason. A failed backend is disabled for this executor.
 #[derive(Debug)]
 pub struct Accelerated {
-    gpu: Option<Gpu>,
+    gpu: Option<Arc<Gpu>>,
+    raster: tip::Worker,
     reason: Mutex<String>,
     disabled: AtomicBool,
 }
 impl Accelerated {
     pub fn new(id: &str) -> Self {
         match Gpu::open(id) {
-            Ok(gpu) => Self {
-                gpu: Some(gpu),
-                reason: Mutex::new(String::new()),
-                disabled: AtomicBool::new(false),
-            },
+            Ok(gpu) => {
+                let gpu = Arc::new(gpu);
+                gpu.prepare_brushes();
+                Self {
+                    gpu: Some(gpu),
+                    raster: Default::default(),
+                    reason: Mutex::new(String::new()),
+                    disabled: AtomicBool::new(false),
+                }
+            }
             Err(reason) => Self {
                 gpu: None,
+                raster: Default::default(),
                 reason: Mutex::new(reason),
                 disabled: AtomicBool::new(true),
             },
         }
+    }
+    pub fn brush_stats(&self)->(u64,u64) {
+        self.gpu.as_ref().map_or((0,0),|gpu|gpu.brush_stats())
+    }
+    pub fn raster_hits(&self) -> u64 {
+        self.raster.hits.load(Ordering::Relaxed)
     }
     pub fn status(&self) -> String {
         let reason = self.reason.lock().unwrap_or_else(|e| e.into_inner());
@@ -392,6 +441,19 @@ impl Accelerated {
     }
 }
 impl Executor for Accelerated {
+    fn stamp_supported(&self)->bool { !self.disabled.load(Ordering::Acquire) && self.gpu.as_ref().is_some_and(|g|g.stamp_supported()) }
+    fn stamp(&self,s:&paint_ops::Stamp<'_>,t:&[paint_ops::StampTile],fetch:&dyn Fn(usize,usize)->Option<Vec<Rgba>>)->Option<Vec<paint_ops::StampResult>>{
+        if !self.stamp_supported(){return None;}
+        self.gpu.as_ref()?.run_stamp(s,t,fetch)
+    }
+    fn raster_tip(&self, grid: paint_ops::TipGrid, texels: &[u8]) -> Option<Arc<Vec<f32>>> {
+        if self.disabled.load(Ordering::Acquire) { return None; }
+        self.raster.get(self.gpu.as_ref()?,grid,texels)
+    }
+    fn blur(&self,src:&[Rgba],block:&paint_ops::BlurBlock<'_>)->Option<Vec<Rgba>> {
+        if self.disabled.load(Ordering::Acquire){return None;}
+        self.gpu.as_ref()?.blur(src,block)
+    }
     fn prepare_sources(&self, tiles: &[paint_ops::SourceTile]) -> Result<(), String> {
         if !self.disabled.load(Ordering::Acquire) {
             if let Some(gpu) = &self.gpu {
@@ -426,88 +488,5 @@ impl Executor for Accelerated {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn adjustment_shader_matches_cpu_on_transparent_and_translucent_colors() {
-        let gpu = Gpu::open("auto").expect("GPU required for adjustment acceptance");
-        let pixels = (0..8192)
-            .map(|i| {
-                let a = (i % 29) as f32 / 28.;
-                [
-                    (i % 97) as f32 / 96. * a,
-                    (i % 47) as f32 / 46. * a,
-                    (i % 19) as f32 / 18. * a,
-                    a,
-                ]
-            })
-            .collect::<Vec<_>>();
-        for (kind, parameters) in [
-            (0, [0.; 4]),
-            (1, [0.5, 0.5, -0.2, 0.]),
-            (1, [-0.5, -1., 1., 0.]),
-            (1, [0.1, 1., 0., 0.]),
-            (1, [0.7, 0.25, -0.3, 1.]),
-            (1, [0.3, 0., 0.3, 1.]),
-        ] {
-            let op = Operator::Adjustment(paint_ops::AdjustmentOp {
-                pixels: pixels.clone(),
-                kind,
-                parameters,
-                lut: (0..=4096)
-                    .map(|i| {
-                        let x = i as f32 / 4096.;
-                        [x * x, 1. - x, x.sqrt(), 1.]
-                    })
-                    .collect(),
-            });
-            let expected = Cpu.execute(&op).unwrap();
-            let actual = gpu.execute(&op).unwrap();
-            let error = expected
-                .iter()
-                .zip(&actual)
-                .flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs()))
-                .fold(0., f32::max);
-            assert!(
-                error < 0.00002,
-                "adjustment kind {kind} maximum error {error}"
-            );
-            assert!(gpu.submissions() > 0);
-        }
-    }
-    #[test]
-    fn lost_device_replays_immutable_input_and_stays_on_cpu() {
-        if hardware().is_empty() {
-            eprintln!("No hardware; device-loss replay test not run");
-            return;
-        }
-        let gpu = Gpu::open("auto").unwrap();
-        // Exercise the same signal written by wgpu's device-loss/error callbacks.
-        gpu.failed.store(true, Ordering::Release);
-        let executor = Accelerated {
-            gpu: Some(gpu),
-            reason: Mutex::new(String::new()),
-            disabled: AtomicBool::new(false),
-        };
-        let op = Operator::Remap(paint_ops::RemapOp {
-            grid: paint_ops::Grid {
-                origin: [0, 0],
-                width: 2,
-                height: 2,
-                cell: 2.,
-                vectors: vec![[0.; 2]; 4],
-            },
-            source: vec![],
-            white: [64, 64],
-            tiles: vec![[0, 0]],
-            selection: vec![],
-            stride: 1,
-            cubic: true,
-        });
-        let expected = Cpu.execute(&op).unwrap();
-        assert_eq!(executor.execute(&op).unwrap(), expected);
-        assert!(executor.status().contains("GPU device unavailable"));
-        assert_eq!(executor.execute(&op).unwrap(), expected);
-        assert_eq!(executor.gpu.as_ref().unwrap().submissions(), 0);
-    }
-}
+#[path = "tests/lib_tests.rs"]
+mod tests;

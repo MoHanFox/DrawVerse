@@ -1,12 +1,62 @@
 #include "documents/DocumentManager.h"
 #include "platform/InteractionTrace.h"
 #include <QQmlEngine>
+#include <QQuickItemGrabResult>
+#include <QPainter>
+#include <QChronoTimer>
 #include <QQuickWindow>
 #include <QGuiApplication>
 #include <QCursor>
 #include <QClipboard>
+#include <QMimeData>
+#include <QTemporaryDir>
 #include <QSettings>
 #include <QImage>
+#include <QQuickImageProvider>
+#include <QImageReader>
+#include <QBuffer>
+#include <QFileInfo>
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
+#include <QProcess>
+#include <QtCore/private/qzipreader_p.h>
+
+namespace {
+class RecentPreview final : public QQuickImageProvider {
+public:
+    RecentPreview() : QQuickImageProvider(Image, ForceAsynchronousImageLoading) {}
+    QImage requestImage(const QString &id, QSize *size, const QSize &requested) override {
+        const auto path = QString::fromUtf8(QByteArray::fromBase64(
+            id.section('/', 0, 0).toLatin1(), QByteArray::Base64UrlEncoding));
+        QBuffer thumbnail;
+        QImageReader reader;
+        if (path.endsWith(".ora", Qt::CaseInsensitive) || path.endsWith(".dvs", Qt::CaseInsensitive)) {
+            QZipReader archive(path);
+            const QString name = QStringLiteral("Thumbnails/thumbnail.png");
+            for (const auto &entry : archive.fileInfoList()) {
+                if (entry.filePath != name) continue;
+                if (!entry.isFile || entry.size <= 0 || entry.size > 8 * 1024 * 1024) return {};
+                thumbnail.setData(archive.fileData(name));
+                break;
+            }
+            if (!thumbnail.open(QIODevice::ReadOnly)) return {};
+            reader.setDevice(&thumbnail);
+        } else {
+            reader.setFileName(path);
+        }
+        reader.setAutoTransform(true);
+        const QSize original = reader.size();
+        const QSize bounds = requested.isEmpty() ? QSize(440,330) : requested;
+        if (original.width() > bounds.width() || original.height() > bounds.height())
+            reader.setScaledSize(original.scaled(bounds, Qt::KeepAspectRatio).expandedTo(QSize(1,1)));
+        QImage image = reader.read();
+        if (size) *size = image.size();
+        return image;
+    }
+};
+}
+static std::unique_ptr<QSettings> canvasSettings(const PaintCoreClient *client);
 #include <QTimer>
 #include <QUuid>
 #include <QScreen>
@@ -39,6 +89,8 @@ void DocumentManager::track(PaintCoreClient *client) {
     QQmlEngine::setObjectOwnership(client,QQmlEngine::CppOwnership);
     if(m_initial && client!=m_initial)client->restoreLongTaskDelay(m_initial->longTaskDelay());
     m_clients.append(client);
+    connect(client, &PaintCoreClient::recentFileVisited, this,
+            [this](const QUrl &url) { updateRecent(url, true); });
     connect(client,&PaintCoreClient::longTaskDelayChanged,this,[this,client]{if(m_syncProgressDelay || m_quitting)return;m_syncProgressDelay=true;for(const auto &other:m_clients)if(other && other!=client && !m_stopped.contains(other))other->restoreLongTaskDelay(client->longTaskDelay());m_syncProgressDelay=false;});
     if(!m_brushPreferenceWriter)m_brushPreferenceWriter=client;
     client->setBrushPreferencePersistenceEnabled(client==m_brushPreferenceWriter);
@@ -70,6 +122,13 @@ void DocumentManager::configure(PaintCoreClient *initial,QObject *root,bool crea
     if(m_initial || !initial || !root)return;
     m_initial=initial;
     if(auto *context=qmlContext(root))m_context=context->engine()->rootContext();
+    if (auto *engine = qmlEngine(root); engine && !engine->imageProvider("recent"))
+        engine->addImageProvider("recent", new RecentPreview);
+    const auto settings = canvasSettings(initial);
+    m_recentPaths = settings->value("home/recentFiles").toStringList();
+    m_recentByDate = settings->value("Welcome/byDate", false).toBool();
+    emit recentByDateChanged();
+    emit recentFilesChanged();
     track(initial);
     // The initial client owns application services; normal startup has no document.
     // Explicit preview/benchmark hosts may adopt its existing canvas.
@@ -90,6 +149,27 @@ QVariantMap DocumentManager::group(const QString &host) const {
     const auto g=m_groups.value(host);return {{"id",host},{"documents",g.documents},{"active",g.active},{"x",g.geometry.x()},{"y",g.geometry.y()},{"width",g.geometry.width()},{"height",g.geometry.height()}};
 }
 QVariantList DocumentManager::windows() const {QVariantList result;for(auto it=m_groups.cbegin();it!=m_groups.cend();++it)if(it.key()!="main")result.append(group(it.key()));return result;}
+bool DocumentManager::hasOtherView(const QString &id) const {
+    auto *source = client(id);
+    for (const auto &doc : m_documents)
+        if (source && doc.client == source && doc.id != id) return true;
+    return false;
+}
+
+void DocumentManager::newView() {
+    const int at = index(m_active);
+    auto *source = activeClient();
+    if (at<0 || !source || m_interactionBlocked || source->drawing() || source->transformActive() ||
+        source->liquifyActive() || source->adjustmentActive() || m_drag.active()) return;
+    const QString host = m_documents[at].host;
+    const QString id = uid();
+    auto &tabs = m_groups[host].documents;
+    tabs.insert(tabs.indexOf(m_active)+1,id);
+    m_documents.insert(at+1,Document{id,host,source});
+    activate(id);
+    emit documentsChanged();
+}
+
 bool DocumentManager::activate(const QString &id) {
     auto *value=client(id);if(!value)return false;
     if(m_interactionBlocked && !m_active.isEmpty() && id!=m_active)return false;
@@ -112,15 +192,69 @@ QString DocumentManager::create(int width,int height,bool transparent,const QUrl
         else if(transparent)created->newTransparentDocument(width,height);else created->newDocument(width,height);
     });
     if(!url.isEmpty()) {
+        m_documents[index(id)].openingUrl = url;
         const auto completed=std::make_shared<bool>(false);
         connect(created,&PaintCoreClient::fileFinished,this,[this,id,created,completed](bool success) {
             if(*completed)return;
             *completed=true;
+            const int at = index(id);
+            if (at >= 0) m_documents[at].openingUrl.clear();
             if(!success){emit fileFailed(created->lastError());closeDocument(id,true);}
         });
     }
     activate(id);return id;
 }
+bool DocumentManager::pasteImage(bool newCanvas) {
+    const auto *mime=QGuiApplication::clipboard()->mimeData();
+    if(!mime || m_interactionBlocked || m_quitting)return false;
+    if(mime->hasUrls()){
+        const auto urls=mime->urls();
+        if(urls.size()==1 && urls.first().isLocalFile()){
+            const auto url=urls.first();
+            const auto ext=QFileInfo(url.toLocalFile()).suffix().toLower();
+            if(QStringList{"png","jpeg","jpg","webp"}.contains(ext))
+                return newCanvas ? !openDocument(url).isEmpty() : activeClient() && activeClient()->placeImage(url);
+        }
+    }
+    if(mime->hasFormat("image/png")){
+        const auto image=QImage::fromData(mime->data("image/png"),"PNG");
+        if(!image.isNull())return importImage(image,newCanvas);
+    }
+    return importImage(QGuiApplication::clipboard()->image(),newCanvas);
+}
+
+bool DocumentManager::dropImage(const QByteArray &bytes,bool newCanvas) {
+    return importImage(QImage::fromData(bytes),newCanvas);
+}
+
+bool DocumentManager::importImage(const QImage &image,bool newCanvas) {
+    if(m_interactionBlocked || m_quitting || image.isNull())return false;
+    // The file worker owns the read asynchronously. Retain the PNG until completion.
+    auto dir=std::make_shared<QTemporaryDir>();
+    const auto path=dir->filePath(QStringLiteral("粘贴的图片.png"));
+    if(!dir->isValid() || !image.save(path,"PNG",10)){
+        emit fileFailed(QStringLiteral("无法暂存图片，请检查磁盘空间"));
+        return false;
+    }
+    auto *target=newCanvas ? client(newDocument(image.width(),image.height(),true)) : activeClient();
+    if(!target)return false;
+    auto place=[target,dir,path] {
+        if(!target->placeImage(QUrl::fromLocalFile(path)))return false;
+        QObject::connect(target,&PaintCoreClient::fileFinished,target,[dir](bool){},Qt::SingleShotConnection);
+        return true;
+    };
+    if(!newCanvas)return place();
+    auto pending=std::make_shared<QMetaObject::Connection>();
+    *pending=connect(target,&PaintCoreClient::stateChanged,target,[this,target,pending,place] {
+        // Queued notifications already posted before disconnect can still arrive.
+        if(!*pending || !target->ready())return;
+        disconnect(*pending);
+        *pending=QMetaObject::Connection{};
+        if(!place())emit fileFailed(QStringLiteral("无法置入剪贴板图片"));
+    },Qt::QueuedConnection);
+    return true;
+}
+
 QSize DocumentManager::clipboardPixels() const {
     return QGuiApplication::clipboard()->image().size();
 }
@@ -129,6 +263,51 @@ static std::unique_ptr<QSettings> canvasSettings(const PaintCoreClient *client) 
         return std::make_unique<QSettings>(client->settingsFile(),QSettings::IniFormat);
     return std::make_unique<QSettings>(QSettings::NativeFormat,QSettings::UserScope,"DrawVerse","DrawVerse");
 }
+void DocumentManager::setRecentByDate(bool value) {
+    if (m_recentByDate == value || !m_initial) return;
+    m_recentByDate = value;
+    canvasSettings(m_initial)->setValue("Welcome/byDate", value);
+    emit recentByDateChanged();
+}
+
+QVariantList DocumentManager::recentFiles() const {
+    QVariantList files;
+    for (const auto &path : m_recentPaths) {
+        const auto key = path.toUtf8().toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals);
+        files.append(QVariantMap{{"url", QUrl::fromLocalFile(path)}, {"path", QDir::toNativeSeparators(path)},
+                                 {"modified", QFileInfo(path).lastModified().toMSecsSinceEpoch()},
+                                 {"name", QFileInfo(path).fileName()}, {"preview", "image://recent/" + QString::fromLatin1(key)}});
+    }
+    return files;
+}
+
+void DocumentManager::updateRecent(const QUrl &url, bool visited) {
+    if (!url.isLocalFile() || !m_initial) return;
+    const auto path = QFileInfo(url.toLocalFile()).absoluteFilePath();
+    m_recentPaths.removeIf([&](const QString &old) {
+#ifdef Q_OS_WIN
+        return old.compare(path, Qt::CaseInsensitive) == 0;
+#else
+        return old == path;
+#endif
+    });
+    if (visited) m_recentPaths.prepend(path);
+    canvasSettings(m_initial)->setValue("home/recentFiles", m_recentPaths);
+    emit recentFilesChanged();
+}
+
+void DocumentManager::removeRecent(const QUrl &url) { updateRecent(url, false); }
+
+bool DocumentManager::revealRecent(const QUrl &url) {
+    if (!url.isLocalFile()) return false;
+    const QFileInfo file(url.toLocalFile());
+#ifdef Q_OS_WIN
+    if (file.exists() && QProcess::startDetached("explorer.exe",
+        {"/select,", QDir::toNativeSeparators(file.absoluteFilePath())})) return true;
+#endif
+    return file.absoluteDir().exists() && QDesktopServices::openUrl(QUrl::fromLocalFile(file.absolutePath()));
+}
+
 QString DocumentManager::presetData() const {
     return canvasSettings(m_initial)->value("canvas/presetsV1").toString();
 }
@@ -145,7 +324,25 @@ QString DocumentManager::newCanvas(int width,int height,bool transparent,const Q
     return id;
 }
 QString DocumentManager::newDocument(int width,int height,bool transparent){return create(width,height,transparent,{});}
-QString DocumentManager::openDocument(const QUrl &url){if(url.isEmpty())return {};return create(960,640,false,url);}
+QString DocumentManager::openDocument(const QUrl &url) {
+    if (url.isEmpty() || m_quitting) return {};
+    const QFileInfo requested(url.toLocalFile());
+    for (const auto &doc : std::as_const(m_documents)) {
+        if (!doc.client) continue;
+        const bool opening = !doc.openingUrl.isEmpty();
+        const auto source = opening ? doc.openingUrl : doc.client->sourceUrl();
+        if (!source.isLocalFile()) continue;
+        const QFileInfo existing(source.toLocalFile());
+        if (existing.absoluteFilePath() != requested.absoluteFilePath() && existing != requested) continue;
+        const auto id = doc.id;
+        const auto host = doc.host;
+        if (!activate(id)) return {};
+        if (!opening) updateRecent(source, true);
+        emit focusHostRequested(host);
+        return id;
+    }
+    return create(960,640,false,url);
+}
 bool DocumentManager::moveDocument(const QString &id,const QString &host) {
     const int at=index(id);if(at<0 || !m_groups.contains(host) || (m_documents[at].client->drawing() || m_documents[at].client->liquifyActive() || m_documents[at].client->transformActive()))return false;
     if(auto *active=activeClient();active && (active->drawing() || active->liquifyActive() || active->transformActive()))return false;
@@ -168,12 +365,13 @@ void DocumentManager::returnWindow(const QString &host){const auto ids=m_groups.
 void DocumentManager::requestClose(const QString &id){if(!m_interactionBlocked && client(id))emit closeRequested(id);}
 bool DocumentManager::closeDocument(const QString &id,bool discard) {
     const int at=index(id);if(at<0)return false;auto *value=m_documents[at].client.data();
-    if(!value || value->drawing() || value->liquifyActive() || value->transformActive() || (!discard && (value->modified() || value->fileBusy())))return false;
+    const bool shared=hasOtherView(id);
+    if(!value || value->drawing() || value->liquifyActive() || value->transformActive() || (!shared && !discard && (value->modified() || value->fileBusy())))return false;
     value->brushLibrary()->flushPersistence();
     const auto host=m_documents[at].host;auto &g=m_groups[host];g.documents.removeAll(id);if(g.active==id)g.active=g.documents.value(0);
     if(g.documents.isEmpty() && host!="main")m_groups.remove(host);m_documents.removeAt(at);
-    if(m_active==id){m_active.clear();if(!m_documents.isEmpty())activate(m_documents.last().id);else {if(m_context)m_context->setContextProperty("PaintClient",m_initial.data());emit activeChanged();}}
-    emit documentsChanged();emit groupsChanged();value->shutdown();return true;
+    if(m_active==id){m_active.clear();if(!m_documents.isEmpty())activate(m_groups.value(host).documents.isEmpty()?m_documents.last().id:m_groups.value(host).active);else {if(m_context)m_context->setContextProperty("PaintClient",m_initial.data());emit activeChanged();}}
+    emit documentsChanged();emit groupsChanged();if(!shared)value->shutdown();return true;
 }
 void DocumentManager::shutdown() {
     if(m_quitting)return;
@@ -194,8 +392,237 @@ void DocumentManager::beginDrag(const QString &id,bool whole) {
     const auto cursor=QCursor::pos();
     QTimer::singleShot(0,this,[this,host,cursor] {
         for(auto *window:QGuiApplication::allWindows())if(window->objectName()=="documentWindow:"+host) {
-            const auto offset=m_dragGroups.contains(host)?cursor-m_dragGroups.value(host).geometry.topLeft():QPoint(24,12);
+            auto offset=m_dragGroups.contains(host)?cursor-m_dragGroups.value(host).geometry.topLeft():QPoint(24,12);
+            if(window->visibility()==QWindow::Maximized){
+                const double fraction=double(cursor.x()-window->x())/qMax(1,window->width());
+                window->showNormal();
+                offset=QPoint(qBound(12,qRound(fraction*window->width()),qMax(12,window->width()-112)),12);
+            }
             m_drag.start(window,cursor,offset,QGuiApplication::mouseButtons().testFlag(Qt::LeftButton));break;
         }
     });
+}
+
+
+// Share the composited canvas readback across all outputs for this document.
+// Capture the alpha-bearing paint item alone. The output draws the same
+// checkerboard once, after scaling both live strokes and committed frames.
+struct DocumentManager::LiveCapture : QEnableSharedFromThis<LiveCapture> {
+    QSharedPointer<QQuickItemGrabResult> pending;
+    QImage visible, combined;
+    QRectF area;
+    qint64 baseKey = 0;
+    quint64 sequence = 0;
+    QPointer<QQuickItem> owner, view;
+
+    void sample(QQuickItem *item, const QRectF &region, bool editing) {
+        if (!editing || item!=owner) {
+            ++sequence;
+            pending.reset();
+            visible = combined = {};
+            owner = item;
+        }
+        if (!editing || pending ||
+            !item->isVisible() || !item->window() || !item->window()->isExposed() ||
+            region.isEmpty() || !item->parentItem()) return;
+        const QRectF document = item->property("documentRect").toRectF();
+        if (document.isEmpty()) return;
+        const QSizeF extent(item->width(),item->height());
+        if (extent.isEmpty()) return;
+        const QSize native = (extent*item->window()->effectiveDevicePixelRatio()).toSize();
+        const QSize pixels = native.boundedTo(native.scaled(8192,8192,Qt::KeepAspectRatio));
+        pending = item->grabToImage(pixels);
+        if (!pending) return;
+        const auto ticket = ++sequence;
+        QObject::connect(pending.data(),&QQuickItemGrabResult::ready,item,
+            [this,weak=sharedFromThis().toWeakRef(),ticket,document,extent,region] {
+                const auto keepAlive = weak.toStrongRef();
+                if (!keepAlive || ticket!=sequence || !pending) return;
+                auto result = std::exchange(pending, QSharedPointer<QQuickItemGrabResult>());
+                const QImage image = result->image();
+                if (image.isNull()) return;
+                const QRect crop = QTransform::fromScale(image.width()/extent.width(),image.height()/extent.height())
+                    .mapRect(document).toAlignedRect().intersected(image.rect());
+                if (crop.isEmpty()) return;
+                visible = image.copy(crop);
+                visible.setDevicePixelRatio(1);
+                area = region;
+                combined = {};
+            },Qt::QueuedConnection);
+    }
+
+    QImage compose(const QImage &base, const QRect &target) {
+        if (visible.isNull()) return base;
+        if (combined.isNull() || baseKey!=base.cacheKey()) {
+            combined = base.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+            combined.setDevicePixelRatio(1);
+            QPainter painter(&combined);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            // Erased pixels must replace the previous opaque pixels too.
+            painter.setCompositionMode(QPainter::CompositionMode_Source);
+            painter.drawImage(target,visible);
+            baseKey = base.cacheKey();
+        }
+        return combined;
+    }
+};
+
+void DocumentManager::bindOutputView(const QString &id,QQuickItem *view) {
+    if (auto capture=m_captures.value(client(id))) capture->view=view;
+}
+
+QVariantList DocumentManager::liveOutputs() const {
+    QVariantList outputs;
+    for (auto *p : m_outputs) {
+        QVariantMap item;
+        for (auto key : {"id","name","overview","percent","fps","stopping"})
+            item.insert(QString::fromLatin1(key),p->property(key));
+        item.insert(QStringLiteral("pid"),p->processId());
+        outputs.append(item);
+    }
+    return outputs;
+}
+
+void DocumentManager::updateOutputSize(PaintCoreClient *source) {
+    QSize size;
+    for (auto *p : m_outputs)
+        if (p->property("source").value<PaintCoreClient*>() == source)
+            size = size.expandedTo(p->property("size").toSize());
+    if (size.isEmpty()) m_captures.remove(source);
+    source->setLiveOutputSize(size);
+}
+
+void DocumentManager::stopLive(int id) {
+    if (auto *p = m_outputs.value(id)) {
+        p->setProperty("stopping",true);
+        p->closeWriteChannel();
+        emit liveChanged();
+    }
+}
+
+void DocumentManager::setLiveOverview(int id, bool overview) {
+    if (auto *p = m_outputs.value(id)) {
+        p->setProperty("overview",overview);
+        emit liveChanged();
+    }
+}
+
+
+void DocumentManager::setLiveFps(int id,int fps) {
+    auto *process = m_outputs.value(id);
+    if (!process || fps<1 || fps>1000) return;
+    process->setProperty("fps",fps);
+    if (auto *timer=process->findChild<QChronoTimer*>())
+        timer->setInterval(std::chrono::nanoseconds(1000000000LL/fps));
+    emit liveChanged();
+}
+
+bool DocumentManager::startLive(QQuickItem *canvas, int percent, bool overview, int fps, bool navigator) {
+    if (fps<1 || fps>1000) return false;
+    QPointer<PaintCoreClient> source = activeClient();
+    if (!source || !canvas || percent < 1 || percent > 100) return false;
+    const QSize doc(source->documentWidth(),source->documentHeight());
+    const QSize size = (doc * (percent/100.)).expandedTo(QSize(1,1));
+    if (size.width()>16384 || size.height()>16384) {
+        emit fileFailed(QStringLiteral("输出超过 D3D11 纹理尺寸，请降低输出比例"));
+        return false;
+    }
+    auto *p = new QProcess(this);
+    const int id = ++m_nextOutput;
+    m_outputs.insert(id,p);
+    const QString name = source->documentName()+QStringLiteral(" · #%1").arg(id);
+    p->setProperty("id",id);
+    p->setProperty("name",name);
+    p->setProperty("percent",percent);
+    p->setProperty("fps",fps);
+    p->setProperty("size",size);
+    p->setProperty("source",QVariant::fromValue(source.data()));
+    p->setProperty("overview",overview);
+    p->setProperty("navigator",navigator);
+    p->setProperty("stopping",false);
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("DRAWVERSE_TITLE"),QStringLiteral("drawVerseLive.exe - ")+name);
+    p->setProcessEnvironment(env);
+    connect(p,&QProcess::started,this,&DocumentManager::liveChanged);
+    auto finish = [this,p,source,id](bool failed) {
+        if (!m_outputs.remove(id)) return;
+        if (source) updateOutputSize(source);
+        emit liveChanged();
+        if (failed && !p->property("stopping").toBool())
+            emit fileFailed(QStringLiteral("直播输出失败，请检查 drawVerseLive.exe 和显卡，或降低输出比例"));
+        p->deleteLater();
+    };
+    connect(p,&QProcess::finished,this,[finish](int code,QProcess::ExitStatus status){
+        finish(code!=0 || status!=QProcess::NormalExit);
+    });
+    connect(p,&QProcess::errorOccurred,this,[finish](QProcess::ProcessError error){
+        if (error==QProcess::FailedToStart) finish(true);
+    });
+    auto &shared = m_captures[source.data()];
+    if (!shared) {
+        shared = QSharedPointer<LiveCapture>::create();
+        connect(source.data(),&QObject::destroyed,this,[this,key=source.data()]{m_captures.remove(key);});
+    }
+    shared->view=canvas;
+    auto *timer = new QChronoTimer(p);
+    connect(timer,&QChronoTimer::timeout,this,[this,p,source,id,capture=shared,doc,
+            waiting=false,lastKey=qint64(0),lastView=QRect(),lastOverview=false,lastFps=0]() mutable {
+        if (!m_outputs.contains(id) || p->property("stopping").toBool()) return;
+        if (!source || !capture->view || source->closing() ||
+            doc!=QSize(source->documentWidth(),source->documentHeight())) {
+            stopLive(id);
+            return;
+        }
+        if (p->state()!=QProcess::Running || (waiting && !p->bytesAvailable())) return;
+        if (waiting) { p->readAll(); waiting=false; }
+        const auto &base = source->frame(1);
+        if (base.isNull() || doc.isEmpty()) return;
+        auto *current = capture->view.data();
+        QRectF area = current->property("visibleDocumentRect").toRectF();
+        // Hold the last complete frame throughout non-stroke previews and their commit.
+        if (source->adjustmentActive() || source->adjustmentBusy() || source->transformActive() ||
+            source->transformBusy() || source->liquifyActive() || source->liquifyBusy() ||
+            source->layerMoveActive()) {
+            capture->sample(current,area,false);
+            return;
+        }
+        const bool editing = source->drawing() && !source->selectionTool() && !source->bucketTool()
+            && !source->eyedropperTool() && !source->moveTool();
+        if (source->drawing() && !editing) return;
+        // Never replace a live stroke with an older overview during publication.
+        if (!editing && !source->committedOverviewReady()) return;
+        capture->sample(current,area,editing);
+        if (editing && capture->visible.isNull() && capture->pending && lastKey) return;
+        const bool nav = p->property("overview").toBool();
+        if (!capture->visible.isNull()) area = capture->area;
+        QRect region = QTransform::fromScale(double(base.width())/doc.width(),
+            double(base.height())/doc.height()).mapRect(area).toAlignedRect();
+        const QImage frame = capture->compose(base,region);
+        // An empty viewport suppresses only the overlay in overview mode.
+        // Keep the actual region above for compositing live brush updates.
+        if(nav && !p->property("navigator").toBool())region=QRect();
+        if (frame.cacheKey()==lastKey && region==lastView && nav==lastOverview && lastFps==p->property("fps").toInt()) return;
+        const bool changed = frame.cacheKey()!=lastKey;
+        const QImage image = changed ? frame.convertToFormat(QImage::Format_RGBA8888_Premultiplied) : QImage();
+        if (changed && image.isNull()) { stopLive(id); return; }
+        const qint32 header[] = {image.width(),image.height(),region.x(),region.y(),region.width(),region.height(),nav,p->property("fps").toInt()};
+        if (p->write(reinterpret_cast<const char *>(header),sizeof header)!=sizeof header ||
+            (changed && p->write(reinterpret_cast<const char *>(image.constBits()),image.sizeInBytes())!=image.sizeInBytes())) {
+            stopLive(id);
+            return;
+        }
+        waiting=true;
+        lastKey=frame.cacheKey();
+        lastView=region;
+        lastOverview=nav;
+        lastFps=header[7];
+    });
+    updateOutputSize(source);
+    emit liveChanged();
+    p->start(QCoreApplication::applicationDirPath()+QStringLiteral("/drawVerseLive.exe"),
+             QStringList{QString::number(size.width()),QString::number(size.height())});
+    timer->setTimerType(Qt::PreciseTimer);
+    timer->setInterval(std::chrono::nanoseconds(1000000000LL/fps));
+    timer->start();
+    return true;
 }

@@ -64,6 +64,7 @@ CanvasItem::CanvasItem(QQuickItem *parent) : QQuickItem(parent) {
         if(m_compositionFailed && m_compositionFailureReason.contains("process/in-flight"))refresh();
     });
     setFlag(ItemHasContents); setAcceptedMouseButtons(Qt::LeftButton | Qt::MiddleButton);
+    connect(this,&CanvasItem::guideOptionsChanged,this,&CanvasItem::refreshBrushCursor);
     setCursor(Qt::CrossCursor);setAcceptHoverEvents(true);qApp->installEventFilter(this);
 #ifdef Q_OS_WIN
     if(QGuiApplication::platformName()=="windows")m_capsLock=(GetKeyState(VK_CAPITAL)&1)!=0;
@@ -76,6 +77,9 @@ CanvasItem::CanvasItem(QQuickItem *parent) : QQuickItem(parent) {
         if(tabletCursorOwner==this && m_observedWindow && m_cursorInside && isVisible() && isEnabled() && m_interactive)
             m_observedWindow->setCursor(cursor());
     });
+    m_pickRetry.setInterval(2);
+    m_pickRetry.setTimerType(Qt::PreciseTimer);
+    connect(&m_pickRetry,&QTimer::timeout,this,&CanvasItem::refreshPendingSample);
     m_poseRetry.setInterval(16);connect(&m_poseRetry,&QTimer::timeout,this,&CanvasItem::refreshBrushCursor);
     m_shortcutStateTimer.setInterval(16);
     connect(&m_shortcutStateTimer,&QTimer::timeout,this,&CanvasItem::refreshShortcutCursor);
@@ -134,9 +138,10 @@ CanvasItem::~CanvasItem() {
     setTabletWindowCursor(false);
     qApp->removeEventFilter(this);
     if (m_observedWindow) m_observedWindow->removeEventFilter(this);
-    if (m_client && !m_interactive && !m_previewPart) m_client->requestViewport(1, {}, {}, false);
+    if (m_client && m_syncPassive) m_client->setSyncOutputSize(this,{});
+    else if (m_client && !m_interactive && !m_previewPart) m_client->requestViewport(1, {}, {}, false);
     if(m_client && m_interactive && !m_previewPart)m_client->setCompositionDevice(m_compositionEpoch,false);
-    if(m_client && m_interactive && !m_previewPart)m_client->setCpuSamplingRequired(false);
+    if(m_client && m_interactive && !m_previewPart){m_client->releasePickingView();m_client->setCpuSamplingRequired(false);}
 }
 void CanvasItem::setClient(PaintCoreClient *client) {
     if (m_client == client) return;
@@ -147,8 +152,8 @@ void CanvasItem::setClient(PaintCoreClient *client) {
     stopNavigation();m_displayDocumentSize={};m_pendingDocumentSize={};m_sizeRevision=0;m_image={};m_overview={};m_residentPreview={};m_movePreparation={};m_moveWarmupPending=false;m_compositionPacket.reset();m_compositionFailed=false;m_compositionFailureReason.clear();
     emit residentPresentationChanged();
     setTabletWindowCursor(false);
-    endPicking();
-    if(m_client && m_interactive && !m_previewPart)m_client->setCpuSamplingRequired(false);
+    endPicking(true);
+    if(m_client && m_interactive && !m_previewPart){m_client->releasePickingView();m_client->setCpuSamplingRequired(false);}
     if (m_client) disconnect(m_client, nullptr, this, nullptr);
     m_poseRetry.stop();resetCursorSample();m_client = client; m_fitPending = true;
     if (client) {
@@ -173,11 +178,22 @@ void CanvasItem::setClient(PaintCoreClient *client) {
     }
     refreshBrushCursor();emit clientChanged();
 }
+void CanvasItem::setSyncActive(bool active) {
+    if (active == m_interactive) return;
+    stopNavigation();
+    m_syncPassive = !active;
+    if (active && m_client) m_client->setSyncOutputSize(this,{});
+    if (!active) resetCompositionDevice();
+    setInteractive(active);
+    requestView();
+}
+
 void CanvasItem::setInteractive(bool enabled) {
     if(!enabled){if(m_tablet)mouseUngrabEvent();resetCursorSample();cancelLayerMove("move.cancel.interactiveDisabled");endPicking();setTabletWindowCursor(false);}
     if(!enabled && m_client && m_interactive && !m_previewPart)m_client->setCpuSamplingRequired(false);
     m_interactive = enabled; setAcceptedMouseButtons(enabled ? Qt::LeftButton | Qt::MiddleButton : Qt::NoButton);
-    m_fitPending = true; refresh();refreshBrushCursor(); emit interactiveChanged(); emit viewChanged();
+    if (!m_syncPassive && !enabled) m_fitPending = true;
+    refresh();refreshBrushCursor(); emit interactiveChanged(); emit viewChanged();
 }
 QRectF CanvasItem::brushCursorRect() const {
     const qreal radius=m_client?(m_client->liquifyActive()?m_client->liquifySize()*.5:m_client->brushLibrary()->cursorSimple()?m_client->baseCursorPose().radius:m_pose.radius)*m_zoom:0;
@@ -191,6 +207,7 @@ bool CanvasItem::secondaryCursorVisible() const {
     return brushCursorVisible() && m_client && !m_client->eraser() && !m_client->smudgeTool() && !m_client->liquifyActive() && (m_client->brushLibrary()->cursorOutline() || m_client->brushLibrary()->cursorImage()) && m_client->brushLibrary()->cursorComposite() && m_pose.ready && m_pose.secondary;
 }
 bool CanvasItem::brushCursorVisible() const {
+    if(m_guideEditing)return false;
     if(m_client && !m_client->liquifyActive()){
         const auto *library=m_client->brushLibrary();
         if((!library->cursorOutline() && !library->cursorCenter() && !(library->cursorImage() && !library->cursorSimple() && !m_client->cursorTipImage().isEmpty())) || (library->cursorHoverOnly() && m_client->drawing()))return false;
@@ -199,6 +216,13 @@ bool CanvasItem::brushCursorVisible() const {
     // user can see exactly which pixel will be sampled.
     const auto shortcut=shortcutCursorModifiers();
     return m_cursorInside && !(m_client && m_client->transformActive()) && !m_capsLock && !shortcut.testFlag(Qt::AltModifier) && !shortcut.testFlag(Qt::ControlModifier) && !m_moving && m_interactive && m_client && (m_client->liquifyActive() || (!m_client->eyedropperTool() && !m_client->bucketTool() && !m_client->moveTool() && !m_client->selectionTool())) && !m_space && !spaceHeld && !m_panning && isVisible();
+}
+bool CanvasItem::spaceDown() const {
+#ifdef Q_OS_WIN
+    return (GetAsyncKeyState(VK_SPACE)&0x8000)!=0;
+#else
+    return spacePanning();
+#endif
 }
 bool CanvasItem::spacePanning() const { return m_space || spaceHeld; }
 bool CanvasItem::eyedropperCursorVisible() const {
@@ -215,8 +239,14 @@ void CanvasItem::beginPicking(QPointF local) {
 void CanvasItem::updatePicking(QPointF local) {
     m_pendingSamplePoint=documentPoint(local);m_sampleGeneration=m_client->generation();m_sampleRevision=m_client->revision();
     m_pendingSampleColor=m_client->brushColor();m_pendingSample=true;updateSamplingDemand();
-    m_cursorPosition=local;m_cursorInside=contains(local);m_sampledColor=pickColorAt(local);
-    if(m_sampledColor.isValid()){m_pendingSample=false;m_client->setBrushColor(m_sampledColor);}
+    m_cursorPosition=local;m_cursorInside=contains(local);
+    // A pending pixel read must not hide the ring between two valid samples.
+    const auto color=pickColorAt(local);
+    if(color.isValid()){
+        m_sampledColor=color;
+        m_pendingSample=false;
+        m_client->setBrushColor(color);
+    }
     if(!QRectF(0,0,m_client->documentWidth(),m_client->documentHeight()).contains(m_pendingSamplePoint))m_pendingSample=false;
     refreshBrushCursor();
 }
@@ -228,17 +258,22 @@ void CanvasItem::endPicking(bool cancel) {
     updateSamplingDemand();
 }
 void CanvasItem::updateSamplingDemand(){
-    if(m_client && m_interactive && !m_previewPart)m_client->setCpuSamplingRequired(isVisible() && (m_pendingSample || m_picking || (m_altHeld && !m_client->transformActive()) || m_client->eyedropperTool()));
+    if(!m_client || !m_interactive || m_previewPart || !isVisible() || !m_pendingSample)m_pickRetry.stop();
+    else if(!m_pickRetry.isActive())m_pickRetry.start();
+    if(!m_client || !m_interactive || m_previewPart)return;
+    if(!isVisible() || (!m_pendingSample && !m_picking))m_client->releasePickingView();
+    m_client->setCpuSamplingRequired(isVisible() && (m_pendingSample || m_picking) &&
+        (m_client->transformActive() || m_client->liquifyActive()));
 }
 void CanvasItem::refreshPendingSample(){
-    if(!m_pendingSample || !m_client)return;
+    if(!m_pendingSample || !m_client){m_pickRetry.stop();return;}
     if(m_sampleGeneration!=m_client->generation() || m_sampleRevision!=m_client->revision() || m_pendingSampleColor!=m_client->brushColor()){
         m_pendingSample=false;updateSamplingDemand();return;
     }
-    const auto color=m_client->sampleDocumentPixel(m_pendingSamplePoint.x(),m_pendingSamplePoint.y());
+    const auto color=m_client->samplePickingPixel(m_pendingSamplePoint.x(),m_pendingSamplePoint.y());
     if(!color.isValid())return;
     m_pendingSample=false;
-    if(m_picking)m_sampledColor=color;
+    if(m_picking){m_sampledColor=color;emit brushCursorChanged();}
     m_client->setBrushColor(color);updateSamplingDemand();
 }
 void CanvasItem::resetCursorSample(){m_havePoseSample=false;m_poseDirectionKnown=false;m_poseDevice.clear();}
@@ -255,6 +290,10 @@ InputSample CanvasItem::tabletSample(QTabletEvent *e,QPointF local) const {
     const auto cap=e->pointingDevice()->capabilities();if(cap.testFlag(QInputDevice::Capability::Pressure))s.capabilities|=1;else s.pressure=1;if(cap.testFlag(QInputDevice::Capability::XTilt)||cap.testFlag(QInputDevice::Capability::YTilt))s.capabilities|=2;if(cap.testFlag(QInputDevice::Capability::Rotation))s.capabilities|=4;if(cap.testFlag(QInputDevice::Capability::TangentialPressure))s.capabilities|=8;return s;
 }
 void CanvasItem::refreshBrushCursor() {
+#ifdef Q_OS_WIN
+    // Also resync after a change made in a popup or another window.
+    m_capsLock=(GetKeyState(VK_CAPITAL)&1)!=0;
+#endif
     InteractionTrace::Scope trace("refreshBrushCursor");
     m_cursorShortcutModifiers=readShortcutCursorModifiers();
     if(m_client && m_poseGeneration!=m_client->generation())resetCursorSample();
@@ -409,6 +448,7 @@ void CanvasItem::compositionFallback(QString reason,CompositionPacketPtr packet)
 }
 void CanvasItem::refresh() {
     if (!m_client) return;
+    if (m_syncPassive && !m_client->committedOverviewReady()) return;
     refreshPendingSample();
     if(m_previewPart){
         const auto next=m_client->residentPreview();
@@ -443,27 +483,42 @@ void CanvasItem::refresh() {
         if(!sizedFrame){m_image={};m_imageRegion={};}
         emit viewChanged();
     }
-    m_compositionCounters->handoffRevision=m_interactive?m_client->compositionHandoffRevision():0;
+
     m_movePreparation=m_client->movePreparation();
     m_moveWarmupPending=m_movePreparation && m_movePreparation->uploads->load()==0;
     const QRectF document(0,0,m_client->documentWidth(),m_client->documentHeight());
     if(m_interactive && m_client->frameRegion(1)==document)m_overview=m_client->frame(1);
     if(m_interactive && m_overview.isNull() && !m_viewTimer.isActive())m_viewTimer.start();
     const bool wasForward=forwardPreview();
-    m_residentPreview=m_client->residentPreview();
+    m_residentPreview=m_syncPassive?nullptr:m_client->residentPreview();
     m_residentEditing=m_client->transformActive() || m_client->liquifyActive() || m_client->layerMoveActive();
+    auto handoff=m_client->compositionHandoffRevision();
+    // GPU-only canvases may never receive a CPU frame to retire the liquify overlay.
+    if(m_residentPreview && !m_residentEditing)handoff=std::max(handoff,m_client->revision());
+    m_compositionCounters->handoffRevision=m_interactive?handoff:0;
     if(wasForward!=forwardPreview())emit residentPresentationChanged();
     if (m_fitPending) fitToView();
     update();
+    if(m_compositionPacket && m_compositionPacket->transform && window())window()->update();
 }
 void CanvasItem::requestView() {
     if(m_previewPart)return;
+    if (m_syncPassive && m_client && (!isVisible() || !window())) {
+        m_client->setSyncOutputSize(this,{});
+        return;
+    }
     if (!m_client || !m_client->ready() || !window() || width() < 1 || height() < 1) return;
     if(m_interactive)m_client->setResidentGpuPreviewAvailable(gpuDisplay());
     const QRectF document(0, 0, m_client->documentWidth(), m_client->documentHeight());
     const QRectF region = m_interactive ? prefetchedDocumentRect() : document;
     const qreal dpr = window()->devicePixelRatio();
     const QSize pixels(qCeil(region.width() * m_zoom * dpr), qCeil(region.height() * m_zoom * dpr));
+    if (m_syncPassive) {
+        const QSize full(m_client->documentWidth(),m_client->documentHeight());
+        const QSize display(qCeil(width()*dpr),qCeil(height()*dpr));
+        m_client->setSyncOutputSize(this,full.boundedTo(full.scaled(display,Qt::KeepAspectRatioByExpanding)));
+        return;
+    }
     m_client->requestViewport(m_interactive ? 0 : 1, region, pixels, !region.isEmpty());
     if(m_interactive)m_client->setCompositionDevice(m_compositionEpoch,CompositionNode::supportsWindow(window()) && !m_compositionFailed && isVisible());
     if(m_interactive)m_client->ensureOverview();
@@ -572,7 +627,7 @@ void CanvasItem::endPan() {
 }
 void CanvasItem::geometryChange(const QRectF &geometry, const QRectF &old) {
     QQuickItem::geometryChange(geometry, old);
-    if (!m_interactive || m_fitPending) fitToView();
+    if ((!m_interactive && !m_syncPassive) || m_fitPending) fitToView();
     else if(m_layoutCaptured) m_pan+=QPointF((old.width()-geometry.width())/2,(old.height()-geometry.height())/2);
     emit viewChanged(); update();
 }
@@ -603,7 +658,8 @@ QSGNode *CanvasItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     if(!node)node=new CanvasNode;
     if(node->generation!=m_generation){node->generation=m_generation;node->displayedRevision=0;}
     const bool finalResidentPacket=m_residentPreview && !m_residentEditing && m_compositionPacket &&
-        !m_compositionPacket->preview && m_compositionPacket->info.key.revision>=m_residentPreview->revision;
+        (!m_compositionPacket->preview || m_compositionPacket->adjustment) &&
+        m_compositionPacket->info.key.revision>=m_residentPreview->revision;
     const bool useComposition=m_interactive && !m_previewPart && (!m_residentPreview || finalResidentPacket) && m_compositionPacket &&
         !m_compositionFailed && m_compositionPacket->info.key.device_epoch==m_compositionEpoch &&
         m_compositionPacket->info.key.document_generation==m_generation &&
@@ -853,7 +909,7 @@ QColor CanvasItem::pickColorAt(QPointF local) const {
     // Read-only: no history entry, no revision change.
     const auto document = documentPoint(local);
     if(document.x() < 0 || document.y() < 0 || document.x() >= m_client->documentWidth() || document.y() >= m_client->documentHeight()) return {};
-    return m_client->sampleDocumentPixel(document.x(), document.y());
+    return m_client->samplePickingPixel(document.x(), document.y());
 }void CanvasItem::finishSelection(QPointF local,Qt::KeyboardModifiers modifiers) {
     if(!m_selecting) return;
     // Keep the shift constraint rather than resetting the modifiers: the release position decides
@@ -884,18 +940,39 @@ void CanvasItem::finishPolygon() {
     if(m_client && m_client->generation()==m_selectionGeneration && points.size()>=3)m_client->editSelectionPath(points,m_selectionOperation,true);
 }
 void CanvasItem::cancelSelectionDrag(){if(m_selecting){m_selecting=false;m_selectionPoints.clear();emit selectionDragChanged();}}
+bool CanvasItem::beginGuided(InputSample sample, bool ctrl) {
+    m_snapping = ctrl && m_snapEnabled && !m_client->liquifyActive();
+    if (m_snapping) emit guideBegin(sample.position);
+    return m_client->beginStroke(sample);
+}
+
+void CanvasItem::moveGuided(InputSample sample) {
+    if (m_snapping) {
+        m_projected = sample.position;
+        emit guideMove(sample.position);
+        sample.position = m_projected;
+    }
+    m_client->strokeTo(sample);
+}
+
+void CanvasItem::finishGuided() {
+    if (m_client->drawing()) m_client->endStroke();
+    m_snapping = false;
+}
+
 void CanvasItem::mousePressEvent(QMouseEvent *e) {
     if (!m_interactive || !m_client || e->source() != Qt::MouseEventNotSynthesized) { e->ignore(); return; }
     syncShortcutModifiers(e->modifiers()|shortcutModifiersFromSystem(),false);
     stopNavigation();
     forceActiveFocus(); m_last = e->position();
     m_cursorInside=contains(e->position());m_cursorPosition=e->position();setCursorSample(mouseSample(e->position(),e->buttons()),e->pointingDevice(),e->type()==QEvent::MouseButtonPress);refreshBrushCursor();
-    if (e->button() == Qt::MiddleButton || m_space || spaceHeld) { beginPan(e->position());e->accept(); return; }
+    const bool filterPan=(m_client->adjustmentActive() || m_client->liquifyActive()) && spaceDown();
+    if (e->button() == Qt::MiddleButton || spacePanning() || filterPan) { beginPan(e->position());e->accept(); return; }
     if(m_client->liquifyActive()) {
         if(e->button()==Qt::LeftButton) {m_stroke=m_client->beginStroke(mouseSample(e->position(),e->buttons()));if(m_stroke)m_liquifyTimer.start();}
         e->accept();return;
     }
-    if(e->button()==Qt::LeftButton && e->modifiers().testFlag(Qt::ControlModifier) && !m_client->transformActive() && documentRect().contains(e->position())) {
+    if(e->button()==Qt::LeftButton && !m_snapEnabled && e->modifiers().testFlag(Qt::ControlModifier) && !m_client->transformActive() && documentRect().contains(e->position())) {
         e->setAccepted(beginLayerMove(e->position(),true));return;
     }
     // Alt is the eyedropper: sample the rendered frame and adopt the colour as the foreground.
@@ -913,7 +990,7 @@ void CanvasItem::mousePressEvent(QMouseEvent *e) {
     if (!m_client->selectionTool() && !m_client->bucketTool() && !m_client->moveTool() && !m_client->transformActive()) {
         if(!m_stroke || !m_client->drawing()) {
             if(m_client->drawing())m_client->endStroke();
-            m_stroke=m_client->beginStroke(mouseSample(e->position(),e->buttons()));
+            m_stroke=beginGuided(mouseSample(e->position(),e->buttons()),e->modifiers().testFlag(Qt::ControlModifier));
         }
     }
     e->setAccepted(m_stroke || m_client->drawing());
@@ -929,7 +1006,7 @@ void CanvasItem::mouseMoveEvent(QMouseEvent *e) {
     else if(m_moving)updateLayerMove(e->position());
     else if(m_picking && !m_tablet) updatePicking(e->position());
     else if(m_selecting && !m_tablet) updateSelection(e->position(),e->modifiers());
-    else if ((m_stroke || m_client->drawing()) && !m_tablet){m_stroke=true;m_client->strokeTo(mouseSample(e->position(),e->buttons()));}
+    else if ((m_stroke || m_client->drawing()) && !m_tablet){m_stroke=true;moveGuided(mouseSample(e->position(),e->buttons()));}
     e->accept();
 }
 void CanvasItem::mouseReleaseEvent(QMouseEvent *e) {
@@ -937,7 +1014,7 @@ void CanvasItem::mouseReleaseEvent(QMouseEvent *e) {
     if(m_picking && !m_tablet && e->button()==Qt::LeftButton){updatePicking(e->position());endPicking(false);e->accept();return;}
     if(!m_panning && m_selecting && !m_tablet) finishSelection(e->position(),e->modifiers());
     if(m_moving && !m_tablet) finishLayerMove(e->position());
-    if ((m_stroke || m_client->drawing()) && !m_tablet) { m_client->strokeTo(mouseSample(e->position(), e->buttons())); m_client->endStroke(); m_stroke = false; }
+    if ((m_stroke || m_client->drawing()) && !m_tablet) { moveGuided(mouseSample(e->position(), e->buttons())); finishGuided(); m_stroke = false; }
     if(m_panning)endPan();refreshBrushCursor(); e->accept();
 }
 void CanvasItem::mouseUngrabEvent() {
@@ -945,6 +1022,7 @@ void CanvasItem::mouseUngrabEvent() {
     if(m_panning || m_stroke)stopNavigation();
     endPicking();
     if (m_client && (m_stroke || m_client->drawing())) m_client->cancelStroke();
+    m_snapping=false;
     m_stroke = false; m_tablet = false; m_panning = false; m_moving=false;if(m_selectionKind!=3)cancelSelectionDrag();refreshBrushCursor();
     if(tabletContactOwner==this)tabletContactOwner.clear();
 }
@@ -959,6 +1037,10 @@ void CanvasItem::keyPressEvent(QKeyEvent *e) {
     else if(m_selecting && m_selectionKind==3 && e->key()==Qt::Key_Backspace) {if(!m_selectionPoints.isEmpty())m_selectionPoints.removeLast();if(m_selectionPoints.isEmpty())cancelSelectionDrag();else emit selectionDragChanged();e->accept();}
     else if (e->key() == Qt::Key_Alt) {setAltHeld(true); e->accept(); }
     else if (e->key() == Qt::Key_Control) {setCtrlHeld(true); e->accept(); }
+    else if (e->key() == Qt::Key_Escape && m_client && m_client->transformActive()) {
+        if(!e->isAutoRepeat())m_client->finishTransform(false);
+        e->accept();
+    }
     else if (e->key() == Qt::Key_Escape) { if(m_moving)cancelLayerMove("move.cancel.Escape");else if(m_client && m_client->liquifyActive()){m_client->cancelStroke();m_client->finishLiquify(false);}else if(m_selecting) cancelSelectionDrag();else if (m_client) m_client->cancelStroke(); m_stroke = false; m_tablet = false; m_moving=false; e->accept(); }
     else if(m_client && m_client->moveTool() && !m_moving && e->key()>=Qt::Key_Left && e->key()<=Qt::Key_Down) {
         const int step=e->modifiers().testFlag(Qt::ShiftModifier) ? 10 : 1;
@@ -1008,9 +1090,11 @@ Qt::KeyboardModifiers CanvasItem::readShortcutCursorModifiers() const {
     return latched;
 }
 QCursor CanvasItem::effectiveCursor() const {
+    if(m_guideEditing)return Qt::ArrowCursor;
+    if(m_client && m_client->bucketBusy())return Qt::BusyCursor;
     const auto shortcut=shortcutCursorModifiers();
     if(m_space || spaceHeld || m_panning)return Qt::OpenHandCursor;
-    if(m_client && (m_client->moveTool() || shortcut.testFlag(Qt::ControlModifier) || m_moving) && !m_client->liquifyActive() && !m_client->transformActive())return Qt::SizeAllCursor;
+    if(m_client && (m_client->moveTool() || (!m_snapEnabled && shortcut.testFlag(Qt::ControlModifier)) || m_moving) && !m_client->liquifyActive() && !m_client->transformActive())return Qt::SizeAllCursor;
     if(eyedropperCursorVisible() || brushCursorVisible())return Qt::BlankCursor;
     return Qt::CrossCursor;
 }
@@ -1092,7 +1176,12 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event) {
         if(key->key()==Qt::Key_Space && !key->isAutoRepeat()) {
             auto *focused=qobject_cast<QQuickWindow*>(QGuiApplication::focusWindow());
             auto *item=focused?focused->activeFocusItem():nullptr;
-            if(event->type()==QEvent::KeyPress && item && item->flags().testFlag(QQuickItem::ItemAcceptsInputMethod))return false;
+            if(event->type()==QEvent::KeyPress && item && item->flags().testFlag(QQuickItem::ItemAcceptsInputMethod)) {
+                // Numeric filter fields cannot consume spaces. Keep normal typing in preset names.
+                constexpr int numeric=int(Qt::ImhDigitsOnly) | int(Qt::ImhFormattedNumbersOnly);
+                if(!m_client || !(m_client->adjustmentActive() || m_client->liquifyActive()) ||
+                   !(item->property("inputMethodHints").toInt() & numeric))return false;
+            }
             if(tabletCursorOwner && tabletCursorOwner!=this)return false;
             setKeySpace(event->type()==QEvent::KeyPress);setSpacePanning(event->type()==QEvent::KeyPress);applyShortcutCursor();key->accept();return true;
         }
@@ -1102,6 +1191,7 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event) {
         // Drivers can report proximity loss without a final contact release.
         // Finish the accepted samples once, then release every pen-owned gesture.
         if(m_tablet){
+            m_snapping=false;
             if(m_client && m_client->drawing())m_client->endStroke();
             m_liquifyTimer.stop();m_stroke=false;
             cancelLayerMove("move.cancel.proximityOrDeactivate");stopNavigation();cancelSelectionDrag();m_tablet=false;
@@ -1128,16 +1218,21 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event) {
     if (event->type() == QEvent::DevicePixelRatioChange) m_viewTimer.start();
 #endif
     if (!m_interactive || !m_client) return false;
-    if(event->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key()==Qt::Key_CapsLock && !static_cast<QKeyEvent*>(event)->isAutoRepeat()) {m_capsLock=!m_capsLock;refreshBrushCursor();}
+    if(event->type()==QEvent::KeyPress && static_cast<QKeyEvent*>(event)->key()==Qt::Key_CapsLock && !static_cast<QKeyEvent*>(event)->isAutoRepeat()) {
+#ifndef Q_OS_WIN
+        m_capsLock=!m_capsLock;
+#endif
+        refreshBrushCursor();}
     if(event->type()==QEvent::WindowActivate)syncShortcutModifiers(shortcutModifiersFromSystem(),false);
 #ifdef Q_OS_WIN
-    if(event->type()==QEvent::WindowActivate && QGuiApplication::platformName()=="windows"){m_capsLock=(GetKeyState(VK_CAPITAL)&1)!=0;refreshBrushCursor();}
+    if(event->type()==QEvent::WindowActivate)refreshBrushCursor();
 #endif
     if (event->type() == QEvent::WindowDeactivate) {
         cancelLayerMove("move.cancel.WindowDeactivate");
         stopNavigation();
         setTabletWindowCursor(false);
         if (m_stroke || m_client->drawing()) m_client->cancelStroke();
+        m_snapping=false;
         m_stroke = m_tablet = m_panning = m_moving = false;
         endPicking();syncShortcutModifiers(shortcutModifiersFromSystem(),false);
         setKeySpace(false);setSpacePanning(false);
@@ -1161,7 +1256,9 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event) {
     // Qt Quick may deliver tablet input to an item, whose position is item-local.
     // The global position is shared by both native-window and item delivery paths.
     const QPointF local = mapFromGlobal(e->globalPosition());
-    if(!m_tablet && !contains(local)) {
+    // Let Quick handle pen controls over the canvas. A stroke already in progress keeps its grab.
+    const bool onLiquifyBar=m_client->liquifyActive() && property("liquifyBarRect").toRectF().contains(local);
+    if(!m_tablet && (!contains(local) || onLiquifyBar || property("guideControlRect").toRectF().contains(local))) {
         if(m_cursorInside || tabletCursorOwner==this){setTabletWindowCursor(false);resetCursorSample();m_cursorInside=false;refreshBrushCursor();}
         return false;
     }
@@ -1178,7 +1275,7 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event) {
         if(m_selecting && m_selectionKind==3)updateSelection(local,e->modifiers());
         e->accept();return true; // avoid synthesized mouse hover replacing pen position
     }
-    const bool brushInput=!m_client->liquifyActive() && !m_client->selectionTool() && !m_client->bucketTool() && !m_client->moveTool() && !m_client->eyedropperTool() && !spacePanning() && !e->modifiers().testFlag(Qt::ControlModifier) && !e->modifiers().testFlag(Qt::AltModifier);
+    const bool brushInput=!m_client->liquifyActive() && !m_client->selectionTool() && !m_client->bucketTool() && !m_client->moveTool() && !m_client->eyedropperTool() && !spacePanning() && (m_snapEnabled || !e->modifiers().testFlag(Qt::ControlModifier)) && !e->modifiers().testFlag(Qt::AltModifier);
     if (!m_tablet && (event->type() != QEvent::TabletPress || !contains(local) || (!documentRect().contains(local) && !brushInput && !m_client->liquifyActive()))) return false;
     if(m_panning || spacePanning()) {
         if(event->type()==QEvent::TabletPress){beginPan(local);m_tablet=true;}
@@ -1186,7 +1283,7 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event) {
         else {m_tablet=false;endPan();}
         e->accept();return true;
     }
-    if(!m_client->liquifyActive() && ((m_pickMoving && m_moving) || (event->type()==QEvent::TabletPress && e->modifiers().testFlag(Qt::ControlModifier)))) {
+    if(!m_client->liquifyActive() && ((m_pickMoving && m_moving) || (!m_snapEnabled && event->type()==QEvent::TabletPress && e->modifiers().testFlag(Qt::ControlModifier)))) {
         if(event->type()==QEvent::TabletPress){forceActiveFocus();m_tablet=beginLayerMove(local,true);}
         else if(event->type()==QEvent::TabletMove)updateLayerMove(local);
         else if(event->type()==QEvent::TabletRelease){finishLayerMove(local);m_tablet=false;}
@@ -1224,15 +1321,15 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event) {
         forceActiveFocus();
         if(!m_stroke || !m_client->drawing()) {
             if(m_client->drawing())m_client->endStroke();
-            m_stroke=m_client->beginStroke(s);
+            m_stroke=beginGuided(s,tabletModifiers.testFlag(Qt::ControlModifier));
         }
         m_tablet=m_stroke;
         if(m_stroke && m_client->liquifyActive())m_liquifyTimer.start();
     } else if (event->type() == QEvent::TabletMove && (m_stroke || m_client->drawing())) {
         // A duplicate press must not detach the canvas from an accepted stroke.
-        m_stroke=true;m_tablet=true;m_client->strokeTo(s);
+        m_stroke=true;m_tablet=true;moveGuided(s);
     } else if (event->type() == QEvent::TabletRelease) {
-        if(m_client->drawing())m_client->endStroke();
+        finishGuided();
         m_tablet=m_stroke=false;
     }
     refreshBrushCursor();e->accept(); return true;

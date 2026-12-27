@@ -457,15 +457,28 @@ struct View<'a> {
 }
 impl View<'_> {
     fn sample(self, u: f64, v: f64) -> f32 {
+        // Exact texel centres on power-of-two textures need no interpolation.
+        if self.width.is_power_of_two() && self.height.is_power_of_two() {
+            let x = u * f64::from(self.width) - 0.5;
+            let y = v * f64::from(self.height) - 0.5;
+            if x == f64::from(x as i32) && y == f64::from(y as i32) {
+                let ix = x as i32 as u32 & (self.width - 1);
+                let iy = y as i32 as u32 & (self.height - 1);
+                return (f64::from(self.bytes[(iy * self.width + ix) as usize]) / 255.) as f32;
+            }
+        }
         let x = (u * f64::from(self.width) - 0.5).rem_euclid(f64::from(self.width));
         let y = (v * f64::from(self.height) - 0.5).rem_euclid(f64::from(self.height));
         let x = if x >= f64::from(self.width) { 0. } else { x };
         let y = if y >= f64::from(self.height) { 0. } else { y };
         let x0 = x.floor() as u32;
         let y0 = y.floor() as u32;
-        let x1 = (x0 + 1) % self.width;
-        let y1 = (y0 + 1) % self.height;
+        let x1 = if x0 + 1 == self.width { 0 } else { x0 + 1 };
+        let y1 = if y0 + 1 == self.height { 0 } else { y0 + 1 };
         let at = |x, y| f64::from(self.bytes[(y * self.width + x) as usize]) / 255.;
+        if x == f64::from(x0) && y == f64::from(y0) {
+            return at(x0, y0) as f32;
+        }
         let a = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * (x - f64::from(x0));
         let b = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * (x - f64::from(x0));
         (a + (b - a) * (y - f64::from(y0))) as f32
@@ -484,10 +497,6 @@ pub(crate) struct TextureDab<'a> {
     depth: f32,
     brightness: f32,
     contrast: f32,
-    minimum_depth: f32,
-    depth_jitter: f32,
-    depth_pressure: bool,
-    pressure: f32,
     stamp_x: f64,
     stamp_y: f64,
     invert: bool,
@@ -521,6 +530,18 @@ impl CompiledTexture {
             .clamp(0., self.resource.levels.len() as f64);
         let lower = lod.floor() as usize;
         let (w, h) = self.resource.source.dimensions();
+        let mut depth = s.depth;
+        if s.depth_pressure {
+            depth = s.minimum_depth + (depth - s.minimum_depth) * pressure;
+        }
+        if s.depth_jitter > 0. {
+            let mut hash =
+                (x.to_bits() ^ y.to_bits().rotate_left(17)).wrapping_mul(0x9e3779b97f4a7c15);
+            hash ^= hash >> 29;
+            let random = (hash as f64 / (u64::MAX as f64 + 1.)) as f32;
+            depth *= 1. - s.depth_jitter * random;
+            depth = depth.max(s.minimum_depth);
+        }
         TextureDab {
             lower: self.resource.level(lower),
             upper: self
@@ -533,13 +554,9 @@ impl CompiledTexture {
             origin_y: oy + s.offset_y,
             period_x: f64::from(w) * f64::from(s.scale),
             period_y: f64::from(h) * f64::from(s.scale),
-            depth: s.depth,
+            depth,
             brightness: s.brightness,
             contrast: s.contrast,
-            minimum_depth: s.minimum_depth,
-            depth_jitter: s.depth_jitter,
-            depth_pressure: s.depth_pressure,
-            pressure,
             stamp_x: x,
             stamp_y: y,
             invert: s.invert,
@@ -548,17 +565,76 @@ impl CompiledTexture {
     }
 }
 impl TextureDab<'_> {
+    pub(crate) fn native_burn(&self) -> Option<([u32; 2], [f64; 2], &[u8])> {
+        (self.mode == TextureMode::ColorBurn
+            && self.invert
+            && self.mix == 0.
+            && self.brightness == 0.
+            && self.contrast == 0.
+            && self.period_x == self.lower.width as f64
+            && self.period_y == self.lower.height as f64
+            && self.sine == 0.
+            && self.cosine == 1.
+            && self.lower.bytes.len() <= 2048 * 2048)
+            .then_some((
+                [self.lower.width, self.lower.height],
+                [self.origin_x, self.origin_y],
+                self.lower.bytes,
+            ))
+    }
+    pub(crate) fn paper_depth(&self) -> f32 {
+        self.depth
+    }
+    // Integer-aligned document texture: cache one repeat of the complete
+    // adjustment before pressure-dependent depth, avoiding two divisions per canvas pixel.
+    pub(crate) fn paper_repeat(&self) -> Option<([u32; 2], Vec<f32>)> {
+        let w = self.period_x as usize;
+        let h = self.period_y as usize;
+        if w == 0
+            || h == 0
+            || w.saturating_mul(h) > 2048 * 2048
+            || w as f64 != self.period_x
+            || h as f64 != self.period_y
+            || self.sine != 0.
+            || self.cosine != 1.
+        {
+            return None;
+        }
+        // Aligned paper at native resolution needs no UV divisions or interpolation.
+        // Fold brightness/contrast and inversion into one byte lookup.
+        if self.mix == 0.
+            && self.lower.width as usize == w
+            && self.lower.height as usize == h
+            && self.origin_x == 0.
+            && self.origin_y == 0.
+        {
+            let lut: [f32; 256] = std::array::from_fn(|i| self.adjust((i as f64 / 255.) as f32));
+            let pixels = self.lower.bytes.iter().map(|&v| lut[v as usize]).collect();
+            return Some(([w as u32, h as u32], pixels));
+        }
+        let mut samples = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                samples.push(self.raw_sample(x as f64 + 0.5, y as f64 + 0.5));
+            }
+        }
+        Some(([w as u32, h as u32], samples))
+    }
+
     fn raw_sample(&self, x: f64, y: f64) -> f32 {
         let x = x - self.origin_x;
         let y = y - self.origin_y;
         let u = (x * self.cosine + y * self.sine) / self.period_x;
         let v = (-x * self.sine + y * self.cosine) / self.period_y;
         let a = self.lower.sample(u, v);
-        let mut value = if self.mix == 0. {
+        let value = if self.mix == 0. {
             a
         } else {
             a + (self.upper.sample(u, v) - a) * self.mix
         };
+        self.adjust(value)
+    }
+    fn adjust(&self, mut value: f32) -> f32 {
         if self.brightness != 0. {
             value = (value + self.brightness).clamp(0., 1.);
         }
@@ -570,24 +646,9 @@ impl TextureDab<'_> {
         }
         value
     }
-    fn depth(&self) -> f32 {
-        let mut depth = self.depth;
-        if self.depth_pressure {
-            depth = self.minimum_depth + (depth - self.minimum_depth) * self.pressure;
-        }
-        if self.depth_jitter > 0. {
-            let mut hash = (self.stamp_x.to_bits() ^ self.stamp_y.to_bits().rotate_left(17))
-                .wrapping_mul(0x9e3779b97f4a7c15);
-            hash ^= hash >> 29;
-            let random = (hash as f64 / (u64::MAX as f64 + 1.)) as f32;
-            depth *= 1. - self.depth_jitter * random;
-            depth = depth.max(self.minimum_depth);
-        }
-        depth
-    }
     fn sample(&self, x: f64, y: f64) -> f32 {
         let value = self.raw_sample(x, y);
-        let depth = self.depth();
+        let depth = self.depth;
         1. - depth * (1. - value)
     }
     pub(crate) fn apply(&self, base: f32, x: f64, y: f64) -> f32 {
@@ -606,7 +667,7 @@ impl TextureDab<'_> {
         }
         if matches!(self.mode, TextureMode::Height | TextureMode::LinearHeight) {
             self.mode
-                .combine_height(base, self.raw_sample(x, y), self.depth())
+                .combine_height(base, self.raw_sample(x, y), self.depth)
         } else {
             self.mode.combine(base, self.sample(x, y))
         }
@@ -617,175 +678,5 @@ impl TextureDab<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn texture_modes_match_ps_style_coverage_combinations() {
-        let base = 0.25;
-        let texture = 0.75;
-        assert_eq!(TextureMode::Normal.combine(base, texture), base * texture);
-        assert_eq!(TextureMode::Multiply.combine(base, texture), base * texture);
-        assert_eq!(TextureMode::Darken.combine(base, texture), base);
-        assert_eq!(TextureMode::Lighten.combine(base, texture), texture);
-        assert_eq!(TextureMode::Subtract.combine(base, texture), 0.);
-        assert_eq!(TextureMode::Difference.combine(base, texture), 0.5);
-        assert_eq!(TextureMode::Screen.combine(base, texture), 0.8125);
-        assert_eq!(TextureMode::ColorBurn.combine(base, texture), 0.);
-        assert_eq!(TextureMode::ColorBurn.combine(0.75, 0.25), 0.);
-        assert_eq!(TextureMode::ColorBurn.combine(0.25, 1.), 0.25);
-        assert_eq!(TextureMode::LinearBurn.combine(0.75, 0.75), 0.5);
-        assert_eq!(TextureMode::ColorDodge.combine(0.25, 0.5), 0.5);
-        assert_eq!(TextureMode::LinearDodge.combine(0.25, 0.5), 0.75);
-        assert_eq!(TextureMode::Overlay.combine(0.25, 0.5), 0.25);
-        assert_eq!(TextureMode::SoftLight.combine(0.5, 0.5), 0.5);
-        assert_eq!(TextureMode::HardLight.combine(0.25, 0.75), 0.625);
-        assert_eq!(TextureMode::Exclusion.combine(0.5, 0.5), 0.5);
-        assert_eq!(TextureMode::HardMix.combine(0.5, 0.5), 1.);
-        assert_eq!(TextureMode::VividLight.combine(0.25, 0.25), 0.);
-        assert_eq!(TextureMode::VividLight.combine(0.75, 0.75), 1.);
-        assert_eq!(TextureMode::LinearLight.combine(0.5, 0.75), 1.);
-        assert_eq!(TextureMode::PinLight.combine(0.3, 0.75), 0.5);
-        assert_eq!(TextureMode::Divide.combine(0.5, 0.25), 1.);
-        assert_eq!(TextureMode::Height.combine_height(0.5, 0.5, 0.5), 0.);
-        assert!(
-            (TextureMode::LinearHeight.combine_height(0.5, 0.5, 0.5) - 0.970_198_04).abs() < 1e-6
-        );
-        assert_eq!(TextureMode::Height.combine_height(0.5, 0.5, 1.), 1.);
-        assert_eq!(TextureMode::LinearHeight.combine_height(0.5, 0.5, 1.), 1.);
-        let adjusted = TextureSettings::new(TextureSpace::Document, 1., 0., 1., false, 0., 0.)
-            .unwrap()
-            .with_adjustments(-0.25, 0.5)
-            .unwrap();
-        assert_eq!(adjusted.brightness(), -0.25);
-        assert_eq!(adjusted.contrast(), 0.5);
-    }
-    #[test]
-    fn periodic_seams_negative_coordinates_and_odd_mips() {
-        let resource = Arc::new(TextureResource::new(Arc::new(
-            BrushMask::new(2, 1, vec![0, 255]).unwrap(),
-        )));
-        let texture = BrushTexture::new(true, TextureSettings::default(), Some(resource))
-            .unwrap()
-            .compile()
-            .unwrap();
-        let dab = texture.dab(0., 0., 1., 0., 1.);
-        assert_eq!(dab.coverage(0.5, 0.5), 0.);
-        assert_eq!(dab.coverage(1.5, 0.5), 1.);
-        assert_eq!(dab.coverage(2.5, 0.5), 0.);
-        assert_eq!(dab.coverage(-0.5, 0.5), 1.);
-        assert!((dab.coverage(0., 0.) - 0.5).abs() < 1e-6);
-        let resource = Arc::new(TextureResource::new(Arc::new(
-            BrushMask::new(3, 1, vec![0, 0, 255]).unwrap(),
-        )));
-        let settings =
-            TextureSettings::new(TextureSpace::Document, 0.01, 0., 1., false, 0., 0.).unwrap();
-        let texture = BrushTexture::new(true, settings, Some(resource))
-            .unwrap()
-            .compile()
-            .unwrap();
-        assert!((texture.dab(0., 0., 1., 0., 1.).coverage(0.5, 0.5) - 1. / 3.).abs() < 1. / 255.);
-    }
-    #[test]
-    fn brightness_and_contrast_adjust_sampled_coverage_before_invert_and_depth() {
-        let resource = Arc::new(TextureResource::new(Arc::new(
-            BrushMask::new(1, 1, vec![128]).unwrap(),
-        )));
-        for (brightness, contrast, expected) in [
-            (0., 0., 128. / 255.),
-            (0.25, 0., 128. / 255. + 0.25),
-            (-0.25, 0., 128. / 255. - 0.25),
-            (0., 0.5, (128. / 255. - 0.5) * 1.5 + 0.5),
-        ] {
-            let settings = TextureSettings::new(TextureSpace::Document, 1., 0., 1., false, 0., 0.)
-                .unwrap()
-                .with_adjustments(brightness, contrast)
-                .unwrap();
-            let texture = BrushTexture::new(true, settings, Some(resource.clone()))
-                .unwrap()
-                .compile()
-                .unwrap();
-            assert!((texture.dab(0., 0., 1., 0., 1.).coverage(0.5, 0.5) - expected).abs() < 1e-6);
-        }
-    }
-    #[test]
-    fn dissolve_mode_dithers_coverage_deterministically() {
-        let resource = Arc::new(TextureResource::new(Arc::new(
-            BrushMask::new(2, 1, vec![255, 254]).unwrap(),
-        )));
-        let settings = TextureSettings::default().with_mode(TextureMode::Dissolve);
-        let texture = BrushTexture::new(true, settings, Some(resource))
-            .unwrap()
-            .compile()
-            .unwrap();
-        let dab = texture.dab(0., 0., 1., 0., 1.);
-        let mut ones = 0;
-        for i in 0..10_000 {
-            let value = dab.apply(0.5, f64::from(i) + 0.5, 0.5);
-            assert!(value == 0. || value == 1.);
-            ones += usize::from(value == 1.);
-        }
-        assert!((0.45..=0.55).contains(&(ones as f32 / 10_000.)));
-        assert_eq!(dab.apply(0., 0.5, 0.5), 0.);
-        assert_eq!(dab.apply(1., 0.5, 0.5), 1.);
-        assert_eq!(dab.apply(0.5, 123.5, 45.5), dab.apply(0.5, 123.5, 45.5));
-    }
-    #[test]
-    fn texture_depth_pressure_respects_minimum_depth() {
-        let resource = Arc::new(TextureResource::new(Arc::new(
-            BrushMask::new(1, 1, vec![0]).unwrap(),
-        )));
-        let settings = TextureSettings::new(TextureSpace::Document, 1., 0., 1., false, 0., 0.)
-            .unwrap()
-            .with_depth_dynamics(0.2, 0., true)
-            .unwrap();
-        let texture = BrushTexture::new(true, settings, Some(resource))
-            .unwrap()
-            .compile()
-            .unwrap();
-        assert!((texture.dab(0., 0., 0., 0., 1.).coverage(0.5, 0.5) - 0.8).abs() < 1e-6);
-        assert!((texture.dab(0., 0., 0.5, 0., 1.).coverage(0.5, 0.5) - 0.4).abs() < 1e-6);
-        assert!((texture.dab(0., 0., 1., 0., 1.).coverage(0.5, 0.5) - 0.).abs() < 1e-6);
-    }
-    #[test]
-    fn roundoff_and_invalid_settings_do_not_escape_resource() {
-        let source = Arc::new(BrushMask::new(2, 1, vec![0, 255]).unwrap());
-        let resource = Arc::new(TextureResource::new(source));
-        let settings = TextureSettings::new(
-            TextureSpace::Document,
-            1.,
-            0.,
-            1.,
-            false,
-            f64::EPSILON / 2.,
-            0.,
-        )
-        .unwrap();
-        let texture = BrushTexture::new(true, settings, Some(resource))
-            .unwrap()
-            .compile()
-            .unwrap();
-        assert!(texture.dab(0., 0., 1., 0., 1.).coverage(0.5, 0.5) < 1e-6);
-        assert!(BrushTexture::new(true, TextureSettings::default(), None).is_err());
-        for bad in [f32::NAN, f32::INFINITY, -1.] {
-            assert!(
-                TextureSettings::new(TextureSpace::Document, bad, 0., 1., false, 0., 0.).is_err()
-            );
-            assert!(TextureSettings::new(
-                TextureSpace::Tip,
-                1.,
-                if bad.is_finite() { 181. } else { bad },
-                1.,
-                false,
-                0.,
-                0.
-            )
-            .is_err());
-            assert!(TextureSettings::new(TextureSpace::Tip, 1., 0., bad, false, 0., 0.).is_err());
-        }
-        assert!(TextureSettings::new(TextureSpace::Tip, 1., 0., 1., false, f64::NAN, 0.).is_err());
-        assert!(TextureSettings::new(TextureSpace::Tip, 1., 181., 1., false, 0., 0.).is_err());
-        assert!(
-            TextureSettings::new(TextureSpace::Tip, 1., 0., 1., false, 1_000_001., 0.).is_err()
-        );
-    }
-}
+#[path = "tests/brush_texture_tests.rs"]
+mod tests;

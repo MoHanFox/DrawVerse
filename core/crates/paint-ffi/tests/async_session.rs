@@ -2809,7 +2809,7 @@ fn layer_rename_abi_copies_utf8_and_preserves_undo() {
         kind: PAINT_COMMAND_UNDO,
         ..dto!(PaintCommand)
     }));
-    assert_eq!(read_name(undone.publication), "Layer 1");
+    assert_eq!(read_name(undone.publication), "背景");
     let redone = h.wait(h.submit(PaintCommand {
         kind: PAINT_COMMAND_REDO,
         ..dto!(PaintCommand)

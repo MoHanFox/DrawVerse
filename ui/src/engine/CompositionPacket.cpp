@@ -1,16 +1,21 @@
 #include "CompositionPacket.h"
 #include <QElapsedTimer>
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+extern "C" PaintStatus dv_qt_pin_tile(PaintCore*,PaintSession*,const PaintCompositionKey*,uint32_t,const uint8_t**,const void**);
+extern "C" void dv_qt_release_tile(const void*);
+#endif
 #include <QScopeGuard>
 #include <algorithm>
 #include <cmath>
 
 namespace {
 std::atomic<quint64> sourceBytes{0},geometryBytes{0};
-constexpr quint64 geometryCharge=512*1024,geometryLimit=32*1024*1024;
+constexpr quint64 geometryCharge=512*1024;
 template<class T> T dto(){T value{};value.struct_size=sizeof(T);return value;}
 }
 CompositionTransform::~CompositionTransform(){geometryBytes.fetch_sub(geometryCharge);}
 std::shared_ptr<CompositionTransform> CompositionTransform::allocate(){
+    const auto geometryLimit=std::max(geometryCharge,CompositionBudget::memoryBytes.load()/8);
     auto bytes=geometryBytes.load();
     do {if(bytes>geometryLimit-geometryCharge)return {};}
     while(!geometryBytes.compare_exchange_weak(bytes,bytes+geometryCharge));
@@ -18,7 +23,12 @@ std::shared_ptr<CompositionTransform> CompositionTransform::allocate(){
     try {auto value=std::make_shared<CompositionTransform>();undo.dismiss();return value;}
     catch(const std::bad_alloc &){return {};}
 }
-CompositionTileData::~CompositionTileData(){sourceBytes.fetch_sub(65536);}
+CompositionTileData::~CompositionTileData(){
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+    if(pixelOwner)dv_qt_release_tile(pixelOwner);
+#endif
+    sourceBytes.fetch_sub(65536);
+}
 std::shared_ptr<CompositionTileData> CompositionTileData::allocate(){
     auto bytes=sourceBytes.load();
     do {if(bytes+65536>CompositionBudget::transportLimit())return {};}
@@ -26,7 +36,10 @@ std::shared_ptr<CompositionTileData> CompositionTileData::allocate(){
     auto undo=qScopeGuard([]{sourceBytes.fetch_sub(65536);});
     try {
         auto result=std::make_shared<CompositionTileData>();undo.dismiss();
-        result->bytes=QByteArray(65536,Qt::Uninitialized);return result;
+#if Q_BYTE_ORDER != Q_LITTLE_ENDIAN
+        result->bytes=QByteArray(65536,Qt::Uninitialized);
+#endif
+        return result;
     }catch(const std::bad_alloc &){return {};}
 }
 CompositionReader::~CompositionReader(){reset(m_core,m_session);}
@@ -37,6 +50,7 @@ void CompositionReader::reset(PaintCore *core,PaintSession *session,bool keepSou
 }
 CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *session,const PaintSessionInfo &state,
                                             const CompositionViewRequest &view,QString &fallback){
+    m_retryRequested=false;
     if(!view.enabled || view.generation!=state.document_generation){
         const bool retain=view.retainSources && m_epoch==view.epoch && m_generation==view.generation && view.generation==state.document_generation;
         reset(core,session,retain);
@@ -64,32 +78,29 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
            quint64(view.pixels.width())*view.pixels.height()>CompositionBudget::viewPixels()){
             fallback=QStringLiteral("CPU: composition extent/LOD budget");return {};
         }
-        auto request=dto<PaintCompositionRequest>();request.version=1;request.features=PAINT_COMPOSITION_NORMAL|PAINT_COMPOSITION_SELF_MASK|PAINT_COMPOSITION_LINEAR_RGBA32F|PAINT_COMPOSITION_FIXED_MASK|PAINT_COMPOSITION_BLEND_MODES|PAINT_COMPOSITION_GROUPS|PAINT_COMPOSITION_DISSOLVE|PAINT_COMPOSITION_CLIPPING;
+        auto request=dto<PaintCompositionRequest>();request.version=1;request.features=PAINT_COMPOSITION_NORMAL|PAINT_COMPOSITION_SELF_MASK|PAINT_COMPOSITION_LINEAR_RGBA32F|PAINT_COMPOSITION_FIXED_MASK|PAINT_COMPOSITION_BLEND_MODES|PAINT_COMPOSITION_GROUPS|PAINT_COMPOSITION_DISSOLVE|PAINT_COMPOSITION_CLIPPING|PAINT_COMPOSITION_ADVANCED;
         request.viewport=dto<PaintViewport>();request.viewport.enabled=1;request.viewport.document_generation=view.generation;
         request.viewport.x=view.region.x();request.viewport.y=view.region.y();request.viewport.width=view.region.width();request.viewport.height=view.region.height();
         request.viewport.pixel_width=quint32(view.pixels.width());request.viewport.pixel_height=quint32(view.pixels.height());
         auto caps=dto<PaintCompositionCapabilities>();
         if(paint_core_composition_capabilities(core,1,&caps)==PAINT_OK)
-            request.features|=caps.features & PAINT_COMPOSITION_LATEST_SNAPSHOT;
+            request.features|=caps.features & (PAINT_COMPOSITION_LATEST_SNAPSHOT|PAINT_COMPOSITION_FILTERS);
         request.revision=state.revision;request.request_id=++m_next;request.device_epoch=view.epoch;
-        request.max_nodes=64;request.max_tiles=std::min<quint32>(CompositionBudget::maxTiles,caps.max_tiles);
+        request.max_nodes=m_maxNodes=caps.max_nodes;request.max_tiles=std::min<quint32>(CompositionBudget::maxTiles,caps.max_tiles);
         request.max_pinned_bytes=std::min<quint64>(CompositionBudget::planPinLimit(),caps.max_pinned_bytes);
         request.max_metadata_bytes=std::min<quint64>(128ull*1024*1024,caps.max_metadata_bytes);
         const auto status=qEnvironmentVariable("DRAWVERSE_COMPOSITION_FAIL")=="busy"?PAINT_BUSY:paint_session_request_composition(core,session,&request,&m_lease);
         if(status==PAINT_BUSY || status==PAINT_CANCELLED){
             // A concurrent edit invalidates the requested snapshot, not GPU support.
             // Keep the current presentation and retry even at the same revision.
-            m_attemptRevision=~quint64(0);return {};
+            m_retryRequested=true;m_attemptRevision=~quint64(0);return {};
         }
         if(status!=PAINT_OK){fallback=QStringLiteral("CPU: composition request %1").arg(status);return {};}
-        // Discard expired identities from abandoned/retired plans. With the
-        // transport's two-plan cache bound, retain live hits without pinning pixels.
-        for(auto it=m_cache.begin();it!=m_cache.end();)if(it.value().expired())it=m_cache.erase(it);else ++it;
         m_packet=std::make_shared<CompositionPacket>();m_packet->region=view.region;m_packet->pixels=view.pixels;m_packet->lod=lod;
     }
     auto abandon=[&](PaintStatus status){
         paint_session_release_composition(core,session,m_lease);m_lease=0;m_packet.reset();
-        if(status==PAINT_BUSY || status==PAINT_CANCELLED){m_attemptRevision=~quint64(0);return CompositionPacketPtr{};}
+        if(status==PAINT_BUSY || status==PAINT_CANCELLED){m_retryRequested=true;m_attemptRevision=~quint64(0);return CompositionPacketPtr{};}
         fallback=QStringLiteral("CPU: composition transport %1").arg(status);
         return CompositionPacketPtr{};
     };
@@ -99,34 +110,57 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         if(status!=PAINT_OK)return abandon(status);
         if(info.state==PAINT_COMPOSITION_PENDING)return {};
         if(info.state!=PAINT_COMPOSITION_READY)return abandon(info.status);
-        if(info.node_count>quint32(64) || info.tile_count>quint32(CompositionBudget::maxTiles))return abandon(PAINT_LIMIT_EXCEEDED);
+        if(info.node_count>m_maxNodes || info.tile_count>quint32(CompositionBudget::maxTiles))return abandon(PAINT_LIMIT_EXCEEDED);
         m_packet->info=info;
         for(quint32 i=0;i<info.node_count;++i){
             auto node=dto<PaintCompositionNode>();const auto result=paint_session_composition_node(core,session,&info.key,i,&node);
             if(result!=PAINT_OK)return abandon(result);m_packet->nodes.append(node);
+            if(node.reserved & PAINT_COMPOSITION_NODE_FILTER){
+                if(!(info.required_features & PAINT_COMPOSITION_FILTERS))return abandon(PAINT_UNSUPPORTED);
+                auto settings=std::make_unique<PaintAdjustment>();
+                settings->struct_size=sizeof(PaintAdjustment);
+                const auto read=paint_session_composition_filter(core,session,&info.key,i,settings.get());
+                if(read!=PAINT_OK)return abandon(read);
+                auto filter=std::make_shared<CompositionAdjustment>();
+                filter->node=int(i);
+                filter->kind=settings->kind==2?1:settings->kind<2?0:int(settings->kind);
+                std::copy_n(settings->parameters,4,filter->parameters.begin());
+                if(filter->kind!=1)
+                    filter->lut=QByteArray(reinterpret_cast<const char*>(settings->lut),sizeof(settings->lut));
+                filter->neutral=filter->kind>=11 && filter->parameters[0]==0;
+                m_packet->filters.insert(node.layer_id,std::move(filter));
+            }
+            if(info.required_features & PAINT_COMPOSITION_ADVANCED){
+                std::array<quint32,9> words{};
+                const auto read=paint_session_composition_ranges(core,session,&info.key,i,words.data());
+                if(read!=PAINT_OK)return abandon(read);
+                m_packet->ranges.append(words);
+            }
         }
-        if(info.required_features & (PAINT_COMPOSITION_GROUPS|PAINT_COMPOSITION_DISSOLVE|PAINT_COMPOSITION_CLIPPING)){
+        if(info.required_features & (PAINT_COMPOSITION_FILTERS|PAINT_COMPOSITION_GROUPS|PAINT_COMPOSITION_DISSOLVE|PAINT_COMPOSITION_CLIPPING)){
             const auto count=info.reserved[0],surfaces=info.reserved[1]>>32;const auto output=quint32(info.reserved[1]);
-            if(!count || count>quint64(info.node_count)*(info.required_features & PAINT_COMPOSITION_CLIPPING?16:4)+1 || surfaces<2 || surfaces>quint64(info.required_features & PAINT_COMPOSITION_CLIPPING?85:34) || output>1)return abandon(PAINT_LIMIT_EXCEEDED);
+            const bool advanced=info.required_features & PAINT_COMPOSITION_ADVANCED;
+            if(!count || count>quint64(info.node_count)*(advanced || (info.required_features & PAINT_COMPOSITION_CLIPPING)?16:4)+1 || surfaces<2 || surfaces>quint64(advanced || (info.required_features & PAINT_COMPOSITION_CLIPPING)?85:34) || output>1)return abandon(PAINT_LIMIT_EXCEEDED);
             m_packet->surfaceCount=int(surfaces);m_packet->outputSurface=int(output);
             QVector<bool> initialized(int(surfaces),false);
             for(quint32 i=0;i<quint32(count);++i){
                 auto op=dto<PaintCompositionOperation>();const auto result=paint_session_composition_operation(core,session,&info.key,i,&op);
                 if(result!=PAINT_OK)return abandon(result);
-                if(op.kind>PAINT_COMPOSITION_APPLY_PREPARED || op.node_index>=info.node_count || op.output>=surfaces ||
+                if(op.kind>quint32(advanced?PAINT_COMPOSITION_PUNCH:PAINT_COMPOSITION_APPLY_PREPARED) || op.node_index>=info.node_count || op.output>=surfaces ||
                    op.source>=surfaces || op.backdrop>=surfaces ||
                    (op.reserved[0] && !(info.required_features & PAINT_COMPOSITION_DISSOLVE)) ||
-                   (op.kind>=PAINT_COMPOSITION_MASKED_RASTER && !(info.required_features & PAINT_COMPOSITION_CLIPPING)))return abandon(PAINT_UNSUPPORTED);
+                   (op.kind>=PAINT_COMPOSITION_MASKED_RASTER && op.kind<=PAINT_COMPOSITION_APPLY_PREPARED && !(info.required_features & PAINT_COMPOSITION_CLIPPING)))return abandon(PAINT_UNSUPPORTED);
                 const bool readsBack=op.kind!=PAINT_COMPOSITION_CLEAR && op.kind!=PAINT_COMPOSITION_MASKED_RASTER && op.kind!=PAINT_COMPOSITION_MASK_SURFACE;
-                const bool readsSource=op.kind==PAINT_COMPOSITION_BLEND_SURFACE || op.kind==PAINT_COMPOSITION_INFLUENCE ||
+                const bool readsSource=op.kind>=PAINT_COMPOSITION_HOLE_SURFACE || op.kind==PAINT_COMPOSITION_BLEND_SURFACE || op.kind==PAINT_COMPOSITION_INFLUENCE ||
                     op.kind==PAINT_COMPOSITION_MASK_SURFACE || op.kind==PAINT_COMPOSITION_CLIP_SURFACE ||
                     op.kind==PAINT_COMPOSITION_CLIP_INFLUENCE || op.kind==PAINT_COMPOSITION_APPLY_PREPARED;
                 if(readsBack && (!initialized[int(op.backdrop)] || op.output==op.backdrop))return abandon(PAINT_UNSUPPORTED);
                 if(readsSource && (!initialized[int(op.source)] || op.output==op.source))return abandon(PAINT_UNSUPPORTED);
                 if(op.reserved[1]){
                     const auto coverage=op.reserved[1]-1;
-                    if(!(info.required_features & PAINT_COMPOSITION_CLIPPING) || coverage>=surfaces || !initialized[int(coverage)] || coverage==op.output ||
-                       (op.kind!=PAINT_COMPOSITION_CLIP_RASTER && op.kind!=PAINT_COMPOSITION_CLIP_SURFACE && op.kind!=PAINT_COMPOSITION_CLIP_INFLUENCE))return abandon(PAINT_UNSUPPORTED);
+                    const bool entry=advanced && (op.kind==PAINT_COMPOSITION_DRAW_RASTER || op.kind==PAINT_COMPOSITION_BLEND_SURFACE || op.kind==PAINT_COMPOSITION_APPLY_PREPARED);
+                    if((!entry && !(info.required_features & PAINT_COMPOSITION_CLIPPING)) || coverage>=surfaces || !initialized[int(coverage)] || coverage==op.output ||
+                       (!entry && op.kind!=PAINT_COMPOSITION_CLIP_RASTER && op.kind!=PAINT_COMPOSITION_CLIP_SURFACE && op.kind!=PAINT_COMPOSITION_CLIP_INFLUENCE))return abandon(PAINT_UNSUPPORTED);
                 }
                 const auto kind=m_packet->nodes[int(op.node_index)].kind;
                 if(((op.kind==PAINT_COMPOSITION_DRAW_RASTER || op.kind==PAINT_COMPOSITION_MASKED_RASTER || op.kind==PAINT_COMPOSITION_CLIP_RASTER) && kind!=PAINT_COMPOSITION_RASTER) ||
@@ -136,27 +170,43 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
             }
             if(!initialized[int(output)])return abandon(PAINT_UNSUPPORTED);
         }else if(info.reserved[0] || info.reserved[1])return abandon(PAINT_UNSUPPORTED);
-        for(quint32 i=0;i<info.tile_count;++i){
-            auto tile=dto<PaintCompositionTile>();const auto result=paint_session_composition_tile(core,session,&info.key,i,&tile);
+        if(m_cache.size()>std::max<qsizetype>(2048,qsizetype(info.tile_count)*3)){
+            for(auto it=m_cache.begin();it!=m_cache.end();)if(it.value().expired())it=m_cache.erase(it);else ++it;
+        }
+        m_packet->tiles.resize(info.tile_count);
+        for(quint32 i=0;i<info.tile_count;){
+            const auto count=std::min<quint32>(4096,info.tile_count-i);
+            const auto result=paint_session_composition_tiles(core,session,&info.key,i,count,sizeof(PaintCompositionTile),m_packet->tiles.data()+i);
             if(result!=PAINT_OK)return abandon(result);
-            if(tile.required_bytes!=65536 || tile.format!=4)return abandon(PAINT_UNSUPPORTED);
-            m_packet->tiles.append(tile);
+            i+=count;
         }
         m_packet->data.reserve(info.tile_count);
     }
     QElapsedTimer elapsed;elapsed.start();int reads=0;
     while(m_packet->data.size()<m_packet->tiles.size()){
         const auto index=m_packet->data.size();const auto identity=m_packet->tiles[index].content_id;
-        auto data=m_cache.value(identity).lock();
+        const auto &tile=m_packet->tiles.at(index);
+        if(tile.required_bytes!=65536 || tile.format!=4)return abandon(PAINT_UNSUPPORTED);
+        const auto *prev=m_recent.isEmpty()?nullptr:m_recent.constLast().get();
+        auto data=prev && index<prev->tiles.size() && prev->tiles[index].content_id==identity
+            ?prev->data[index]:m_cache.value(identity).lock();
         if(!data){
             auto mutableData=CompositionTileData::allocate();
             if(!mutableData){m_recent.clear();mutableData=CompositionTileData::allocate();}
             if(!mutableData)return abandon(PAINT_LIMIT_EXCEEDED);
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+            const uint8_t *pixels=nullptr;
+            const auto status=dv_qt_pin_tile(core,session,&m_packet->info.key,quint32(index),&pixels,&mutableData->pixelOwner);
+            if(status!=PAINT_OK)return abandon(status);
+            // CompositionNode retains the owning tile in its per-frame staging list.
+            mutableData->bytes=QByteArray::fromRawData(reinterpret_cast<const char*>(pixels),65536);
+#else
             uint64_t required=0;
             const auto status=paint_session_read_composition_tile(core,session,&m_packet->info.key,quint32(index),
                 reinterpret_cast<uint8_t*>(mutableData->bytes.data()),65536,&required);
             if(status!=PAINT_OK)return abandon(status);
             if(required!=65536)return abandon(PAINT_INTERNAL_ERROR);
+#endif
             ++m_packet->transportReadTiles;
             data=std::move(mutableData);
             // Keep weak identities for both bounded plans while reading a replacement.
@@ -164,7 +214,7 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
             m_cache.insert(identity,data);++reads;
         }
         m_packet->data.append(std::move(data));
-        if(reads>=128 || elapsed.elapsed()>=4)return {};
+        if((!state.stroke_active && reads>=128) || elapsed.elapsed()>=4)return {};
     }
     m_attemptRevision=m_packet->info.key.revision;
     auto result=CompositionPacketPtr(std::move(m_packet));paint_session_release_composition(core,session,m_lease);m_lease=0;
@@ -174,8 +224,5 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         m_recent.last()=result;
     else m_recent.append(result);
     while(m_recent.size()>2)m_recent.removeFirst();
-    m_cache.clear();
-    for(const auto &recent:m_recent)for(int i=0;i<recent->tiles.size();++i)
-        m_cache.insert(recent->tiles[i].content_id,recent->data[i]);
     fallback.clear();return result;
 }

@@ -15,7 +15,7 @@ pub const PAINT_INTERNAL_ERROR: PaintStatus = 9;
 pub const PAINT_BUFFER_TOO_SMALL: PaintStatus = 10;
 
 pub const PAINT_ABI_MAJOR: u32 = 1;
-pub const PAINT_ABI_MINOR: u32 = 97;
+pub const PAINT_ABI_MINOR: u32 = 105;
 
 #[path = "api_composition.rs"]
 mod composition;
@@ -218,6 +218,7 @@ pub const PAINT_LAYER_ACTION_CLEAR_SELECTED_PIXELS: u32 = 4;
 pub const PAINT_LAYER_ACTION_COPY_SELECTED_PIXELS: u32 = 5;
 pub const PAINT_LAYER_ACTION_CUT: u32 = 6;
 pub const PAINT_LAYER_ACTION_CUT_SELECTED_PIXELS: u32 = 7;
+pub const PAINT_LAYER_ACTION_TEXT: u32 = 8;
 pub const PAINT_HISTORY_DUPLICATE_LAYERS: u32 = 27;
 pub const PAINT_HISTORY_PASTE_LAYERS: u32 = 28;
 pub const PAINT_HISTORY_MERGE_LAYERS: u32 = 29;
@@ -339,6 +340,8 @@ pub const PAINT_FILE_PNG: u32 = 1;
 pub const PAINT_FILE_JPEG: u32 = 2;
 pub const PAINT_FILE_WEBP: u32 = 3;
 pub const PAINT_FILE_OPENRASTER: u32 = 4;
+// OpenRaster encoding, without marking the working document as saved.
+pub const PAINT_FILE_DVS_COPY: u32 = 5;
 pub const PAINT_FILE_QUEUED: u32 = 1;
 pub const PAINT_FILE_RUNNING: u32 = 2;
 pub const PAINT_FILE_SUCCEEDED: u32 = 3;
@@ -1086,6 +1089,16 @@ pub const PAINT_HISTORY_COPY_SELECTION_LAYER: u32 = 50;
 pub const PAINT_HISTORY_CUT_SELECTION_LAYER: u32 = 51;
 pub const PAINT_HISTORY_FILL_SELECTION: u32 = 52;
 pub const PAINT_HISTORY_STROKE_SELECTION: u32 = 53;
+pub const PAINT_HISTORY_GAUSSIAN_BLUR: u32 = 54;
+pub const PAINT_HISTORY_RADIAL_BLUR: u32 = 56;
+pub const PAINT_HISTORY_BOX_BLUR: u32 = 57;
+pub const PAINT_HISTORY_SHARPEN: u32 = 58;
+pub const PAINT_HISTORY_NOISE: u32 = 59;
+pub const PAINT_HISTORY_PIXELATE: u32 = 60;
+pub const PAINT_HISTORY_FIND_EDGES: u32 = 61;
+pub const PAINT_HISTORY_TEXT_LAYER: u32 = 62;
+pub const PAINT_HISTORY_COLOR_BALANCE: u32 = 63;
+pub const PAINT_HISTORY_BLACK_WHITE: u32 = 64;
 
 /// ABI1.93: integer canvas bounds, metadata DPI, destructive crop flag and linear straight fill.
 #[repr(C)]

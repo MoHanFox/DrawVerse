@@ -5,7 +5,7 @@ import "../theme"
 TextField {
     implicitHeight: 20
     color: Theme.text
-    font.pixelSize: 9
+    font.pixelSize:Theme.controlSize
     selectByMouse: true
     horizontalAlignment: Text.AlignRight
     leftPadding: 3; rightPadding: 3; topPadding: 0; bottomPadding: 0

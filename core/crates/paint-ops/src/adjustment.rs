@@ -49,25 +49,29 @@ impl AdjustmentOp {
         Ok(())
     }
     pub fn pixel(&self, p: Rgba) -> Rgba {
+        Self::pixel_with(self.kind, self.parameters, &self.lut, p)
+    }
+    /// Use a previously validated table without cloning its 4097 rows per pixel.
+    pub fn pixel_with(kind: u32, parameters: Rgba, lut: &[Rgba], p: Rgba) -> Rgba {
         if p[3] == 0. {
             return p;
         }
         let mut c = [0, 1, 2].map(|i| encode(p[i] / p[3]).clamp(0., 1.));
-        if self.kind == 0 {
+        if kind == 0 {
             c = std::array::from_fn(|i| {
                 let x = c[i] * 4096.;
                 let a = (x.floor() as usize).min(4095);
                 let t = x - a as f32;
-                self.lut[a][i] * (1. - t) + self.lut[a + 1][i] * t
+                lut[a][i] * (1. - t) + lut[a + 1][i] * t
             });
         } else {
             let original_lightness =
                 (c.into_iter().fold(0., f32::max) + c.into_iter().fold(1., f32::min)) * 0.5;
             c = c.map(|v| {
-                if self.parameters[2] < 0. {
-                    v * (1. + self.parameters[2])
+                if parameters[2] < 0. {
+                    v * (1. + parameters[2])
                 } else {
-                    v + (1. - v) * self.parameters[2]
+                    v + (1. - v) * parameters[2]
                 }
             });
             let max = c.into_iter().fold(0., f32::max);
@@ -88,20 +92,20 @@ impl AdjustmentOp {
             } else {
                 d / (1. - (2. * l - 1.).abs()).max(1e-10)
             };
-            h = (h + self.parameters[0]).rem_euclid(1.);
-            let mut s = if self.parameters[1] > 0. {
-                s / (1. - self.parameters[1]).max(1. / 512.)
+            h = (h + parameters[0]).rem_euclid(1.);
+            let mut s = if parameters[1] > 0. {
+                s / (1. - parameters[1]).max(1. / 512.)
             } else {
-                s * (1. + self.parameters[1])
+                s * (1. + parameters[1])
             }
             .clamp(0., 1.);
-            if self.parameters[3] == 1. {
-                h = self.parameters[0].rem_euclid(1.);
-                s = self.parameters[1].abs();
-                l = if self.parameters[2] < 0. {
-                    original_lightness * (1. + self.parameters[2])
+            if parameters[3] == 1. {
+                h = parameters[0].rem_euclid(1.);
+                s = parameters[1].abs();
+                l = if parameters[2] < 0. {
+                    original_lightness * (1. + parameters[2])
                 } else {
-                    original_lightness + (1. - original_lightness) * self.parameters[2]
+                    original_lightness + (1. - original_lightness) * parameters[2]
                 };
             }
             let chroma = (1. - (2. * l - 1.).abs()) * s;
@@ -141,35 +145,5 @@ impl AdjustmentOp {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn known_hue_gray_and_alpha_results() {
-        let mut op = AdjustmentOp {
-            pixels: vec![],
-            kind: 1,
-            parameters: [1. / 3., 0., 0., 0.],
-            lut: vec![[0.; 4]; 4097],
-        };
-        let green = op.pixel([0.5, 0., 0., 0.5]);
-        assert!(
-            green[0] < 1e-6 && (green[1] - 0.5).abs() < 1e-6 && green[2] < 1e-6 && green[3] == 0.5
-        );
-        op.parameters = [0., -1., 0., 0.];
-        let gray = op.pixel([1., 0., 0., 1.]);
-        assert!((gray[0] - decode(0.5)).abs() < 1e-6);
-        assert_eq!(gray[0], gray[1]);
-        assert_eq!(gray[1], gray[2]);
-        op.parameters = [1. / 3., 1., 0., 1.];
-        let tinted = op.pixel([0.5, 0., 0., 0.5]);
-        assert!(tinted[0] < 1e-6 && (tinted[1] - 0.5).abs() < 1e-6 && tinted[2] < 1e-6);
-        op.parameters = [0.7, 0., 0., 1.];
-        let gray = op.pixel([0.5, 0., 0., 0.5]);
-        assert_eq!(gray[0], gray[1]);
-        assert_eq!(gray[1], gray[2]);
-        op.parameters = [0., 1., 1., 0.];
-        assert_eq!(op.pixel([0., 0., 0., 0.]), [0.; 4]);
-        let white = op.pixel([0.1, 0.2, 0.3, 0.5]);
-        assert_eq!(white, [0.5; 4]);
-    }
-}
+#[path = "tests/adjustment_tests.rs"]
+mod tests;

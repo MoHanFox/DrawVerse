@@ -114,7 +114,8 @@ pub struct WetDab {
     revision: u64,
     edge: usize,
     next: Arc<[Pixel]>,
-    output: Arc<[Pixel]>,
+    output: Box<[Pixel]>,
+    constant: Option<Pixel>,
     last: (f64, f64),
 }
 impl WetCarrier {
@@ -207,7 +208,8 @@ impl WetCarrier {
         };
         let needs_read =
             self.settings.wetness > 0. && (self.settings.pickup > 0. || self.settings.mix > 0.);
-        let mut source = Vec::with_capacity(if needs_read { self.edge * self.edge } else { 0 });
+        let mut next = Vec::with_capacity(self.cells.len());
+        let mut output = Vec::with_capacity(self.cells.len());
         if needs_read {
             let (sine, cosine) = f64::from(geometry.angle).to_radians().sin_cos();
             for row in 0..self.edge {
@@ -226,32 +228,36 @@ impl WetCarrier {
                     {
                         return Err(Error::InvalidArgument("wet pickup weight"));
                     }
-                    source.push(value);
+                    let carry = self.cells[next.len()].scaled(decay);
+                    let wet = self.settings.wetness * value.pickup_weight;
+                    let ink = carry.mix(value.color, wet * self.settings.pickup);
+                    next.push(ink);
+                    output.push(
+                        ink.mix(value.color, wet * self.settings.mix)
+                            .scaled(self.settings.deposit),
+                    );
                 }
             }
+        } else {
+            for cell in self.cells.iter() {
+                let carry = cell.scaled(decay);
+                next.push(carry);
+                output.push(carry.scaled(self.settings.deposit));
+            }
         }
-        let mut next = Vec::with_capacity(self.cells.len());
-        let mut output = Vec::with_capacity(self.cells.len());
-        for (i, cell) in self.cells.iter().enumerate() {
-            let carry = cell.scaled(decay);
-            let (value, deposit) = if needs_read {
-                let picked = source[i];
-                let wet = self.settings.wetness * picked.pickup_weight;
-                let value = carry.mix(picked.color, wet * self.settings.pickup);
-                (value, value.mix(picked.color, wet * self.settings.mix))
-            } else {
-                (carry, carry)
-            };
-            next.push(value);
-            output.push(deposit.scaled(self.settings.deposit));
-        }
-        drop(source);
+        // Bilinear interpolation is bit-exact for constant binary channels.
+        // For other colors preserve both mixing steps and their rounding.
+        let first = output[0];
+        let constant = (first.components().iter().all(|&v| v == 0. || v == 1.)
+            && output.iter().all(|&p| p == first))
+        .then_some(first);
         Ok(WetDab {
             base: self.cells.clone(),
             revision: self.revision,
             edge: self.edge,
             next: next.into(),
-            output: output.into(),
+            output: output.into_boxed_slice(),
+            constant,
             last: (geometry.x, geometry.y),
         })
     }
@@ -270,21 +276,30 @@ impl WetCarrier {
     }
 }
 impl WetDab {
+    #[inline]
     pub fn sample(&self, u: f64, v: f64) -> Pixel {
+        if let Some(pixel) = self.constant {
+            return if (0. ..=1.).contains(&u) && (0. ..=1.).contains(&v) {
+                pixel
+            } else {
+                Pixel::TRANSPARENT
+            };
+        }
         sample(&self.output, self.edge, u, v)
     }
     pub fn edge(&self) -> usize {
         self.edge
     }
 }
+#[inline]
 fn sample(cells: &[Pixel], edge: usize, u: f64, v: f64) -> Pixel {
-    if !u.is_finite() || !v.is_finite() || !(0. ..=1.).contains(&u) || !(0. ..=1.).contains(&v) {
+    if !(0. ..=1.).contains(&u) || !(0. ..=1.).contains(&v) {
         return Pixel::TRANSPARENT;
     }
     let x = (u * edge as f64 - 0.5).clamp(0., (edge - 1) as f64);
     let y = (v * edge as f64 - 0.5).clamp(0., (edge - 1) as f64);
-    let x0 = x.floor() as usize;
-    let y0 = y.floor() as usize;
+    let x0 = x as usize;
+    let y0 = y as usize;
     let x1 = (x0 + 1).min(edge - 1);
     let y1 = (y0 + 1).min(edge - 1);
     cells[y0 * edge + x0]

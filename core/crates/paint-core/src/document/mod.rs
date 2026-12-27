@@ -54,244 +54,8 @@ pub struct DocumentOptions {
 }
 
 #[cfg(test)]
-mod history_failure_tests {
-    use super::*;
-    fn document() -> Document {
-        let mut tiles = BTreeMap::new();
-        for y in 0..2 {
-            for x in 0..3 {
-                let pixels = (0..4096)
-                    .map(|i| Pixel::from_straight([i as f32 / 4096., 0.3, 0.2, 1.]).unwrap())
-                    .collect();
-                tiles.insert(TileCoord { x, y }, Tile::from_pixels(pixels).unwrap());
-            }
-        }
-        Document::from_import(
-            192,
-            128,
-            vec![crate::ImportedLayer {
-                name: "noise".into(),
-                properties: LayerProperties::default(),
-                tiles,
-            }],
-            0,
-            DocumentOptions {
-                max_history_bytes: 2 * TILE_BYTES + 256,
-                ..Default::default()
-            },
-        )
-        .unwrap()
-    }
-    fn pixels(doc: &Document) -> Vec<[u32; 4]> {
-        (0..128)
-            .flat_map(|y| (0..192).map(move |x| doc.pixel(x, y).components().map(f32::to_bits)))
-            .collect()
-    }
-    fn paint(doc: &mut Document) {
-        doc.begin_stroke(
-            Brush {
-                radius: 128.,
-                ..Default::default()
-            },
-            InputPoint::new(96., 64., 1.),
-        )
-        .unwrap();
-    }
-    #[test]
-    fn wet_history_failure_restores_pixels_and_keeps_external_carrier() {
-        for colored in [false, true] {
-            let mut doc = document();
-            doc.set_layer_properties(
-                1,
-                LayerProperties {
-                    visible: true,
-                    opacity: 0.8,
-                },
-            )
-            .unwrap();
-            let original = pixels(&doc);
-            let depth = doc.history_depth();
-            let mut definition = BrushDefinition {
-                brush: Brush {
-                    radius: 128.,
-                    opacity: 0.4,
-                    ..Default::default()
-                },
-                tip: crate::BrushTip {
-                    pressure_size: false,
-                    pressure_flow: false,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let carrier = crate::WetCarrier::new(
-                crate::WetMix::new(0., 0., 0., 1., 1., 0.).unwrap(),
-                256.,
-                definition.brush.color,
-            )
-            .unwrap();
-            if colored {
-                definition.dynamics.color =
-                    crate::ColorDynamics::new(true, 0.4, 0.6, 0.2, 0.2, true, u64::MAX).unwrap();
-            }
-            doc.begin_wet_brush_stroke(definition, InputPoint::new(96., 64., 1.), &carrier, false)
-                .unwrap();
-            crate::history_storage::fail_writes_for_test(true);
-            crate::history::force_encoded_for_test(true);
-            let result = doc.end_wet_brush_stroke();
-            crate::history::force_encoded_for_test(false);
-            crate::history_storage::fail_writes_for_test(false);
-            assert!(matches!(result, Err(Error::HistoryStorage(_))));
-            assert_eq!(pixels(&doc), original);
-            assert_eq!(doc.history_depth(), depth);
-            assert!(!doc.stroke_active());
-            assert_eq!(carrier.revision(), 0);
-            doc.undo().unwrap();
-            assert_eq!(doc.layer(1).unwrap().properties().opacity, 1.);
-        }
-    }
-    #[test]
-    fn history_write_failure_rolls_back_stroke_and_preserves_prior_history() {
-        let mut doc = document();
-        doc.set_layer_properties(
-            1,
-            LayerProperties {
-                visible: true,
-                opacity: 0.8,
-            },
-        )
-        .unwrap();
-        let original = pixels(&doc);
-        let history = doc.history_depth();
-        paint(&mut doc);
-        crate::history_storage::fail_writes_for_test(true);
-        crate::history::force_encoded_for_test(true);
-        let result = doc.end_stroke();
-        crate::history::force_encoded_for_test(false);
-        crate::history_storage::fail_writes_for_test(false);
-        assert!(matches!(result, Err(Error::HistoryStorage(_))));
-        assert_eq!(pixels(&doc), original);
-        assert_eq!(doc.history_depth(), history);
-        assert!(!doc.stroke_active());
-        doc.undo().unwrap();
-        assert_eq!(doc.layer(1).unwrap().properties().opacity, 1.);
-    }
-    #[test]
-    fn liquify_result_commit_avoids_redundant_history_writes_and_undo_is_exact() {
-        let mut doc = document();
-        let original = pixels(&doc);
-        let depth = doc.history_depth();
-        let dab = crate::LiquifyDab {
-            tool: 0,
-            radius: 100.,
-            strength: 0.5,
-            density: 1.,
-            speed: 1.,
-            pressure_enabled: false,
-            from: InputPoint::new(80., 64., 1.),
-            to: InputPoint::new(104., 64., 1.),
-            elapsed_ms: 16.,
-        };
-        doc.begin_liquify().unwrap();
-        doc.liquify_dab(dab).unwrap();
-        let preview = pixels(&doc);
-        assert_ne!(preview, original);
-        assert_eq!(doc.history_depth(), depth);
-        doc.cancel_liquify().unwrap();
-        assert_eq!(pixels(&doc), original);
-        doc.begin_liquify().unwrap();
-        doc.liquify_dab(dab).unwrap();
-        // The immutable results already have bounded document backing. A second
-        // encoded history file is unnecessary, even at this low history budget.
-        crate::history_storage::fail_writes_for_test(true);
-        let result = doc.commit_liquify();
-        crate::history_storage::fail_writes_for_test(false);
-        assert!(result.unwrap());
-        assert!(!doc.liquify_active());
-        let final_pixels = pixels(&doc);
-        assert_eq!(doc.history_disk_bytes(), 0);
-        assert!(matches!(
-            doc.history.undo.back(),
-            Some(StoredCommand::Paged(..))
-        ));
-        doc.undo().unwrap();
-        assert_eq!(pixels(&doc), original);
-        doc.redo().unwrap();
-        assert_eq!(pixels(&doc), final_pixels);
-    }
-    #[test]
-    fn damaged_backing_does_not_partially_undo_or_redo() {
-        for redo in [false, true] {
-            let mut doc = document();
-            paint(&mut doc);
-            doc.end_stroke().unwrap();
-            let stored = doc.history.undo.back().unwrap();
-            let command = stored.materialize_in(Some(&doc.pool)).unwrap();
-            let action = stored.action();
-            let encoded = StoredCommand::prepare_in(
-                &command,
-                doc.options.max_history_bytes,
-                doc.pool.storage(),
-            )
-            .unwrap()
-            .with_action(action);
-            *doc.history.undo.back_mut().unwrap() = encoded;
-            if redo {
-                doc.undo().unwrap();
-            }
-            let original = pixels(&doc);
-            let depth = doc.history_depth();
-            let revision = doc.revision();
-            let stored = if redo {
-                doc.history.redo.last_mut().unwrap()
-            } else {
-                doc.history.undo.back_mut().unwrap()
-            };
-            let StoredCommand::Encoded(payload, _) = stored else {
-                unreachable!()
-            };
-            payload.truncate_for_test();
-            assert!(if redo { doc.redo() } else { doc.undo() }.is_err());
-            assert_eq!(pixels(&doc), original);
-            assert_eq!(doc.history_depth(), depth);
-            assert_eq!(doc.revision(), revision);
-        }
-    }
-    #[test]
-    fn structural_history_write_failure_preserves_group_membership_revision_and_history() {
-        let mut doc = Document::with_options(
-            64,
-            64,
-            DocumentOptions {
-                max_history_bytes: 2 * TILE_BYTES + 256,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        for i in 0..120 {
-            doc.add_layer(format!("{i:04}{}", "n".repeat(1000)))
-                .unwrap();
-        }
-        let revision = doc.revision();
-        let history = doc.history_depth();
-        let active = doc.active_layer();
-        crate::history_storage::fail_writes_for_test(true);
-        let result = doc.group_layer(active, "failed group");
-        crate::history_storage::fail_writes_for_test(false);
-        assert!(matches!(result, Err(Error::HistoryStorage(_))));
-        assert_eq!(doc.revision(), revision);
-        assert_eq!(doc.history_depth(), history);
-        assert_eq!(doc.layers().len(), 121);
-        assert_eq!(doc.active_layer(), active);
-        assert!(doc.layers().iter().all(|l| !l.group && l.parent == 0));
-        let group = doc.group_layer(active, "working group").unwrap();
-        assert!(doc.history_disk_bytes() > 0);
-        doc.undo().unwrap();
-        assert!(doc.layer(group).is_none());
-        doc.redo().unwrap();
-        assert_eq!(doc.layer(active).unwrap().parent, group);
-    }
-}
+#[path = "tests/mod_history_failure_tests.rs"]
+mod history_failure_tests;
 
 impl Default for DocumentOptions {
     fn default() -> Self {
@@ -325,8 +89,28 @@ pub struct DocumentSnapshot {
 }
 
 impl DocumentSnapshot {
+    pub fn with_filter_preview(mut self, id: u64, settings: Adjustment) -> Self {
+        if let Some(layer) = self.layers.iter_mut().find(|l| l.id == id) {
+            if layer
+                .adjustment_filter()
+                .is_some_and(|f| f.kind == settings.kind)
+                && settings.validate().is_ok()
+            {
+                layer.filter = Some(Arc::new(settings));
+            }
+        }
+        self
+    }
     /// Temporary appearance override; shares all pixels and never changes the document/history.
-    pub fn with_layer_blend(mut self, id: LayerId, blend: crate::BlendMode) -> Result<Self> {
+    pub fn with_layer_blend(self, id: LayerId, blend: crate::BlendMode) -> Result<Self> {
+        self.with_blending(id, blend, None)
+    }
+    pub fn with_blending(
+        mut self,
+        id: LayerId,
+        blend: crate::BlendMode,
+        settings: Option<(f32, f32, [u32; 9])>,
+    ) -> Result<Self> {
         let layer = self
             .layers
             .iter_mut()
@@ -338,6 +122,15 @@ impl DocumentSnapshot {
             return Err(Error::InvalidArgument("pass through requires a group"));
         }
         layer.appearance.blend = blend;
+        if let Some((opacity, fill, advanced)) = settings {
+            if !(0.0..=1.0).contains(&opacity) {
+                return Err(Error::InvalidArgument("opacity"));
+            }
+            layer.properties.opacity = opacity;
+            layer.appearance.fill = fill;
+            layer.appearance.advanced = advanced;
+            layer.appearance.validate()?;
+        }
         Ok(self)
     }
     pub fn selection(&self) -> &crate::Selection {
@@ -390,106 +183,8 @@ impl DocumentSnapshot {
     }
 }
 
-#[test]
-fn blend_preview_snapshot_shares_tiles_without_mutating_document() {
-    let mut doc = Document::new(32, 32).unwrap();
-    doc.begin_stroke(Brush::default(), InputPoint::new(16., 16., 1.))
-        .unwrap();
-    doc.end_stroke().unwrap();
-    let top = doc.add_layer("red").unwrap();
-    doc.begin_stroke(
-        Brush {
-            color: Pixel::from_straight([1., 0., 0., 1.]).unwrap(),
-            ..Brush::default()
-        },
-        InputPoint::new(16., 16., 1.),
-    )
-    .unwrap();
-    doc.end_stroke().unwrap();
-    let snapshot = doc.snapshot();
-    let revision = doc.revision();
-    let history = doc.history_depth();
-    let preview = snapshot
-        .clone()
-        .with_layer_blend(top, crate::BlendMode::Multiply)
-        .unwrap();
-    assert_eq!(preview.pixel(16, 16).components(), [0., 0., 0., 1.]);
-    assert_eq!(snapshot.pixel(16, 16).components(), [1., 0., 0., 1.]);
-    assert_eq!(doc.snapshot().pixel(16, 16), snapshot.pixel(16, 16));
-    assert_eq!(doc.revision(), revision);
-    assert_eq!(doc.history_depth(), history);
-    assert!(Arc::ptr_eq(
-        snapshot.layers[1].tiles.values().next().unwrap(),
-        preview.layers[1].tiles.values().next().unwrap()
-    ));
-    assert!(snapshot
-        .with_layer_blend(9999, crate::BlendMode::Multiply)
-        .is_err());
-}
-
-#[test]
-fn history_actions_survive_encoded_eviction_undo_redo_and_branching() {
-    crate::history::force_encoded_for_test(true);
-    use crate::HistoryAction::*;
-    let mut doc = Document::with_options(
-        128,
-        32,
-        DocumentOptions {
-            max_history_bytes: 2 * TILE_BYTES + 256,
-            max_history_commands: 3,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let point = InputPoint::new(16., 16., 1.);
-    for i in 0..150 {
-        doc.begin_stroke(
-            crate::Brush {
-                radius: 1.,
-                color: if i % 2 == 0 {
-                    Pixel::WHITE
-                } else {
-                    Pixel::from_straight([0., 0., 0., 1.]).unwrap()
-                },
-                ..Default::default()
-            },
-            point,
-        )
-        .unwrap();
-        doc.stroke_to(InputPoint::new(80., 16., 1.)).unwrap();
-        assert!(doc.end_stroke().unwrap());
-    }
-    assert_eq!(doc.history_depth(), (3, 0));
-    assert_eq!(doc.history_actions(), vec![Truncated, Brush, Brush, Brush]);
-    assert!(matches!(
-        doc.history.undo.back(),
-        Some(StoredCommand::Encoded(..))
-    ));
-    doc.begin_stroke(
-        crate::Brush {
-            radius: 1.,
-            mode: BrushMode::Erase,
-            ..Default::default()
-        },
-        point,
-    )
-    .unwrap();
-    doc.stroke_to(InputPoint::new(80., 16., 1.)).unwrap();
-    doc.end_stroke().unwrap();
-    let actions = doc.history_actions();
-    assert_eq!(actions.last(), Some(&Eraser));
-    doc.undo().unwrap();
-    assert_eq!(doc.history_actions(), actions);
-    doc.redo().unwrap();
-    assert_eq!(doc.history_actions(), actions);
-    doc.undo().unwrap();
-    doc.set_selection_with_action(crate::Selection::all(128, 32), SelectAll)
-        .unwrap();
-    assert_eq!(doc.history_depth(), (3, 0));
-    assert_eq!(doc.history_actions().last(), Some(&SelectAll));
-    assert!(!doc.history_actions().contains(&Eraser));
-    crate::history::force_encoded_for_test(false);
-}
+#[cfg(test)]
+include!("tests/mod_cases.rs");
 
 #[derive(Debug)]
 struct Stroke {
@@ -510,6 +205,7 @@ struct Stroke {
     dual_index: u64,
     dual_last: InputPoint,
     airbrush_last_ns: u64,
+    paper_cache: Option<([u32; 2], Vec<f32>)>,
     airbrush_tick: bool,
     speed: f32,
     fade_index: u32,
@@ -527,6 +223,7 @@ struct Stroke {
     coverage: BTreeMap<TileCoord, Arc<Tile>>,
     mask_paint: Option<(f32, f32)>,
     first_dab: bool,
+    solid_tiles: Vec<(Pixel, Arc<Tile>)>,
     coverage_erase: bool,
     coverage_tool_stable: bool,
     taper: Option<taper::TailReplay>,
@@ -552,6 +249,8 @@ pub struct Document {
     stroke: Option<Stroke>,
     pending_input: Option<input_paging::PendingInput>,
     random_serial: u64,
+    #[cfg(test)]
+    reference_round_path: bool,
     #[cfg(test)]
     reference_mix_path: bool,
     #[cfg(test)]
@@ -587,6 +286,9 @@ pub use progress::{ComputationPhase, ComputationProgress, ComputationSnapshot};
 mod layer_move;
 #[path = "tools/liquify.rs"]
 mod liquify;
+#[path = "tools/round_paint.rs"]
+mod round_paint;
+pub(crate) use round_paint::round_coverage;
 #[path = "tools/smudge.rs"]
 mod smudge;
 #[path = "stroke/document_wet.rs"]
@@ -597,7 +299,9 @@ pub type ResidentPreview = LiquifyPreview;
 pub type ResidentPreviewSource = LiquifyPreviewSource;
 
 fn composite(layers: &[Layer], x: u32, y: u32) -> Result<Pixel> {
-    if layers.iter().any(|l| l.group || l.mask || l.clipped) {
+    if layers.iter().any(|l| {
+        l.group || l.mask || l.clipped || l.filter.is_some() || l.appearance.advanced != [0; 9]
+    }) {
         return Ok(composite_row(layers, x, y, 1)?[0]);
     }
     layers
@@ -623,7 +327,9 @@ fn composite_row(layers: &[Layer], x: u32, y: u32, count: u32) -> Result<Vec<Pix
 }
 
 fn composite_samples(layers: &[Layer], samples: RowSamples<'_>, y: u32) -> Result<Vec<Pixel>> {
-    if layers.iter().any(|l| l.group || l.mask || l.clipped) {
+    if layers.iter().any(|l| {
+        l.group || l.mask || l.clipped || l.filter.is_some() || l.appearance.advanced != [0; 9]
+    }) {
         return groups::composite_samples(layers, samples, y);
     }
     let mut output = vec![Pixel::TRANSPARENT; samples.len()];
@@ -806,7 +512,7 @@ impl Document {
             width,
             height,
             dpi: 72,
-            layers: vec![Layer::new(1, "Layer 1".into())],
+            layers: vec![Layer::new(1, "鑳屾櫙".into())],
             active_layer: 1,
             next_layer_id: 2,
             options,
@@ -814,6 +520,8 @@ impl Document {
             stroke: None,
             pending_input: None,
             random_serial: 0,
+            #[cfg(test)]
+            reference_round_path: false,
             #[cfg(test)]
             reference_mix_path: false,
             #[cfg(test)]
@@ -844,7 +552,7 @@ impl Document {
         if self.revision != 0 || self.layers.len() != 1 || self.tile_count() != 0 {
             return Err(Error::InvalidArgument("background requires new document"));
         }
-        self.layers[0].name = "背景".into();
+        self.layers[0].name = "鑳屾櫙".into();
         self.layers[0].white = (self.width, self.height);
         Ok(())
     }
@@ -1217,6 +925,45 @@ impl Document {
         Ok(())
     }
 
+    pub fn set_blending(
+        &mut self,
+        id: LayerId,
+        mode: crate::BlendMode,
+        opacity: f32,
+        fill: f32,
+        advanced: [u32; 9],
+    ) -> Result<()> {
+        self.idle()?;
+        self.check_ancestors(id, crate::LOCK_ALL)?;
+        let index = self.layer_index(id)?;
+        let before = self.layers[index].clone();
+        if before.mask
+            || (!before.group && mode == crate::BlendMode::PassThrough)
+            || !(0.0..=1.0).contains(&opacity)
+        {
+            return Err(Error::InvalidArgument("invalid blending target"));
+        }
+        let mut after = before.clone();
+        after.properties.opacity = opacity;
+        after.appearance.blend = mode;
+        after.appearance.fill = fill;
+        after.appearance.advanced = advanced;
+        after.appearance.validate()?;
+        if before.properties == after.properties && before.appearance == after.appearance {
+            return Ok(());
+        }
+        self.commit_with_action(
+            Command::LayerEdit {
+                selection: None,
+                before: vec![before],
+                after: vec![after.clone()],
+            },
+            crate::HistoryAction::LayerProperties,
+        )?;
+        self.layers[index] = after;
+        self.dirty_all();
+        Ok(())
+    }
     pub fn set_layer_appearance(
         &mut self,
         id: LayerId,
@@ -1241,7 +988,8 @@ impl Document {
         }
         // Unlock/visibility stay usable. All other edits to a fully locked layer fail.
         if before.locks & crate::LOCK_ALL != 0
-            && (after.fill != before.fill
+            && (after.advanced != before.advanced
+                || after.fill != before.fill
                 || after.blend != before.blend
                 || after.dissolve_seed != before.dissolve_seed)
         {
@@ -1428,7 +1176,10 @@ impl Document {
         {
             return Err(Error::InvalidArgument("rasterize image before painting"));
         }
-        if self.layer(self.active_layer).expect("active layer").group {
+        if self
+            .layer(self.active_layer)
+            .is_some_and(|l| l.group || l.filter.is_some())
+        {
             return Err(Error::InvalidArgument("select a pixel layer to paint"));
         }
         self.check_ancestors(self.active_layer, crate::LOCK_ALL)?;
@@ -1464,6 +1215,7 @@ impl Document {
             dual_index: 0,
             dual_last: first,
             airbrush_last_ns: first.timestamp_ns,
+            paper_cache: None,
             airbrush_tick: false,
             speed: 0.,
             fade_index: 0,
@@ -1483,6 +1235,7 @@ impl Document {
             before: BTreeMap::new(),
             coverage: BTreeMap::new(),
             first_dab: true,
+            solid_tiles: Vec::new(),
             coverage_erase: brush.mode == BrushMode::Erase || first.tool == Tool::Eraser,
             coverage_tool_stable: true,
             taper: None,
@@ -1846,7 +1599,12 @@ impl Document {
         let work = primary
             .repeated(count)
             .combined(secondary.repeated(secondary_count));
-        if work.dabs > MAX_DABS_PER_SEGMENT || work.visits > MAX_PIXEL_VISITS_PER_SEGMENT {
+        let isolated = count <= 1
+            && secondary_count <= 1
+            && crate::InputScheduleBudget::default().fits_stamp(work);
+        if !isolated
+            && (work.dabs > MAX_DABS_PER_SEGMENT || work.visits > MAX_PIXEL_VISITS_PER_SEGMENT)
+        {
             return Err(Error::ResourceLimit(
                 "input segment too large; resample into shorter segments",
             ));
@@ -1872,10 +1630,14 @@ impl Document {
         let dual = program.dual.as_ref();
         let paired = dual.filter(|d| d.step().is_none());
         let path = dual.filter(|d| d.step().is_some());
-        let sample_cost = if matches!(brush.mode, BrushMode::Smudge { .. }) {
-            5
-        } else {
-            1
+        let sample_cost = match brush.mode {
+            // Contiguous row snapshot plus destination pass. Composite
+            // sampling still resolves up to four independent source pixels.
+            BrushMode::Smudge {
+                all_layers: false, ..
+            } if wet_work == 0 => 2,
+            BrushMode::Smudge { .. } => 5,
+            _ => 1,
         } + if program.has_texture() { 8 } else { 0 }
             + if program.write_blend != crate::BlendMode::Normal {
                 8
@@ -2209,6 +1971,89 @@ impl Document {
             if x0 >= x1 || y0 >= y1 {
                 continue;
             }
+            // Rasterize large secondary masks in parallel; keep history and tile
+            // publication serial. Stream oversized stamps through the tile loop.
+            let area = (x1 - x0) * (y1 - y0);
+            if (262144..=8388608).contains(&area) && stroke.taper.is_none() {
+                let threads = std::thread::available_parallelism()
+                    .map_or(1, usize::from)
+                    .min(16);
+                let plan = &plan;
+                let field = &stroke.dual_coverage;
+                let render = |lane: usize| -> Result<Vec<(TileCoord, Vec<Pixel>)>> {
+                    let mut result = Vec::new();
+                    for ty in
+                        (y0.div_euclid(64) + lane as i64..=(y1 - 1).div_euclid(64)).step_by(threads)
+                    {
+                        for tx in x0.div_euclid(64)..=(x1 - 1).div_euclid(64) {
+                            let coord = TileCoord::from_signed(tx as i32, ty as i32);
+                            let old = field.get(&coord).map(|t| t.try_pixels()).transpose()?;
+                            let mut output = None;
+                            for y in y0.max(ty * 64)..y1.min(ty * 64 + 64) {
+                                for x in x0.max(tx * 64)..x1.min(tx * 64 + 64) {
+                                    let i = ((y - ty * 64) * 64 + x - tx * 64) as usize;
+                                    let prev = old.as_ref().map_or(0., |p| p[i].alpha());
+                                    if prev == 1. {
+                                        continue;
+                                    }
+                                    let amount = plan.coverage(
+                                        child,
+                                        (x + ox) as f64 + 0.5,
+                                        (y + oy) as f64 + 0.5,
+                                    ) * transfer.flow;
+                                    let next = prev + amount * (1. - prev);
+                                    if next != prev {
+                                        let pixels = output.get_or_insert_with(|| {
+                                            old.as_ref().map_or_else(
+                                                || vec![Pixel::TRANSPARENT; 4096],
+                                                |p| p.to_vec(),
+                                            )
+                                        });
+                                        pixels[i] = Pixel::from_straight([0., 0., 0., next])?;
+                                    }
+                                }
+                            }
+                            if let Some(values) = output {
+                                result.push((coord, values));
+                            }
+                        }
+                    }
+                    Ok(result)
+                };
+                let bands = std::thread::scope(|scope| -> Result<Vec<_>> {
+                    let mut handles = Vec::new();
+                    for lane in 1..threads {
+                        let render = &render;
+                        handles.push(
+                            std::thread::Builder::new()
+                                .spawn_scoped(scope, move || render(lane))
+                                .map_err(|_| Error::ResourceLimit("secondary brush worker"))?,
+                        );
+                    }
+                    let mut bands = vec![render(0)?];
+                    for h in handles {
+                        bands.push(
+                            h.join()
+                                .map_err(|_| Error::ResourceLimit("secondary brush worker"))??,
+                        );
+                    }
+                    Ok(bands)
+                })?;
+                for (coord, values) in bands.into_iter().flatten() {
+                    if !stroke.dual_coverage.contains_key(&coord)
+                        && stroke.dual_coverage.len() >= self.options.max_document_tiles
+                    {
+                        return Err(Error::ResourceLimit(
+                            "secondary coverage tile limit; entire stroke rolled back",
+                        ));
+                    }
+                    let tile = Arc::new(Tile::from_pixels(values)?);
+                    self.pool.attach(&tile)?;
+                    stroke.dual_coverage.insert(coord, tile);
+                    self.pool.trim()?;
+                }
+                continue;
+            }
             for ty in y0.div_euclid(64)..=(y1 - 1).div_euclid(64) {
                 for tx in x0.div_euclid(64)..=(x1 - 1).div_euclid(64) {
                     let coord = TileCoord::from_signed(tx as i32, ty as i32);
@@ -2438,6 +2283,71 @@ impl Document {
         }
     }
 
+    // Interior tiles are immutable and share a content ID across the stroke.
+    // The ordinary private-edit guard copies them on a subsequent partial edit.
+    #[allow(clippy::too_many_arguments)]
+    fn write_solid_round_tile(
+        &mut self,
+        before: &mut BTreeMap<TileCoord, Option<Arc<Tile>>>,
+        coverage: &mut BTreeMap<TileCoord, Arc<Tile>>,
+        solid_tiles: &mut Vec<(Pixel, Arc<Tile>)>,
+        paint: Option<Pixel>,
+        index: usize,
+        coord: TileCoord,
+        position: (i64, i64),
+    ) -> Result<Option<bool>> {
+        let layer = &self.layers[index];
+        let current = layer.tiles.get(&coord);
+        let original = before.get(&coord).map_or(current, Option::as_ref);
+        let (tx, ty) = position;
+        let base = layer.default_pixel(tx * 64, ty * 64);
+        let uniform =
+            base == layer.default_pixel(tx * 64 + 63, ty * 64 + 63) && !(tx < 0 || ty < 0);
+        if paint.is_some_and(|p| p.alpha() != 1.) && (original.is_some() || !uniform) {
+            return Ok(None);
+        }
+        let result = paint.map_or(Pixel::TRANSPARENT, |p| p.over(base));
+        let same = if let Some(tile) = current {
+            tile.try_pixels()?.iter().all(|p| *p == result)
+        } else {
+            uniform && base == result
+        };
+        if !coverage.contains_key(&coord) && coverage.len() >= self.options.max_document_tiles {
+            return Err(Error::ResourceLimit(
+                "stroke coverage tile limit; entire stroke rolled back",
+            ));
+        }
+        if !same && current.is_none() && self.tile_count() >= self.options.max_document_tiles {
+            return Err(Error::ResourceLimit(
+                "logical document tile limit; entire stroke rolled back",
+            ));
+        }
+        let mut shared = |pixel: Pixel| -> Result<Arc<Tile>> {
+            if let Some((_, tile)) = solid_tiles.iter().find(|(p, _)| *p == pixel) {
+                return Ok(tile.clone());
+            }
+            let tile = Arc::new(Tile::from_pixels(vec![pixel; 4096])?);
+            self.pool.attach(&tile)?;
+            solid_tiles.push((pixel, tile.clone()));
+            Ok(tile)
+        };
+        coverage.insert(coord, shared(Pixel::from_straight([0., 0., 0., 1.])?)?);
+        if !same {
+            let tile = shared(result)?;
+            before.entry(coord).or_insert_with(|| current.cloned());
+            let appearance = layer.appearance;
+            self.layers[index].tiles.insert(coord, tile);
+            if appearance.offset_x == 0 && appearance.offset_y == 0 {
+                self.dirty_tile(coord);
+            } else {
+                self.dirty.all = true;
+                self.dirty.tiles.clear();
+            }
+        }
+        self.pool.trim()?;
+        Ok(Some(!same))
+    }
+
     fn dab_with_selection<
         const SELECTED: bool,
         const IMAGED: bool,
@@ -2653,6 +2563,163 @@ impl Document {
         if stroke.wet.is_none() && (x0 >= x1 || y0 >= y1) {
             return Ok(false);
         }
+        // Direct blending computes falloff in its shader. Only request a
+        // standalone raster for consumers that need the tip on the host.
+        let stamp_image = mask_dab
+            .as_ref()
+            .and_then(|m| m.raster_image())
+            .filter(|(_, _, bytes)| bytes.len() <= 4096 * 4096);
+        let finger = stroke.first_dab
+            && matches!(
+                stroke.brush.mode,
+                BrushMode::Smudge {
+                    finger_painting: true,
+                    ..
+                }
+            );
+        let simple_smear = matches!(
+            stroke.brush.mode,
+            BrushMode::Smudge {
+                all_layers: false,
+                ..
+            }
+        ) || finger;
+        let burn = texture_dab
+            .as_ref()
+            .filter(|_| !paper_texture)
+            .and_then(|t| t.native_burn());
+        let paired = if simple_smear
+            && !(finger
+                && stroke
+                    .program
+                    .dual
+                    .as_ref()
+                    .is_some_and(|d| d.color.enabled()))
+        {
+            dual_dab.as_ref().and_then(|d| d.paired_tip())
+        } else {
+            None
+        };
+        let darken = dual_path && stroke.program.dual.as_ref().is_some_and(|d| d.is_darken());
+        let gpu_tip = (|| {
+            if radius < 128. || x1 <= x0 || y1 <= y0 {
+                return None;
+            }
+            let (rotation, aspect) = geometry.raster_axes();
+            if (simple_smear
+                || (!SELECTED
+                    && !alpha_locked
+                    && !matches!(stroke.brush.mode, BrushMode::Smudge { .. })))
+                && ((!IMAGED && aspect == 1.) || stamp_image.is_some())
+                && (!DUAL || darken || paired.is_some())
+                && !mask
+                && self.compute.stamp_supported()
+                && stroke.wet.is_none()
+                && (!TEXTURED || paper_texture || burn.is_some())
+                && stroke.taper.is_none()
+                && stroke.outline.is_none()
+                && write_blend == crate::BlendMode::Normal
+                && !stroke.program.color.active()
+                && appearance.offset_x == 0
+                && appearance.offset_y == 0
+            {
+                return None;
+            }
+            let (profile, image, bytes) = if let Some(m) = &mask_dab {
+                m.raster_image()?
+            } else {
+                let (core, width) = stroke.program.procedural_shape(radius);
+                // The solid-tile writer is cheaper for a hard round tip.
+                if width == 0. && aspect == 1. && !TEXTURED && !DUAL {
+                    return None;
+                }
+                ([core as f32, width as f32], [0, 0], &[][..])
+            };
+            // Normalize a soft round tip across pressure changes. One
+            // quadrant covers even the extended tip-space texture envelope.
+            let round = !IMAGED && aspect == 1.;
+            // Erasing is bandwidth bound. For integer-aligned fixed tips a
+            // directly indexed quadrant replaces four interpolated reads.
+            let direct = erase
+                && round
+                && !stroke.program.tip.pressure_size
+                && point.x.fract() == 0.
+                && point.y.fract() == 0.
+                && extent_x.max(extent_y) <= 2046.;
+            let normalized = !direct && round && profile[0] == 0. && profile[1] > 0.;
+            let scale = if normalized {
+                256. / f64::from(profile[1])
+            } else {
+                1.
+            };
+            let profile = if normalized { [0., 256.] } else { profile };
+            let (hx, hy) = (extent_x.ceil() as i64 + 2, extent_y.ceil() as i64 + 2);
+            let whole = 4 * hx * hy <= 2 * (x1 - x0) * (y1 - y0);
+            let (left, top) = if whole {
+                (point.x.floor() as i64 - hx, point.y.floor() as i64 - hy)
+            } else {
+                (x0, y0)
+            };
+            let (size, origin) = if direct {
+                ([hx as u32, hy as u32], [0.5, 0.5])
+            } else if normalized {
+                ([1088, 1088], [0., 0.])
+            } else {
+                let size = if whole {
+                    [(2 * hx) as u32, (2 * hy) as u32]
+                } else {
+                    [(x1 - x0) as u32, (y1 - y0) as u32]
+                };
+                (
+                    size,
+                    [
+                        (left as f64 + 0.5 - point.x) as f32,
+                        (top as f64 + 0.5 - point.y) as f32,
+                    ],
+                )
+            };
+            let rotation = if !IMAGED && aspect == 1. {
+                [1., 0.]
+            } else {
+                rotation
+            };
+            let grid = paint_ops::TipGrid {
+                size,
+                origin,
+                rotation,
+                profile,
+                aspect,
+                image,
+            };
+            let raster = self.compute.raster_tip(grid, bytes)?;
+            if raster.len() != size[0] as usize * size[1] as usize {
+                return None;
+            }
+            Some(move |x: f64, y: f64| {
+                if direct {
+                    return raster[(y - point.y).abs() as usize * size[0] as usize
+                        + (x - point.x).abs() as usize];
+                }
+                if normalized {
+                    let u = (x - point.x).abs() * scale;
+                    let v = (y - point.y).abs() * scale;
+                    let stride = size[0] as usize;
+                    if u >= f64::from(size[0] - 1) || v >= f64::from(size[1] - 1) {
+                        return round_coverage(x - point.x, y - point.y, (0., 256. / scale));
+                    }
+                    let i = v as usize * stride + u as usize;
+                    let (a, b) = (
+                        (u - u as usize as f64) as f32,
+                        (v - v as usize as f64) as f32,
+                    );
+                    let s = raster[i] + (raster[i + 1] - raster[i]) * a;
+                    let t = raster[i + stride] + (raster[i + stride + 1] - raster[i + stride]) * a;
+                    return s + (t - s) * b;
+                }
+                let (ix, iy) = ((x as i64 - left) as usize, (y as i64 - top) as usize);
+                raster[iy * size[0] as usize + ix]
+            })
+        })();
         let wet = self.prepare_wet(stroke, point, radius, geometry, |x, y| {
             let mut coverage = if let Some(mask) = &mask_dab {
                 mask.coverage(x - point.x, y - point.y)
@@ -2713,6 +2780,220 @@ impl Document {
             )
         });
         let wet_smudge = wet.is_some() && matches!(stroke.brush.mode, BrushMode::Smudge { .. });
+        // A page of workers reads one immutable dab plan. The same shape
+        // evaluator handles image tips, secondary tips and periodic spray.
+        #[cfg(test)]
+        let tiled = !self.reference_round_path && skip_saturated;
+        #[cfg(not(test))]
+        let tiled = true;
+        let circular = (!IMAGED)
+            .then(|| stroke.program.round_profile(radius, geometry))
+            .flatten();
+        let custom = IMAGED || DUAL || circular.is_none();
+        let smear = matches!(stroke.brush.mode, BrushMode::Smudge { .. });
+        if tiled
+            && (simple_smear || (!SELECTED && !alpha_locked))
+            && !mask
+            && stroke.wet.is_none()
+            && stroke.taper.is_none()
+            && stroke.outline.is_none()
+            && appearance.offset_x == 0
+            && appearance.offset_y == 0
+            && (if smear {
+                simple_smear && (radius >= 64. || self.compute.stamp_supported())
+            } else {
+                radius >= 128.
+                    && !color_capped
+                    && write_blend == crate::BlendMode::Normal
+                    && (custom || TEXTURED || airbrush_tick || circular.is_some_and(|p| p.0 == 0.))
+            })
+        {
+            // Pin only intersecting secondary tiles. For oversized plans keep
+            // streaming individual tiles through the paged compositor below.
+            let stride = (x1 - 1) / 64 - x0 / 64 + 1;
+            let rows = (y1 - 1) / 64 - y0 / 64 + 1;
+            if !dual_path || (stride * rows) as usize <= self.options.max_resident_tiles / 2 {
+                let mut secondary = Vec::new();
+                if dual_path {
+                    for ty in y0 / 64..=(y1 - 1) / 64 {
+                        for tx in x0 / 64..=(x1 - 1) / 64 {
+                            let coord = TileCoord::from_signed(tx as i32, ty as i32);
+                            secondary.push(
+                                stroke
+                                    .dual_coverage
+                                    .get(&coord)
+                                    .map(|t| t.try_pixels())
+                                    .transpose()?,
+                            );
+                        }
+                    }
+                }
+                let profile = circular.unwrap_or((0., f64::INFINITY));
+                // Only depth varies between stamps in a document-anchored pattern.
+                if let Some((dims, _, bytes)) = burn {
+                    if stroke.paper_cache.is_none() {
+                        stroke.paper_cache =
+                            Some((dims, bytes.iter().map(|&v| v as f32 / 255.).collect()));
+                    }
+                }
+                if paper_texture && stroke.paper_cache.is_none() {
+                    stroke.paper_cache = texture_dab.as_ref().and_then(|t| t.paper_repeat());
+                }
+                let repeat = if paper_texture {
+                    stroke.paper_cache.as_ref()
+                } else {
+                    None
+                };
+                let shape = |x: f64, y: f64| {
+                    let mut value = if let Some(sample) = &gpu_tip {
+                        sample(x, y)
+                    } else if let Some(m) = &mask_dab {
+                        m.coverage(x - point.x, y - point.y)
+                    } else if circular.is_none() {
+                        stroke.program.procedural_coverage_with_geometry(
+                            x - point.x,
+                            y - point.y,
+                            radius,
+                            geometry,
+                        )
+                    } else {
+                        round_coverage(x - point.x, y - point.y, profile)
+                    };
+                    if let Some(d) = &dual_dab {
+                        value = d.combine(value, x, y);
+                    } else if dual_path {
+                        let (ix, iy) = (x as i64, y as i64);
+                        let k = ((iy / 64 - y0 / 64) * stride + ix / 64 - x0 / 64) as usize;
+                        let b = secondary[k]
+                            .as_ref()
+                            .map_or(0., |p| p[((iy % 64) * 64 + ix % 64) as usize].alpha());
+                        value = stroke
+                            .program
+                            .dual
+                            .as_ref()
+                            .expect("dual")
+                            .combine(value, b);
+                    }
+                    match &texture_dab {
+                        Some(t) if paper_texture => (
+                            value,
+                            repeat.map_or_else(
+                                || t.coverage(x, y),
+                                |([w, h], pixels)| {
+                                    let wrap = |v: usize, n: usize| {
+                                        if n.is_power_of_two() {
+                                            v & (n - 1)
+                                        } else {
+                                            v % n
+                                        }
+                                    };
+                                    let grain = pixels[wrap(y as usize, *h as usize) * *w as usize
+                                        + wrap(x as usize, *w as usize)];
+                                    1. - t.paper_depth() * (1. - grain)
+                                },
+                            ),
+                        ),
+                        Some(t) => (t.apply(value, x, y), 1.),
+                        None => (value, 1.),
+                    }
+                };
+                let pressure = pressure_opacity.unwrap_or(1.);
+                let secondary_alpha = |tx: u32, ty: u32| {
+                    let idx = ((ty as i64 - y0 / 64) * stride + tx as i64 - x0 / 64) as usize;
+                    secondary
+                        .get(idx)?
+                        .as_ref()
+                        .map(|v| v.iter().map(|p| p.alpha()).collect::<Vec<_>>())
+                };
+                let device_stamp = ((!DUAL || darken || paired.is_some())
+                    && (stamp_image.is_some() || circular.is_some())
+                    && (!TEXTURED || repeat.is_some() || burn.is_some())
+                    && self.compute.stamp_supported())
+                .then(|| {
+                    let (period, paper) = stroke
+                        .paper_cache
+                        .as_ref()
+                        .map_or(([0, 0], &[][..]), |(dims, v)| (*dims, v.as_slice()));
+                    paint_ops::Stamp {
+                        paired,
+                        darken: if darken { Some(&secondary_alpha) } else { None },
+                        tip_burn: burn.map(|v| v.1),
+                        selection: &[],
+                        white: [self.layers[index].white.0, self.layers[index].white.1],
+                        lock_alpha: alpha_locked,
+                        finger,
+                        smudge: smear.then_some((
+                            [self.width, self.height],
+                            [
+                                point.x - stroke.last_carrier.x,
+                                point.y - stroke.last_carrier.y,
+                            ],
+                        )),
+                        bounds: [x0 as u32, y0 as u32, x1 as u32, y1 as u32],
+                        center: [point.x as f32, point.y as f32],
+                        profile: stamp_image.map_or([profile.0 as f32, profile.1 as f32], |v| v.0),
+                        image: stamp_image.map_or([0, 0], |v| v.1),
+                        mask: stamp_image.map_or(&[][..], |v| v.2),
+                        rotation: geometry.raster_axes().0,
+                        paper_depth: texture_dab.as_ref().map_or(1., |t| t.paper_depth()),
+                        color: stroke.color_sample.components(),
+                        flow: if airbrush_tick {
+                            flow * stroke.brush.opacity * pressure
+                        } else {
+                            flow
+                        },
+                        erase,
+                        compact: false,
+                        cap: (!smear && capped && !airbrush_tick)
+                            .then_some((pressure, stroke.brush.opacity)),
+                        period,
+                        paper,
+                    }
+                });
+                if smear {
+                    if let Some(changed) = self.smudge_round_tiles(
+                        &mut stroke.before,
+                        index,
+                        point,
+                        (
+                            point.x - stroke.last_carrier.x,
+                            point.y - stroke.last_carrier.y,
+                        ),
+                        flow,
+                        profile,
+                        (x0, y0, x1, y1),
+                        TEXTURED || custom,
+                        device_stamp,
+                        SELECTED,
+                        alpha_locked,
+                        finger,
+                        |x, y, _| {
+                            let (value, paper) = shape(x, y);
+                            value * flow * paper
+                        },
+                    )? {
+                        stroke.first_dab = false;
+                        return Ok(changed);
+                    }
+                } else {
+                    stroke.first_dab = false;
+                    return self.paint_round_tiles(
+                        &mut stroke.before,
+                        &mut stroke.coverage,
+                        index,
+                        (x0, y0, x1, y1),
+                        stroke.color_sample,
+                        erase,
+                        stroke.brush.mode == BrushMode::Erase,
+                        flow,
+                        (capped && !airbrush_tick).then_some((pressure, stroke.brush.opacity)),
+                        airbrush_tick.then_some((stroke.brush.opacity, pressure)),
+                        device_stamp,
+                        shape,
+                    );
+                }
+            }
+        }
         let smudge = if wet_smudge {
             None
         } else {
@@ -2748,9 +3029,94 @@ impl Document {
             point.x - f64::from(appearance.offset_x),
             point.y - f64::from(appearance.offset_y),
         );
+        let round = if !IMAGED
+            && !DUAL
+            && radius >= 64.
+            && stroke.wet.is_none()
+            && stroke.taper.is_none()
+            && stroke.outline.is_none()
+            && !stroke.program.airbrush.enabled()
+        {
+            stroke.program.round_profile(radius, geometry)
+        } else {
+            None
+        };
+        #[cfg(test)]
+        let round = if self.reference_round_path {
+            None
+        } else {
+            round
+        };
+        // Tip textures can add coverage outside the round silhouette.
+        let round = round.filter(|_| !TEXTURED);
+        let solid = skip_saturated
+            && round.is_some()
+            && smudge.is_none()
+            && !mask
+            && !alpha_locked
+            && (!erase || stroke.brush.opacity == 1.)
+            && stroke.coverage_tool_stable
+            && !stroke.program.color.active()
+            && write_blend == crate::BlendMode::Normal
+            && flow == 1.
+            && pressure_opacity.unwrap_or(1.) == 1.
+            && (opaque_repeat || capped);
         for ty in y0.div_euclid(64)..=(y1 - 1).div_euclid(64) {
             for tx in x0.div_euclid(64)..=(x1 - 1).div_euclid(64) {
                 let coord = TileCoord::from_signed(tx as i32, ty as i32);
+                use crate::selection::TileCoverage;
+                let mut selection_tile = None;
+                if let Some((core, width)) = round {
+                    let dx = (tx as f64 * 64. + 32. - px).abs();
+                    let dy = (ty as f64 * 64. + 32. - py).abs();
+                    if (dx - 31.5).max(0.).hypot((dy - 31.5).max(0.))
+                        > core + 8. * width.max(0.25) + 1e-7
+                    {
+                        continue;
+                    }
+                    if SELECTED {
+                        let tile = self.selection_cache.tile(
+                            &self.selection,
+                            tx * 64 + i64::from(appearance.offset_x),
+                            ty * 64 + i64::from(appearance.offset_y),
+                        );
+                        if matches!(tile, TileCoverage::Empty) {
+                            continue;
+                        }
+                        selection_tile = Some(tile);
+                    }
+                    if solid && !matches!(selection_tile, Some(TileCoverage::Partial(_))) {
+                        // A shared full-coverage tile is also a constant-time
+                        // saturation test for later, partially overlapping dabs.
+                        if stroke.coverage.get(&coord).is_some_and(|tile| {
+                            stroke
+                                .solid_tiles
+                                .iter()
+                                .any(|(p, t)| p.alpha() == 1. && Arc::ptr_eq(t, tile))
+                        }) {
+                            continue;
+                        }
+                        if tx * 64 >= x0
+                            && (tx + 1) * 64 <= x1
+                            && ty * 64 >= y0
+                            && (ty + 1) * 64 <= y1
+                            && (dx + 31.5).hypot(dy + 31.5) < core - 1e-7
+                        {
+                            if let Some(written) = self.write_solid_round_tile(
+                                &mut stroke.before,
+                                &mut stroke.coverage,
+                                &mut stroke.solid_tiles,
+                                (!erase).then(|| stroke.color_sample.scaled(stroke.brush.opacity)),
+                                index,
+                                coord,
+                                (tx, ty),
+                            )? {
+                                changed |= written;
+                                continue;
+                            }
+                        }
+                    }
+                }
                 self.capture_taper_tile(
                     stroke.layer,
                     &mut stroke.taper,
@@ -2804,7 +3170,14 @@ impl Document {
                 for y in y0.max(ty * 64)..y1.min((ty + 1) * 64) {
                     let start_x = x0.max(tx * 64);
                     let end_x = x1.min((tx + 1) * 64);
-                    let selection_row = if SELECTED {
+                    let selection_row = if let Some(TileCoverage::Partial(values)) = &selection_tile
+                    {
+                        let offset = ((y - ty * 64) * 64 + start_x - tx * 64) as usize;
+                        let mut row = [0.; 64];
+                        let count = (end_x - start_x) as usize;
+                        row[..count].copy_from_slice(&values[offset..offset + count]);
+                        row
+                    } else if SELECTED && selection_tile.is_none() {
                         self.selection_cache.row(
                             &self.selection,
                             start_x + i64::from(appearance.offset_x),
@@ -2849,11 +3222,31 @@ impl Document {
                                 continue;
                             }
                         }
-                        let mut coverage = if IMAGED {
+                        let mut coverage = if let Some(sample) = &gpu_tip {
+                            sample(
+                                x as f64 + 0.5 + f64::from(appearance.offset_x),
+                                y as f64 + 0.5 + f64::from(appearance.offset_y),
+                            )
+                        } else if IMAGED {
                             mask_dab
                                 .as_ref()
                                 .expect("compiled image dab")
                                 .coverage(x as f64 + 0.5 - px, y as f64 + 0.5 - py)
+                        } else if let Some((core, width)) = round {
+                            // Use exact falloff only in the shoulder. Leave a margin for
+                            // the original hypot rounding at both boundaries.
+                            let dx = x as f64 + 0.5 - px;
+                            let dy = y as f64 + 0.5 - py;
+                            let d2 = dx * dx + dy * dy;
+                            let outer = core + 8. * width.max(0.25);
+                            if d2 > outer * outer + 1e-6 {
+                                continue;
+                            }
+                            if d2 < core * core - 1e-6 {
+                                1.
+                            } else {
+                                round_paint::round_coverage(dx, dy, (core, width))
+                            }
                         } else {
                             stroke.program.procedural_coverage_with_geometry(
                                 x as f64 + 0.5 - px,
@@ -2880,7 +3273,7 @@ impl Document {
                                 );
                             }
                         }
-                        let texture_amount = if TEXTURED {
+                        let texture_amount = if paper_texture {
                             texture_dab.as_ref().expect("compiled texture").coverage(
                                 x as f64 + 0.5 + f64::from(appearance.offset_x),
                                 y as f64 + 0.5 + f64::from(appearance.offset_y),
@@ -2888,7 +3281,7 @@ impl Document {
                         } else {
                             1.
                         };
-                        if texture_amount == 0. && (!TEXTURED || paper_texture) {
+                        if texture_amount == 0. {
                             continue;
                         }
                         if TEXTURED && !paper_texture {
@@ -3424,406 +3817,20 @@ impl Document {
 }
 
 #[cfg(test)]
-mod paging_failures {
-    use super::*;
-    #[test]
-    fn corrupt_shared_history_page_does_not_change_pixels_revision_or_stack() {
-        let tiles = (0..2)
-            .map(|x| {
-                let pixels = (0..4096)
-                    .map(|i| Pixel::from_straight([i as f32 / 4096., 0.3, 0.4, 1.]).unwrap())
-                    .collect();
-                (TileCoord { x, y: 0 }, Tile::from_pixels(pixels).unwrap())
-            })
-            .collect();
-        let mut doc = Document::from_import(
-            128,
-            64,
-            vec![crate::ImportedLayer {
-                name: "noise".into(),
-                properties: LayerProperties::default(),
-                tiles,
-            }],
-            0,
-            DocumentOptions {
-                max_resident_tiles: 1,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        doc.begin_stroke(Brush::default(), InputPoint::new(16., 16., 1.))
-            .unwrap();
-        doc.end_stroke().unwrap();
-        assert!(matches!(
-            doc.history.undo.back(),
-            Some(StoredCommand::Paged(..))
-        ));
-        let pixel = doc.try_pixel(16, 16).unwrap();
-        let revision = doc.revision();
-        let depth = doc.history_depth();
-        doc.pool.corrupt_for_test();
-        assert!(matches!(doc.undo(), Err(Error::Storage(_))));
-        assert_eq!(doc.try_pixel(16, 16).unwrap(), pixel);
-        assert_eq!(doc.revision(), revision);
-        assert_eq!(doc.history_depth(), depth);
-    }
-    #[test]
-    fn scratch_write_failure_restores_whole_stroke_and_prior_history() {
-        let mut doc = Document::with_options(
-            256,
-            256,
-            DocumentOptions {
-                max_resident_tiles: 1,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        doc.set_layer_properties(
-            1,
-            LayerProperties {
-                opacity: 0.8,
-                visible: true,
-            },
-        )
-        .unwrap();
-        let history = doc.history_depth();
-        crate::page_pool::fail_writes_for_test(true);
-        let result = doc.begin_stroke(
-            Brush {
-                radius: 128.,
-                ..Default::default()
-            },
-            InputPoint::new(128., 128., 1.),
-        );
-        crate::page_pool::fail_writes_for_test(false);
-        assert!(matches!(result, Err(Error::Storage(_))));
-        assert_eq!(doc.tile_count(), 0);
-        assert_eq!(doc.history_depth(), history);
-        assert!(!doc.stroke_active());
-        assert_eq!(doc.storage_stats().resident_tiles, 0);
-        doc.begin_stroke(Brush::default(), InputPoint::new(20., 20., 1.))
-            .unwrap();
-        doc.end_stroke().unwrap();
-        assert_eq!(doc.history_depth().0, history.0 + 1);
-    }
-}
+#[path = "tests/mod_paging_failures.rs"]
+mod paging_failures;
 
 #[cfg(test)]
-mod dual_path_tests {
-    use super::*;
-    use crate::{BrushDynamics, BrushTip, DualBrush, DualMode, ScatterDynamics, SecondaryTip};
-    fn definition() -> BrushDefinition {
-        let tip = BrushTip {
-            pressure_size: false,
-            pressure_flow: false,
-            ..Default::default()
-        };
-        BrushDefinition {
-            brush: Brush {
-                radius: 8.,
-                opacity: 0.4,
-                ..Default::default()
-            },
-            tip,
-            dual: DualBrush::new(
-                true,
-                DualMode::Multiply,
-                SecondaryTip::new(
-                    3.,
-                    tip,
-                    None,
-                    BrushDynamics {
-                        scatter: ScatterDynamics::new(true, 0.5, true, 3, 0.5, 31).unwrap(),
-                        ..Default::default()
-                    },
-                )
-                .unwrap()
-                .with_spacing(0.13)
-                .unwrap(),
-            ),
-            ..Default::default()
-        }
-    }
-    #[test]
-    fn secondary_sequence_and_field_do_not_follow_primary_spacing_or_scatter() {
-        let mut a = Document::new(96, 64).unwrap();
-        let mut b = Document::new(96, 64).unwrap();
-        let mut fine = definition();
-        fine.brush.spacing = 0.02;
-        let mut coarse = fine.clone();
-        coarse.brush.spacing = 1.;
-        coarse.dynamics.scatter = ScatterDynamics::new(true, 0.5, true, 5, 0.5, 3).unwrap();
-        a.begin_brush_stroke(fine, InputPoint::new(16.5, 32.5, 1.))
-            .unwrap();
-        b.begin_brush_stroke(coarse, InputPoint::new(16.5, 32.5, 1.))
-            .unwrap();
-        a.stroke_to(InputPoint::new(70.5, 32.5, 1.)).unwrap();
-        b.stroke_to(InputPoint::new(70.5, 32.5, 1.)).unwrap();
-        let left = a.stroke.as_ref().unwrap();
-        let right = b.stroke.as_ref().unwrap();
-        assert_eq!(left.dual_index, right.dual_index);
-        assert!(left.dual_index > 50);
-        assert_ne!(left.random_index, right.random_index);
-        assert_eq!(left.dual_coverage.len(), right.dual_coverage.len());
-        for (coord, tile) in &left.dual_coverage {
-            assert_eq!(
-                tile.try_pixels().unwrap(),
-                right.dual_coverage[coord].try_pixels().unwrap()
-            );
-        }
-        let weak = Arc::downgrade(left.dual_coverage.values().next().unwrap());
-        a.end_stroke().unwrap();
-        assert!(weak.upgrade().is_none());
-        assert!(a.stroke.is_none());
-        b.cancel_stroke().unwrap();
-        assert_eq!(b.tile_count(), 0);
-    }
-    #[test]
-    fn secondary_paging_failure_rolls_back_pixels_history_and_field() {
-        let mut doc = Document::with_options(
-            128,
-            64,
-            DocumentOptions {
-                max_resident_tiles: 1,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let history = doc.history_depth();
-        doc.begin_brush_stroke(definition(), InputPoint::new(32.5, 32.5, 1.))
-            .unwrap();
-        crate::page_pool::fail_writes_for_test(true);
-        let result = doc.stroke_to(InputPoint::new(96.5, 32.5, 1.));
-        crate::page_pool::fail_writes_for_test(false);
-        assert!(matches!(result, Err(Error::Storage(_))));
-        assert!(doc.stroke.is_none());
-        assert_eq!(doc.tile_count(), 0);
-        assert_eq!(doc.history_depth(), history);
-        doc.begin_brush_stroke(definition(), InputPoint::new(32.5, 32.5, 1.))
-            .unwrap();
-        doc.end_stroke().unwrap();
-        assert_eq!(doc.history_depth().0, history.0 + 1);
-    }
-}
+#[path = "tests/mod_dual_path_tests.rs"]
+mod dual_path_tests;
 
 #[cfg(test)]
-mod mix_performance_tests {
-    use super::*;
-    use crate::{
-        BlendMode, BrushDynamics, BrushTip, DualBrush, DualMode, PressureControl, PressureCurve,
-        SecondaryTip,
-    };
-    #[test]
-    fn saturated_optimization_preserves_all_pixels_operators_and_history() {
-        for soft in [false, true] {
-            for mode in 0..27 {
-                for target in 0..3 {
-                    for dual in 0..3 {
-                        let mut fast = Document::new(32, 32).unwrap();
-                        let mut reference = Document::new(32, 32).unwrap();
-                        reference.reference_mix_path = true;
-                        let tip = BrushTip {
-                            hardness: if soft { 0.5 } else { 1. },
-                            flow: if soft { 0.25 } else { 1. },
-                            pressure_size: false,
-                            pressure_flow: false,
-                            ..Default::default()
-                        };
-                        let second =
-                            SecondaryTip::new(8., tip, None, BrushDynamics::default()).unwrap();
-                        let second = if dual == 2 {
-                            second.with_spacing(0.01).unwrap()
-                        } else {
-                            second
-                        };
-                        let dynamics = BrushDynamics {
-                            pressure_opacity: true,
-                            opacity: PressureControl::new(PressureCurve::default(), 0.).unwrap(),
-                            color: if soft {
-                                crate::ColorDynamics::new(true, 0.2, 0.2, 0.2, 0.2, true, 71)
-                                    .unwrap()
-                            } else {
-                                crate::ColorDynamics::default()
-                            },
-                            ..Default::default()
-                        };
-                        let definition = BrushDefinition {
-                            brush: Brush {
-                                radius: 8.,
-                                spacing: 0.02,
-                                opacity: 0.4,
-                                color: Pixel::from_straight([0.4, 0.2, 0.7, 0.75]).unwrap(),
-                                ..Default::default()
-                            },
-                            tip,
-                            dynamics,
-                            write_blend: BlendMode::from_id(mode).unwrap(),
-                            dual: if dual > 0 {
-                                DualBrush::new(true, DualMode::Multiply, second)
-                            } else {
-                                DualBrush::default()
-                            },
-                            ..Default::default()
-                        };
-                        for doc in [&mut fast, &mut reference] {
-                            doc.begin_stroke(
-                                Brush {
-                                    radius: 30.,
-                                    color: Pixel::from_straight([0.6, 0.5, 0.3, 0.37]).unwrap(),
-                                    ..Default::default()
-                                },
-                                InputPoint::new(16.5, 16.5, 1.),
-                            )
-                            .unwrap();
-                            doc.end_stroke().unwrap();
-                            if target == 1 {
-                                let mut a = doc.layer(1).unwrap().appearance();
-                                a.locks = crate::LOCK_TRANSPARENCY;
-                                doc.set_layer_appearance(1, a).unwrap();
-                            } else if target == 2 {
-                                doc.add_mask(1).unwrap();
-                            }
-                            doc.begin_brush_stroke(
-                                definition.clone(),
-                                InputPoint::new(8.5, 16.5, 1.),
-                            )
-                            .unwrap();
-                            if soft {
-                                for i in 0..40 {
-                                    doc.stroke_to(InputPoint::new(
-                                        if i % 2 == 0 { 24.5 } else { 8.5 },
-                                        16.5,
-                                        1.,
-                                    ))
-                                    .unwrap();
-                                }
-                            }
-                            for (x, p, eraser) in [
-                                (24.5, 1., false),
-                                (8.5, 0.25, false),
-                                (24.5, 0.8, false),
-                                (8.5, 1., true),
-                                (24.5, 1., false),
-                            ] {
-                                let mut point = InputPoint::new(x, 16.5, p);
-                                if eraser {
-                                    point.tool = Tool::Eraser;
-                                }
-                                doc.stroke_to(point).unwrap();
-                            }
-                            doc.end_stroke().unwrap();
-                        }
-                        if soft {
-                            assert!(
-                                fast.stagnant_mix_skips > 0,
-                                "low-flow branch mode={mode} target={target} dual={dual}"
-                            );
-                        }
-                        let pixels = |d: &Document| {
-                            d.layers
-                                .iter()
-                                .map(|layer| {
-                                    layer
-                                        .tiles
-                                        .iter()
-                                        .map(|(coord, tile)| {
-                                            (*coord, tile.try_pixels().unwrap().to_vec())
-                                        })
-                                        .collect::<Vec<_>>()
-                                })
-                                .collect::<Vec<_>>()
-                        };
-                        assert_eq!(
-                            pixels(&fast),
-                            pixels(&reference),
-                            "mode={mode} target={target} dual={dual}"
-                        );
-                        assert_eq!(fast.history_depth(), reference.history_depth());
-                        fast.undo().unwrap();
-                        reference.undo().unwrap();
-                        assert_eq!(pixels(&fast), pixels(&reference));
-                        fast.redo().unwrap();
-                        reference.redo().unwrap();
-                        assert_eq!(pixels(&fast), pixels(&reference));
-                    }
-                }
-            }
-        }
-    }
-}
+#[path = "tests/mod_mix_performance_tests.rs"]
+mod mix_performance_tests;
 
 #[cfg(test)]
-mod dual_sizing_tests {
-    use super::*;
-    #[test]
-    fn fixed_independent_first_stamp_uses_real_primary_shape_sample() {
-        let mut d = Document::new(64, 64).unwrap();
-        let definition = BrushDefinition {
-            brush: Brush {
-                radius: 8.,
-                ..Default::default()
-            },
-            tip: crate::BrushTip {
-                pressure_size: true,
-                ..Default::default()
-            },
-            dynamics: crate::BrushDynamics {
-                shape_jitter: crate::ShapeJitter::new(true, 0.8, 0.1, 0., 0., 0.01, 17).unwrap(),
-                ..Default::default()
-            },
-            dual: crate::DualBrush::new(
-                true,
-                crate::DualMode::Multiply,
-                crate::SecondaryTip::default().with_spacing(0.01).unwrap(),
-            )
-            .with_sizing(
-                crate::DualSizing::new(
-                    crate::DualSizeMode::Relative,
-                    8.,
-                    crate::DualWidthRule::FixedWidth,
-                )
-                .unwrap(),
-            ),
-            ..Default::default()
-        };
-        let point = InputPoint::new(32.5, 32.5, 0.25);
-        d.begin_brush_stroke(definition, point).unwrap();
-        let stroke = d.stroke.as_ref().unwrap();
-        assert_eq!(
-            stroke.shape_sample.size,
-            stroke
-                .program
-                .shape_jitter
-                .sample(stroke.random_stroke, 0, 0)
-                .size
-        );
-        let radius = f64::from(8. * stroke.shape_sample.size * 0.25);
-        let expected = stroke.program.dual.as_ref().unwrap().dab(
-            point,
-            None,
-            stroke.random_stroke,
-            0,
-            0,
-            radius,
-            1.,
-        );
-        for y in 0..64 {
-            for x in 0..64 {
-                let coord = TileCoord::from_signed(0, 0);
-                let field = stroke
-                    .dual_coverage
-                    .get(&coord)
-                    .unwrap()
-                    .try_pixels()
-                    .unwrap();
-                assert_eq!(
-                    field[y * 64 + x].alpha(),
-                    expected.coverage(0, x as f64 + 0.5, y as f64 + 0.5)
-                );
-            }
-        }
-    }
-}
+#[path = "tests/mod_dual_sizing_tests.rs"]
+mod dual_sizing_tests;
 
 #[cfg(test)]
 #[path = "stroke/document_input_work_tests.rs"]
@@ -3854,52 +3861,11 @@ impl Stroke {
 }
 
 #[cfg(test)]
-mod tip_direction_stability_tests {
-    use super::*;
-    fn document() -> Document {
-        let mut doc = Document::new(128, 128).unwrap();
-        doc.begin_brush_stroke(
-            crate::BrushDefinition::default(),
-            InputPoint::new(32., 32., 1.),
-        )
-        .unwrap();
-        doc
-    }
-    #[test]
-    fn initial_heading_ignores_subpixel_jitter_and_resets() {
-        let mut doc = document();
-        let stroke = doc.stroke.as_mut().unwrap();
-        for (x, y) in [(32.2, 32.1), (31.9, 32.2), (32.1, 31.8)] {
-            stroke.update_tip_direction(InputPoint::new(x, y, 1.));
-        }
-        assert_eq!(stroke.initial_direction, None);
-        stroke.update_tip_direction(InputPoint::new(32., 34., 1.));
-        assert!((stroke.initial_direction.unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
-        stroke.update_tip_direction(InputPoint::new(40., 34., 1.));
-        assert!((stroke.initial_direction.unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
-        assert_eq!(document().stroke.unwrap().initial_direction, None);
-    }
-    #[test]
-    fn heading_wraps_shortest_way_and_real_turn_converges() {
-        let mut doc = document();
-        let s = doc.stroke.as_mut().unwrap();
-        s.tip_direction = Some(179_f64.to_radians());
-        let target = (-179_f64).to_radians();
-        s.update_tip_direction(InputPoint::new(32. + target.cos(), 32. + target.sin(), 1.));
-        assert!((s.tip_direction.unwrap() - 179_f64.to_radians()).abs() < 2.1_f64.to_radians());
-        let a = s.tip_direction.unwrap();
-        let p = s.tip_direction_anchor;
-        s.update_tip_direction(InputPoint::new(p.x, p.y + 1., 1.));
-        assert!(
-            s.tip_direction.unwrap() < a && s.tip_direction.unwrap() > std::f64::consts::FRAC_PI_2
-        );
-        for _ in 0..64 {
-            let p = s.tip_direction_anchor;
-            s.update_tip_direction(InputPoint::new(p.x, p.y + 1., 1.));
-        }
-        assert!((s.tip_direction.unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
-    }
-}
+#[path = "tests/mod_tip_direction_stability_tests.rs"]
+mod tip_direction_stability_tests;
 
 #[cfg(test)]
 mod shared_stroke_history_tests;
+
+#[cfg(test)]
+include!("tests/mod_standalone.rs");

@@ -1,0 +1,353 @@
+use super::*;
+
+fn seed() -> Document {
+    let mut d = Document::new(128, 96).unwrap();
+    // Include a retained tile outside the visible canvas.
+    d.layers[0].tiles.insert(
+        TileCoord::from_signed(-1, 0),
+        Arc::new(
+            Tile::from_pixels(vec![Pixel::from_straight([1., 0., 0., 1.]).unwrap(); 4096])
+                .unwrap(),
+        ),
+    );
+    d
+}
+
+#[test]
+fn layer_moves_normalize_overlaps_and_commit_one_history() {
+    let mut d = seed();
+    let a = d.active_layer();
+    let b = d.add_layer("other").unwrap();
+    let mask = d.add_mask(a).unwrap();
+    let group = d.group_layer(a, "group").unwrap();
+    let ids = [group, a, mask, b];
+    let depth = d.history_depth();
+    let tiles = d.layer(a).unwrap().tiles.clone();
+    d.begin_layer_moves(&ids, true).unwrap();
+    assert!(d.layer_move_deferred());
+    for (x, y) in [(3, 5), (-18, 12), (0, 0), (9, -7)] {
+        d.update_layer_move(x, y).unwrap();
+        for id in [a, mask, b] {
+            let a = d.layer(id).unwrap().appearance;
+            assert_eq!((a.offset_x, a.offset_y), (x, y));
+        }
+        assert_eq!(d.history_depth(), depth);
+    }
+    d.cancel_layer_move().unwrap();
+    for id in [a, mask, b] {
+        assert_eq!(d.layer(id).unwrap().appearance.offset_x, 0);
+    }
+    d.begin_layer_moves(&ids, true).unwrap();
+    d.update_layer_move(20, 1).unwrap();
+    d.commit_layer_move(11, -4).unwrap();
+    assert_eq!(d.history_depth().0, depth.0 + 1);
+    for id in [a, mask, b] {
+        assert_eq!(d.layer(id).unwrap().appearance.offset_x, 11);
+    }
+    d.undo().unwrap();
+    for id in [a, mask, b] {
+        assert_eq!(d.layer(id).unwrap().appearance.offset_x, 0);
+    }
+    d.redo().unwrap();
+    for id in [a, mask, b] {
+        assert_eq!(d.layer(id).unwrap().appearance.offset_y, -4);
+    }
+    for (key, tile) in tiles {
+        assert!(Arc::ptr_eq(&tile, &d.layer(a).unwrap().tiles[&key]));
+    }
+    let depth = d.history_depth();
+    d.begin_layer_moves(&ids, false).unwrap();
+    d.update_layer_move(5, 5).unwrap();
+    d.commit_layer_move(0, 0).unwrap();
+    assert_eq!(d.history_depth(), depth);
+}
+#[test]
+fn layer_moves_validate_every_target_before_changes() {
+    let mut d = seed();
+    let a = d.active_layer();
+    let b = d.add_layer("other").unwrap();
+    let mut locked = d.layer(b).unwrap().appearance;
+    locked.locks = crate::LOCK_POSITION;
+    d.set_layer_appearance(b, locked).unwrap();
+    let depth = d.history_depth();
+    assert!(d.begin_layer_moves(&[a, b], false).is_err());
+    assert!(!d.layer_move_active());
+    assert!(d.move_layers(&[a, b], 5, 2).is_err());
+    assert_eq!(d.layer(a).unwrap().appearance.offset_x, 0);
+    assert_eq!(d.history_depth(), depth);
+    locked.locks = 0;
+    d.set_layer_appearance(b, locked).unwrap();
+    assert!(d.begin_layer_moves(&[a, a], false).is_err());
+    assert!(d.begin_layer_moves(&[a, 9999], false).is_err());
+    assert!(d.begin_layer_moves(&[], false).is_err());
+    let depth = d.history_depth();
+    d.begin_layer_moves(&[a, b], false).unwrap();
+    d.update_layer_move(3, 2).unwrap();
+    assert!(d.commit_layer_move(i32::MAX, 2).is_err());
+    assert!(!d.layer_move_active());
+    assert_eq!(d.history_depth(), depth);
+    for id in [a, b] {
+        assert_eq!(d.layer(id).unwrap().appearance.offset_x, 0);
+    }
+}
+#[test]
+fn layer_move_absolute_preview_cancel_commit_and_history() {
+    for deferred in [false, true] {
+        let mut d = seed();
+        let id = d.active_layer();
+        let depth = d.history_depth();
+        let tiles = d.layers[0].tiles.clone();
+        d.begin_layer_move(id, deferred).unwrap();
+        let source = d.resident_preview().map(|p| p.source);
+        assert_eq!(d.layer_move_deferred(), deferred);
+        d.update_layer_move(64, 0).unwrap();
+        assert_eq!(d.pixel(10, 10).alpha(), 1.);
+        d.update_layer_move(0, 0).unwrap();
+        assert_eq!(d.pixel(10, 10).alpha(), 0.);
+        for (x, y) in [(140, 2), (-80, -3), (12, 5)] {
+            d.update_layer_move(x, y).unwrap();
+            assert_eq!(d.layer(id).unwrap().appearance.offset_x, x);
+            assert_eq!(d.history_depth(), depth);
+            if let Some(source) = &source {
+                let packet = d.resident_preview().unwrap();
+                assert!(Arc::ptr_eq(source, &packet.source));
+                assert_eq!(packet.vertices.len(), 4);
+                assert!(source.bounds[0] < 0);
+                let uv = packet.vertices[0][2];
+                assert_eq!(
+                    uv,
+                    (-x as f32 - source.bounds[0] as f32) / source.bounds[2] as f32
+                );
+            }
+        }
+        assert!(d.move_layer(id, 1, 1).is_err());
+        d.cancel_layer_move().unwrap();
+        assert_eq!(d.layer(id).unwrap().appearance.offset_x, 0);
+        assert_eq!(d.history_depth(), depth);
+        d.begin_layer_move(id, deferred).unwrap();
+        d.update_layer_move(-140, 30).unwrap();
+        d.commit_layer_move(20, -7).unwrap();
+        assert_eq!(d.history_depth().0, depth.0 + 1);
+        assert_eq!(d.layer(id).unwrap().appearance.offset_x, 20);
+        d.undo().unwrap();
+        assert_eq!(d.layer(id).unwrap().appearance.offset_x, 0);
+        d.redo().unwrap();
+        assert_eq!(d.layer(id).unwrap().appearance.offset_y, -7);
+        for (key, tile) in &tiles {
+            assert!(Arc::ptr_eq(tile, &d.layers[0].tiles[key]));
+        }
+        let depth = d.history_depth();
+        d.begin_layer_move(id, deferred).unwrap();
+        d.update_layer_move(5, 3).unwrap();
+        d.commit_layer_move(0, 0).unwrap();
+        assert_eq!(d.history_depth(), depth);
+    }
+}
+
+#[test]
+fn layer_move_mask_group_locks_and_invalid_final_are_atomic() {
+    let mut d = seed();
+    let owner = d.active_layer();
+    let mask = d.add_mask(owner).unwrap();
+    d.begin_layer_move(owner, true).unwrap();
+    assert!(d.layer_move_deferred());
+    d.update_layer_move(7, -5).unwrap();
+    for id in [owner, mask] {
+        assert_eq!(d.layer(id).unwrap().appearance.offset_x, 7);
+    }
+    d.cancel_layer_move().unwrap();
+    let group = d.group_layer(owner, "group").unwrap();
+    let depth = d.history_depth();
+    d.begin_layer_move(group, true).unwrap();
+    d.update_layer_move(3, 4).unwrap();
+    assert_eq!(d.layer(owner).unwrap().appearance.offset_y, 4);
+    assert_eq!(d.layer(mask).unwrap().appearance.offset_y, 4);
+    assert!(d.update_layer_move(i32::MAX, 1).is_err());
+    assert_eq!(d.layer(owner).unwrap().appearance.offset_x, 3);
+    assert!(d.commit_layer_move(i32::MAX, 1).is_err());
+    assert!(!d.layer_move_active());
+    assert_eq!(d.layer(owner).unwrap().appearance.offset_x, 0);
+    assert_eq!(d.history_depth(), depth);
+    let mut appearance = d.layer(group).unwrap().appearance;
+    appearance.locks = crate::LOCK_POSITION;
+    d.set_layer_appearance(group, appearance).unwrap();
+    assert!(d.begin_layer_move(owner, true).is_err());
+    assert!(!d.layer_move_active());
+}
+
+#[test]
+fn layer_move_placed_image_retains_model_and_uses_pixel_fallback() {
+    let source = seed();
+    let mut d = Document::new(128, 96).unwrap();
+    let id = d
+        .place_image(source.layers[0].clone(), 8, 8, "image".into())
+        .unwrap();
+    d.commit_transform().unwrap();
+    let model = d.layer(id).unwrap().placed.as_ref().unwrap().clone();
+    let depth = d.history_depth();
+    d.begin_layer_move(id, true).unwrap();
+    assert!(!d.layer_move_deferred());
+    d.update_layer_move(8, -3).unwrap();
+    d.commit_layer_move(9, 4).unwrap();
+    assert_eq!(d.history_depth().0, depth.0 + 1);
+    assert!(Arc::ptr_eq(
+        &model,
+        d.layer(id).unwrap().placed.as_ref().unwrap()
+    ));
+    d.undo().unwrap();
+    assert_eq!(d.layer(id).unwrap().appearance.offset_x, 0);
+}
+fn masked_seed() -> (Document, LayerId, LayerId) {
+    let mut d = Document::new(128, 96).unwrap();
+    let owner = d.active_layer();
+    d.layers[0].tiles.insert(
+        TileCoord::from_signed(0, 0),
+        Arc::new(Tile::from_pixels(vec![Pixel::WHITE; 4096]).unwrap()),
+    );
+    d.move_layer(owner, 12, 7).unwrap();
+    let mask = d.add_mask(owner).unwrap();
+    let i = d.layer_index(mask).unwrap();
+    let pixels = (0..4096)
+        .map(|i| {
+            if i % 64 < 30 {
+                Pixel::from_straight([0., 0., 0., 0.75]).unwrap()
+            } else {
+                Pixel::TRANSPARENT
+            }
+        })
+        .collect();
+    d.layers[i].tiles.insert(
+        TileCoord::from_signed(0, 0),
+        Arc::new(Tile::from_pixels(pixels).unwrap()),
+    );
+    d.layers[i].appearance.offset_x = 4;
+    d.layers[i].appearance.offset_y = 9;
+    (d, owner, mask)
+}
+#[test]
+fn mask_link_history_movement_locks_and_bundle_preserve_independent_coordinates() {
+    let (mut d, owner, mask) = masked_seed();
+    assert!(d.layer(mask).unwrap().mask_linked());
+    assert!(d.set_mask_linked(owner, false).is_err());
+    let depth = d.history_depth();
+    let tile = d
+        .layer(mask)
+        .unwrap()
+        .tiles
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    d.set_mask_linked(mask, false).unwrap();
+    assert_eq!(d.history_depth().0, depth.0 + 1);
+    d.set_mask_linked(mask, false).unwrap();
+    assert_eq!(d.history_depth().0, depth.0 + 1);
+    d.undo().unwrap();
+    assert!(d.layer(mask).unwrap().mask_linked());
+    d.redo().unwrap();
+    assert!(!d.layer(mask).unwrap().mask_linked());
+    assert!(Arc::ptr_eq(
+        &tile,
+        d.layer(mask).unwrap().tiles.values().next().unwrap()
+    ));
+    let mut a = d.layer(mask).unwrap().appearance();
+    a.locks = crate::LOCK_POSITION;
+    d.set_layer_appearance(mask, a).unwrap();
+    d.begin_layer_move(owner, false).unwrap();
+    d.update_layer_move(5, 3).unwrap();
+    assert_eq!(d.layer(owner).unwrap().appearance.offset_x, 17);
+    assert_eq!(d.layer(mask).unwrap().appearance.offset_x, 4);
+    d.cancel_layer_move().unwrap();
+    d.move_layer(owner, 5, 3).unwrap();
+    assert_eq!(d.layer(mask).unwrap().appearance.offset_y, 9);
+    assert!(d.move_layers(&[owner, mask], 1, 1).is_err());
+    a.locks = 0;
+    d.set_layer_appearance(mask, a).unwrap();
+    d.move_layer(mask, 2, 1).unwrap();
+    assert_eq!(d.layer(owner).unwrap().appearance.offset_x, 17);
+    assert_eq!(d.layer(mask).unwrap().appearance.offset_x, 6);
+    let group = d.group_layer(owner, "group").unwrap();
+    let gm = d.add_mask(group).unwrap();
+    d.set_mask_linked(gm, false).unwrap();
+    d.move_layer(group, 3, 2).unwrap();
+    assert_eq!(d.layer(owner).unwrap().appearance.offset_x, 20);
+    assert_eq!(d.layer(mask).unwrap().appearance.offset_x, 6);
+    assert_eq!(d.layer(gm).unwrap().appearance.offset_x, 0);
+    d.set_mask_linked(mask, true).unwrap();
+    d.move_layer(group, 1, 1).unwrap();
+    assert_eq!(d.layer(mask).unwrap().appearance.offset_x, 7);
+    let bytes = d.embedded_layers().unwrap();
+    let restored = Document::from_embedded_layers(
+        128,
+        96,
+        &bytes,
+        owner,
+        DocumentOptions::default(),
+        paint_storage::ScratchSpace::system(),
+    )
+    .unwrap();
+    assert!(restored.layer(mask).unwrap().mask_linked());
+    assert!(!restored.layer(gm).unwrap().mask_linked());
+    let copied = d.copy_layers(&[group]).unwrap();
+    let pasted = d.paste_layers(&copied, group).unwrap();
+    assert!(!d.mask_for(pasted).unwrap().mask_linked());
+}
+#[test]
+fn mask_transform_uses_absolute_coordinates_and_respects_link_policy() {
+    for linked in [false, true] {
+        for mask_only in [false, true] {
+            let (mut d, owner, mask) = masked_seed();
+            d.set_mask_linked(mask, linked).unwrap();
+            let bytes = d.embedded_layers().unwrap();
+            let mut expected = Document::from_embedded_layers(
+                128,
+                96,
+                &bytes,
+                owner,
+                DocumentOptions::default(),
+                paint_storage::ScratchSpace::system(),
+            )
+            .unwrap();
+            let target = if mask_only { mask } else { owner };
+            expected.move_layer(target, 5, 3).unwrap();
+            if mask_only {
+                d.set_active_layer(mask).unwrap();
+                d.begin_transform().unwrap();
+            } else {
+                d.begin_transform_layers(&[owner]).unwrap();
+            }
+            let mut g = d.transform_geometry().unwrap();
+            g.interpolation = 0;
+            for p in &mut g.points {
+                p[0] += 5.;
+                p[1] += 3.;
+            }
+            d.update_transform(g).unwrap();
+            d.commit_transform().unwrap();
+            for y in 0..96 {
+                for x in 0..128 {
+                    assert_eq!(
+                        d.pixel(x, y),
+                        expected.pixel(x, y),
+                        "linked={linked} mask_only={mask_only} at {x},{y}"
+                    );
+                }
+            }
+            d.undo().unwrap();
+            let before = Document::from_embedded_layers(
+                128,
+                96,
+                &bytes,
+                owner,
+                DocumentOptions::default(),
+                paint_storage::ScratchSpace::system(),
+            )
+            .unwrap();
+            for y in 0..96 {
+                for x in 0..128 {
+                    assert_eq!(d.pixel(x, y), before.pixel(x, y));
+                }
+            }
+        }
+    }
+}

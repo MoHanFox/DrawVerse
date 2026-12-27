@@ -1377,7 +1377,7 @@ Window {
         auto *overlay=findVisualItem(window->contentItem(),"transformOverlay");QVERIFY(overlay);
         auto *menu=overlay->findChild<QObject*>("transformContextMenu");QVERIFY(menu);
         auto *cancel=menu->findChild<QQuickItem*>(QString::fromUtf8("glassMenuItem:取消"));QVERIFY(cancel);
-        QVERIFY(cancel->implicitHeight()<=32);QCOMPARE(menu->property("padding").toInt(),6);
+        QVERIFY(cancel->implicitHeight()<=32);QCOMPARE(menu->property("padding").toInt(),5);
         QSignalSpy states(&client,&PaintCoreClient::stateChanged);
         QVERIFY(client.beginTransform());QVERIFY(overlay->isVisible());
         states.clear();QTRY_VERIFY(!client.transformActive() && !client.transformBusy());

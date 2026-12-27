@@ -309,11 +309,24 @@ fn input_pages_reject_geometry_time_segment_and_work_limits_before_allocation_of
         ..start()
     };
     assert!(BrushInputSchedule::new(first, s, vec![segment(1., 0., 1.)]).is_err());
-    assert!(BrushInputSchedule::new(start(), steps(false), vec![segment(5000., 0., 1.)]).is_err());
+    // Long movements now span multiple bounded pages without losing dabs.
+    let long =
+        BrushInputSchedule::new(start(), steps(false), vec![segment(5000., 0., 1.)]).unwrap();
+    let events = collect(long, InputScheduleBudget::default());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, InputScheduleEvent::Dab { .. }))
+            .count(),
+        8333
+    );
+    assert!(
+        BrushInputSchedule::new(start(), steps(false), vec![segment(100000., 0., 1.)]).is_err()
+    );
     let s = InputScheduleSteps {
         primary_work: InputScheduleWork {
             dabs: 1,
-            visits: 8_000_001,
+            visits: MAX_INPUT_SCHEDULE_VISITS + 1,
         },
         ..steps(false)
     };
@@ -326,7 +339,7 @@ fn input_pages_smaller_budget_failure_preserves_cursor_and_cannot_raise_old_limi
         (1, 0, 1),
         (1, 1, 0),
         (8193, 1, 1),
-        (1, 8_000_001, 1),
+        (1, MAX_INPUT_PAGE_VISITS + 1, 1),
         (1, 1, 8193),
     ] {
         assert!(InputScheduleBudget::new(values.0, values.1, values.2).is_err());
@@ -400,4 +413,27 @@ fn input_pages_preserve_the_existing_disabled_secondary_infinity_sentinel() {
         legacy(first, steps(false), &segments)
     );
     assert!(BrushInputSchedule::new(first, steps(true), segments).is_err());
+}
+
+#[test]
+fn input_pages_isolate_large_texture_stamps() {
+    let mut s = steps(false);
+    s.primary_work = InputScheduleWork {
+        dabs: 1,
+        visits: 2831 * 2831 * 10,
+    };
+    let mut plan = BrushInputSchedule::new(start(), s, vec![segment(6.1, 0., 1.)]).unwrap();
+    assert!(plan
+        .prepare_page(InputScheduleBudget::new(1, 1024, 1).unwrap())
+        .is_err());
+    let mut stamps = 0;
+    while !plan.complete() {
+        let page = plan.prepare_page(InputScheduleBudget::default()).unwrap();
+        if page.work.dabs > 0 {
+            assert_eq!(page.work.dabs, 1);
+            stamps += 1;
+        }
+        plan.adopt(page).unwrap();
+    }
+    assert_eq!(stamps, 10);
 }

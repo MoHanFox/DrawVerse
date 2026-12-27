@@ -30,7 +30,14 @@
 #include <memory>
 
 int main(int argc,char **argv) {
-    configureUiScale();
+    QString scaleProfile;
+    for(int i=1;i+1<argc;++i) {
+        if(QByteArray(argv[i])=="--profile-dir") {
+            scaleProfile=QDir(QString::fromLocal8Bit(argv[i+1])).absoluteFilePath("workspace.ini");
+            break;
+        }
+    }
+    configureUiScale(uiPercent(scaleProfile));
     QQuickWindow::setDefaultAlphaBuffer(true);
     QGuiApplication app(argc,argv);
     app.setOrganizationName("DrawVerse"); app.setApplicationName("DrawVerse");
@@ -67,7 +74,8 @@ int main(int argc,char **argv) {
     if(app.arguments().contains("--migrate-workspace")) { WorkspaceManager workspace(profileDir.isEmpty()?QString():QDir(profileDir).filePath("workspace.ini")); workspace.saveLayout(); return 0; }
     initializeDrawVerseUiResources();
     app.setWindowIcon(QIcon(":/qml/assets/logo.png"));
-    QQuickStyle::setStyle("Basic");
+    QQuickStyle::setStyle("DrawVerseStyle");
+    QQuickStyle::setFallbackStyle("Basic");
     QPalette palette;
     palette.setColor(QPalette::Window,QColor("#242527")); palette.setColor(QPalette::WindowText,QColor("#c5c6c8"));
     palette.setColor(QPalette::Base,QColor("#18191b")); palette.setColor(QPalette::Text,QColor("#c5c6c8"));

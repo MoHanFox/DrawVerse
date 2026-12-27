@@ -17,6 +17,7 @@ pub(super) struct RegionDiscovery<W, F> {
     read_row: F,
     width: u32,
     height: u32,
+    paged: bool,
 }
 
 impl<W: Copy + Default, F: FnMut(u32, u32, u32) -> Result<Vec<(W, bool)>>> RegionDiscovery<W, F> {
@@ -26,7 +27,12 @@ impl<W: Copy + Default, F: FnMut(u32, u32, u32) -> Result<Vec<(W, bool)>>> Regio
             read_row,
             width,
             height,
+            paged: false,
         }
+    }
+    pub fn paged_contiguous(&mut self, x: u32, y: u32) -> Result<()> {
+        self.paged = true;
+        self.contiguous(x, y)
     }
     pub fn global(&mut self) -> Result<()> {
         for ty in 0..self.height.div_ceil(64) {
@@ -61,9 +67,12 @@ impl<W: Copy + Default, F: FnMut(u32, u32, u32) -> Result<Vec<(W, bool)>>> Regio
     fn row(&mut self, tx: u32, y: u32) -> Result<&mut RegionTile<W>> {
         let key = (tx, y / 64);
         if !self.tiles.contains_key(&key) {
-            if self.tiles.len() == MAX_FILL_TILES {
+            if !self.paged && self.tiles.len() == MAX_FILL_TILES {
                 return Err(Error::ResourceLimit("region visited tiles"));
             }
+            self.tiles
+                .try_reserve(1)
+                .map_err(|_| Error::ResourceLimit("region visited tiles"))?;
             self.tiles.insert(
                 key,
                 Box::new(RegionTile {
@@ -152,9 +161,12 @@ impl<W: Copy + Default, F: FnMut(u32, u32, u32) -> Result<Vec<(W, bool)>>> Regio
                         let offset = bits.trailing_zeros();
                         let length = (bits >> offset).trailing_ones();
                         if offset != start % 64 || !in_run {
-                            if stack.len() == MAX_FILL_TILES * 64 {
+                            if !self.paged && stack.len() == MAX_FILL_TILES * 64 {
                                 return Err(Error::ResourceLimit("region pending spans"));
                             }
+                            stack
+                                .try_reserve(1)
+                                .map_err(|_| Error::ResourceLimit("region pending spans"))?;
                             stack.push((start / 64 * 64 + offset, ny));
                         }
                         in_run = offset + length == end % 64 + 1;
@@ -172,110 +184,5 @@ impl<W: Copy + Default, F: FnMut(u32, u32, u32) -> Result<Vec<(W, bool)>>> Regio
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{cell::Cell, collections::VecDeque};
-    #[test]
-    fn spans_match_four_neighbor_reference_across_tile_edges_and_holes() {
-        for (w, h) in [(1, 1), (63, 3), (64, 65), (65, 64), (137, 83)] {
-            for pattern in 0..8 {
-                let weight = |x: u32, y: u32| {
-                    let hash = x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663) ^ pattern;
-                    if x % 7 == 0 || y % 11 == 0 || hash % 5 < 2 {
-                        if hash % 2 == 0 {
-                            255u8
-                        } else {
-                            1
-                        }
-                    } else {
-                        0
-                    }
-                };
-                for (sx, sy) in [(0, 0), (w / 2, h / 2), (w - 1, h - 1)] {
-                    let reads = Cell::new(0);
-                    let mut region = RegionDiscovery::new(w, h, |x, y, count| {
-                        reads.set(reads.get() + 1);
-                        Ok((x..x + count)
-                            .map(|x| {
-                                let v = weight(x, y);
-                                (v, v != 0)
-                            })
-                            .collect())
-                    });
-                    region.contiguous(sx, sy).unwrap();
-                    let mut expected = vec![false; (w * h) as usize];
-                    let mut queue = VecDeque::from([(sx, sy)]);
-                    while let Some((x, y)) = queue.pop_front() {
-                        let i = (y * w + x) as usize;
-                        if expected[i] || weight(x, y) == 0 {
-                            continue;
-                        }
-                        expected[i] = true;
-                        for (x, y) in [
-                            (x.wrapping_sub(1), y),
-                            (x + 1, y),
-                            (x, y.wrapping_sub(1)),
-                            (x, y + 1),
-                        ] {
-                            if x < w && y < h {
-                                queue.push_back((x, y));
-                            }
-                        }
-                    }
-                    for y in 0..h {
-                        for x in 0..w {
-                            let tile = region.tiles.get(&(x / 64, y / 64));
-                            let selected = tile.is_some_and(|t| {
-                                t.selected[(y % 64) as usize] & (1 << (x % 64)) != 0
-                            });
-                            assert_eq!(
-                                selected,
-                                expected[(y * w + x) as usize],
-                                "{w}x{h} pattern={pattern} seed={sx},{sy} pixel={x},{y}"
-                            );
-                            if selected {
-                                assert_eq!(
-                                    tile.unwrap().weights[((y % 64) * 64 + x % 64) as usize],
-                                    weight(x, y)
-                                );
-                            }
-                        }
-                    }
-                    assert!(reads.get() <= region.tiles.len() * 64);
-                }
-            }
-        }
-    }
-    #[test]
-    fn weight_precision_and_connectivity_are_independent() {
-        let mut region = RegionDiscovery::new(65, 1, |_, _, count| {
-            Ok(vec![(f32::MIN_POSITIVE, true); count as usize])
-        });
-        region.contiguous(64, 0).unwrap();
-        assert_eq!(region.tiles[&(0, 0)].selected[0], u64::MAX);
-        assert_eq!(region.tiles[&(0, 0)].weights[0], f32::MIN_POSITIVE);
-        assert_eq!(region.tiles[&(1, 0)].selected[0], 1);
-    }
-    #[test]
-    fn tile_budget_is_enforced_before_sampling_or_allocating_another_tile() {
-        let mut region =
-            RegionDiscovery::new((MAX_FILL_TILES as u32 + 1) * 64, 1, |_, _, count| {
-                Ok(vec![(255u8, true); count as usize])
-            });
-        assert!(matches!(
-            region.contiguous(0, 0),
-            Err(Error::ResourceLimit(_))
-        ));
-        assert_eq!(region.tiles.len(), MAX_FILL_TILES);
-    }
-    #[test]
-    fn global_scan_retains_matches_only_on_long_thin_documents() {
-        let mut region =
-            RegionDiscovery::new((MAX_FILL_TILES as u32 + 1) * 64, 1, |x, _, count| {
-                Ok((x..x + count).map(|x| (255u8, x == 0)).collect())
-            });
-        region.global().unwrap();
-        assert_eq!(region.tiles.len(), 1);
-        assert_eq!(region.tiles[&(0, 0)].selected[0], 1);
-    }
-}
+#[path = "tests/color_region_tests.rs"]
+mod tests;

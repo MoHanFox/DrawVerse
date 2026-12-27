@@ -117,11 +117,12 @@ void MenuBlurLayer::sync() {
 #ifdef Q_OS_WIN
     if(!m_handle || m_syncing)return;
     QScopedValueRollback<bool> guard(m_syncing,true);
-    if(!m_enabled || !m_window){hide();return;}
+    if(!m_enabled || !m_window || !m_composition){hide();return;}
     const auto main=reinterpret_cast<HWND>(m_window->winId()),blur=reinterpret_cast<HWND>(m_handle);
     if(IsIconic(main) || !IsWindowVisible(main) || m_window->visibility()==QWindow::Minimized || m_window->visibility()==QWindow::Hidden){hide();return;}
     RECT bounds{};if(!GetWindowRect(main,&bounds)){hide();return;}
     const int width=bounds.right-bounds.left,height=qRound(m_height*m_window->devicePixelRatio());
+    if(width<=0 || height<=0){hide();return;}
     const int radius=(IsZoomed(main) || m_window->visibility()==QWindow::Maximized || m_window->visibility()==QWindow::FullScreen)?0:qRound(m_radius*m_window->devicePixelRatio());
     const auto region=radius?CreateRoundRectRgn(0,0,width+1,height+1,2*radius,2*radius):CreateRectRgn(0,0,width,height);
     if(!region){hide();return;}
@@ -130,7 +131,11 @@ void MenuBlurLayer::sync() {
         CombineRgn(region,region,bottom,RGN_OR);DeleteObject(bottom);
     }
     if(!SetWindowRgn(blur,region,FALSE)){DeleteObject(region);hide();return;}
-    m_composition->resize(width,height,radius);
+    // A compositor change while crossing adapters can invalidate the native
+    // backdrop. Never let a WinRT exception escape the Windows message hook.
+    if(!m_composition || !m_window || !m_handle)return;
+    try {m_composition->resize(width,height,radius);}
+    catch(const winrt::hresult_error &){hide();return;}
     SetWindowPos(blur,main,bounds.left,bounds.top,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
 #endif
 }

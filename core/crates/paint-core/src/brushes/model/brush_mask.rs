@@ -2,6 +2,18 @@ use crate::{Error, Result};
 
 pub const MAX_BRUSH_MASK_EDGE: u32 = 4096;
 pub const MAX_BRUSH_MASK_BYTES: usize = 16 * 1024 * 1024;
+// Keep the exact f64 normalization used by bilinear interpolation, without
+// issuing four floating point divisions per sample and mip level.
+static NORMALIZED: [f64; 256] = {
+    let mut values = [0.; 256];
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = i as f64 / 255.;
+        i += 1;
+    }
+    values
+};
+
 #[derive(Debug)]
 struct Level {
     width: u32,
@@ -130,18 +142,22 @@ impl BrushMask {
         }
         a + (self.sample_level(u, v, lod.1) - a) * lod.2
     }
+    #[inline]
     fn sample_level(&self, u: f64, v: f64, index: usize) -> f32 {
         let level = &self.levels[index];
         let x = (u * f64::from(level.width) - 0.5).clamp(0., f64::from(level.width - 1));
         let y = (v * f64::from(level.height) - 0.5).clamp(0., f64::from(level.height - 1));
-        let (x0, y0) = (x.floor() as u32, y.floor() as u32);
+        let (x0, y0) = (x as u32, y as u32);
         let (x1, y1) = (
             (x0 + 1).min(level.width - 1),
             (y0 + 1).min(level.height - 1),
         );
-        let at = |x, y| f64::from(level.coverage[(y * level.width + x) as usize]) / 255.;
-        let a = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * (x - f64::from(x0));
-        let b = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * (x - f64::from(x0));
+        let at = |x, y| NORMALIZED[level.coverage[(y * level.width + x) as usize] as usize];
+        let left = at(x0, y0);
+        let tx = x - f64::from(x0);
+        let a = left + (at(x1, y0) - left) * tx;
+        let left = at(x0, y1);
+        let b = left + (at(x1, y1) - left) * tx;
         (a + (b - a) * (y - f64::from(y0))) as f32
     }
 }

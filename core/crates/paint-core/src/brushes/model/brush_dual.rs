@@ -31,7 +31,8 @@ impl DualSizing {
         diameter_offset: f32,
         width_rule: DualWidthRule,
     ) -> Result<Self> {
-        if !diameter_offset.is_finite() || !(-511. ..=511.).contains(&diameter_offset) {
+        let limit = crate::MAX_BRUSH_RADIUS * 2. - 1.;
+        if !diameter_offset.is_finite() || !(-limit..=limit).contains(&diameter_offset) {
             return Err(Error::InvalidArgument("secondary diameter offset"));
         }
         Ok(Self {
@@ -46,7 +47,8 @@ impl DualSizing {
         diameter_ratio: f32,
         width_rule: DualWidthRule,
     ) -> Result<Self> {
-        if !diameter_ratio.is_finite() || !(0.0005..=2000.).contains(&diameter_ratio) {
+        let limit = crate::MAX_BRUSH_RADIUS * 2.;
+        if !diameter_ratio.is_finite() || !(limit.recip()..=limit).contains(&diameter_ratio) {
             return Err(Error::InvalidArgument("secondary diameter ratio"));
         }
         Ok(Self {
@@ -437,6 +439,9 @@ pub(crate) struct CompiledDual {
     primary_size: Option<crate::brush_dynamics::CompiledPressureControl>,
 }
 impl CompiledDual {
+    pub(crate) fn is_darken(&self) -> bool {
+        self.mode == DualMode::Darken
+    }
     pub fn has_mask(&self) -> bool {
         self.program.has_mask()
     }
@@ -614,6 +619,10 @@ impl CompiledDual {
                 y: center.y,
                 radius,
                 geometry,
+                profile: self
+                    .program
+                    .round_profile(radius, geometry)
+                    .map(round_support),
                 mask,
                 texture: self.program.texture_dab(center, geometry),
                 texture_document_space: self
@@ -633,11 +642,17 @@ impl CompiledDual {
         }
     }
 }
+fn round_support(profile: (f64, f64)) -> ((f64, f64), f64) {
+    let outer = profile.0 + 8. * profile.1.max(0.25);
+    (profile, outer * outer)
+}
+
 struct SecondaryDab<'a> {
     x: f64,
     y: f64,
     radius: f64,
     geometry: TipGeometry,
+    profile: Option<((f64, f64), f64)>,
     mask: Option<MaskDab<'a>>,
     texture: Option<crate::brush_texture::TextureDab<'a>>,
     texture_document_space: bool,
@@ -662,10 +677,61 @@ pub(crate) struct DualDab<'a> {
     dabs: Vec<SecondaryDab<'a>>,
 }
 impl DualDab<'_> {
+    pub(crate) fn paired_tip(&self) -> Option<paint_ops::PairedTip<'_>> {
+        let [d] = self.dabs.as_slice() else {
+            return None;
+        };
+        if d.radius <= 0. || d.texture.is_some() {
+            return None;
+        }
+        let (profile, image, mask) = if let Some(m) = &d.mask {
+            m.raster_image()?
+        } else {
+            let ((core, width), _) = d.profile?;
+            ([core as f32, width as f32], [0, 0], &[][..])
+        };
+        use DualMode::*;
+        let mode = match self.mode {
+            Multiply => 1,
+            Darken => 2,
+            Lighten => 3,
+            Subtract => 4,
+            Difference => 5,
+            Screen => 6,
+            ColorBurn => 7,
+            LinearBurn => 8,
+            ColorDodge => 9,
+            LinearDodge => 10,
+            Overlay => 11,
+            SoftLight => 12,
+            HardLight => 13,
+            Exclusion => 14,
+            HardMix => 15,
+            VividLight => 16,
+            LinearLight => 17,
+            PinLight => 18,
+            Divide => 19,
+            LinearHeight => 20,
+        };
+        Some(paint_ops::PairedTip {
+            center: [d.x as f32, d.y as f32],
+            profile,
+            image,
+            mask,
+            rotation: d.geometry.raster_axes().0,
+            flip: [d.flip_x, d.flip_y].map(|f| if f { -1. } else { 1. }),
+            flow: self.flow,
+            mode,
+        })
+    }
     pub fn scaled(mut self, factor: f32) -> Self {
         if factor != 1. {
             for dab in &mut self.dabs {
                 dab.radius *= f64::from(factor);
+                dab.profile = self
+                    .program
+                    .round_profile(dab.radius, dab.geometry)
+                    .map(round_support);
                 dab.mask = if dab.radius > 0. && self.program.has_mask() {
                     self.program
                         .mask_dab_with_geometry(dab.radius, dab.geometry)
@@ -701,6 +767,7 @@ impl DualDab<'_> {
         let (dx, dy) = dab.local(x, y);
         dab.geometry.normalized(dx, dy, dab.radius)
     }
+    #[inline]
     pub(crate) fn shape_coverage(&self, index: usize, x: f64, y: f64) -> f32 {
         let dab = &self.dabs[index];
         let (dx, dy) = dab.local(x, y);
@@ -708,6 +775,13 @@ impl DualDab<'_> {
             0.
         } else if let Some(mask) = &dab.mask {
             mask.coverage(dx, dy)
+        } else if let Some((profile, outer_squared)) = dab.profile {
+            // The round falloff is exactly zero beyond eight shoulder widths.
+            // Scattered secondary tips often miss most of the primary stamp.
+            if dx * dx + dy * dy > outer_squared {
+                return 0.;
+            }
+            crate::document::round_coverage(dx, dy, profile)
         } else {
             self.program
                 .procedural_coverage_with_geometry(dx, dy, dab.radius, dab.geometry)
@@ -725,156 +799,36 @@ impl DualDab<'_> {
             }
         })
     }
+    #[inline]
     pub fn coverage(&self, index: usize, x: f64, y: f64) -> f32 {
         self.shape_coverage(index, x, y) * self.flow
     }
+    #[inline]
     pub fn combine(&self, primary: f32, x: f64, y: f64) -> f32 {
         if primary == 0. {
             return 0.;
+        }
+        if self.flow == 0. {
+            return self.mode.combine(primary, 0.);
+        }
+        if self.dabs.len() == 1 {
+            return self.mode.combine(primary, self.coverage(0, x, y));
         }
         let mut coverage = 0.;
         for index in 0..self.dabs.len() {
             let amount = self.coverage(index, x, y);
             coverage += amount * (1. - coverage);
+            if coverage == 1. {
+                break;
+            }
         }
         self.mode.combine(primary, coverage)
     }
 }
 
 #[cfg(test)]
-#[test]
-fn dual_flip_is_seeded_per_stamp() {
-    let tip = SecondaryTip::default().with_flip(true);
-    let dual = DualBrush::new(true, DualMode::Multiply, tip);
-    let compiled = dual
-        .compile(8., false, &crate::PressureControl::default())
-        .unwrap()
-        .unwrap();
-    let point = InputPoint::new(8., 8., 1.);
-    let mut saw_flip = false;
-    let mut saw_plain = false;
-    for logical in 0..32 {
-        let dab = compiled.dab(point, None, 7, logical, 0, 8., 1.);
-        let flipped = dab.dabs[0].flip_x || dab.dabs[0].flip_y;
-        saw_flip |= flipped;
-        saw_plain |= !flipped;
-    }
-    assert!(saw_flip && saw_plain);
-    let fixed = SecondaryTip::default().with_shape_flip(true, false);
-    let dual = DualBrush::new(true, DualMode::Multiply, fixed);
-    let compiled = dual
-        .compile(8., false, &crate::PressureControl::default())
-        .unwrap()
-        .unwrap();
-    let dab = compiled.dab(point, None, 1, 0, 0, 8., 1.);
-    assert!(dab.dabs[0].flip_x);
-    assert!(!dab.dabs[0].flip_y);
-}
+include!("tests/brush_dual_standalone.rs");
 
 #[cfg(test)]
-mod sizing_tests {
-    use super::*;
-    #[test]
-    fn composite_cursor_radius_matches_actual_base_dabs() {
-        for mode in [DualSizeMode::Independent, DualSizeMode::Relative] {
-            for rule in [DualWidthRule::FollowPressure, DualWidthRule::FixedWidth] {
-                for offset in [-511., -8., 0., 8., 511.] {
-                    for nominal in [0.5, 12., 256., crate::MAX_BRUSH_RADIUS] {
-                        let definition =
-                            DualBrush::new(true, DualMode::Multiply, SecondaryTip::default())
-                                .with_sizing(DualSizing::new(mode, offset, rule).unwrap());
-                        let compiled = definition
-                            .compile(nominal, true, &Default::default())
-                            .unwrap()
-                            .unwrap();
-                        for pressure in [0., 0.1, 0.5, 1.] {
-                            let point = InputPoint::new(32.5, 32.5, pressure);
-                            let actual = nominal * pressure;
-                            let pose = compiled
-                                .cursor_pose(nominal, actual, point, true, None)
-                                .unwrap();
-                            let dab = compiled.dab(point, None, 17, 0, 0, f64::from(actual), 1.);
-                            assert_eq!(
-                                pose.radius, dab.dabs[0].radius as f32,
-                                "{mode:?}/{rule:?}/{offset}/{nominal}/{pressure}"
-                            );
-                            let hover = compiled
-                                .cursor_pose(nominal, nominal, point, false, None)
-                                .unwrap();
-                            let dab = compiled.dab(
-                                InputPoint::new(32.5, 32.5, 1.),
-                                None,
-                                17,
-                                0,
-                                0,
-                                f64::from(nominal),
-                                1.,
-                            );
-                            assert_eq!(hover.radius, dab.dabs[0].radius as f32);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    #[test]
-    fn fixed_geometry_step_and_pressure_checks_use_primary_rules() {
-        let tip = BrushTip {
-            pressure_size: true,
-            pressure_flow: false,
-            ..Default::default()
-        };
-        let secondary = SecondaryTip::new(
-            32.,
-            tip,
-            None,
-            BrushDynamics {
-                shape_jitter: crate::ShapeJitter::new(true, 0.9, 0., 0., 0., 0.01, 73).unwrap(),
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .with_spacing(0.01)
-        .unwrap();
-        let sizing =
-            DualSizing::new(DualSizeMode::Relative, 8., DualWidthRule::FixedWidth).unwrap();
-        let compiled = DualBrush::new(true, DualMode::Multiply, secondary)
-            .with_sizing(sizing)
-            .compile(8., true, &crate::PressureControl::default())
-            .unwrap()
-            .unwrap();
-        assert_eq!(compiled.step(), Some(f64::from(24_f32 * 0.01)));
-        assert!(compiled.pressure_changed(0.25, 1.));
-        for actual in [0., 2., 6.25, 8.] {
-            let dab = compiled.dab(
-                InputPoint::new(32.5, 32.5, 0.01),
-                None,
-                19,
-                5,
-                0,
-                actual,
-                1.,
-            );
-            assert_eq!(dab.dabs[0].radius, actual + 4.);
-        }
-        let lower = DualBrush::new(
-            true,
-            DualMode::Multiply,
-            SecondaryTip::new(12., tip, None, Default::default()).unwrap(),
-        )
-        .with_sizing(
-            DualSizing::new(DualSizeMode::Relative, -511., DualWidthRule::FixedWidth).unwrap(),
-        )
-        .compile(8., false, &crate::PressureControl::default())
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            lower
-                .dab(InputPoint::new(1., 1., 0.), None, 1, 0, 0, 0., 1.)
-                .dabs[0]
-                .radius,
-            0.5
-        );
-        assert!(!lower.pressure_changed(0., 1.));
-    }
-}
+#[path = "tests/brush_dual_sizing_tests.rs"]
+mod sizing_tests;

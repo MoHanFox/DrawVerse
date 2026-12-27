@@ -34,6 +34,7 @@ pub(crate) struct State {
     // Separate Arc header from the boxed pixel allocation: Vec -> Arc<[Pixel]>
     // would allocate and copy an entire tile again on every brush dab.
     pub resident: Option<Arc<Box<[Pixel]>>>,
+    pub compact: Option<(Pixel, Arc<Vec<f32>>)>,
     pub backing: Option<Arc<Page>>,
     pub pool: Weak<PagePool>,
 }
@@ -43,6 +44,22 @@ pub struct Tile {
     pub(crate) id: u64,
     pub(crate) state: Mutex<State>,
     empty: bool,
+    ink: Option<Pixel>,
+    solid: std::sync::OnceLock<Option<Pixel>>,
+    white: std::sync::OnceLock<bool>,
+}
+impl State {
+    pub(crate) fn expand(&mut self) {
+        if let Some((ink, amounts)) = self.compact.take() {
+            self.resident = Some(Arc::new(
+                amounts
+                    .iter()
+                    .map(|&a| ink.scaled(a))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            ));
+        }
+    }
 }
 impl Clone for Tile {
     fn clone(&self) -> Self {
@@ -56,10 +73,14 @@ impl Clone for Tile {
                     .resident
                     .as_ref()
                     .map(|pixels| Arc::new(pixels.as_ref().clone())),
+                compact: state.compact.clone(),
                 backing: state.backing.clone(),
                 pool: Weak::new(),
             }),
             empty: self.empty,
+            ink: self.ink,
+            solid: self.solid.clone(),
+            white: self.white.clone(),
         }
     }
 }
@@ -120,6 +141,11 @@ impl Tile {
         for (offset, pixel) in updates {
             pixels[*offset] = *pixel;
         }
+        // Private edits keep the allocation but invalidate device mirrors.
+        unique.ink = None;
+        unique.solid.take();
+        unique.white.take();
+        unique.id = NEXT_TILE.fetch_add(1, Ordering::Relaxed);
         unique.empty = pixels.iter().all(|pixel| pixel.alpha() == 0.);
         state.backing = None;
         // A Weak reader/eviction worker may have acquired the original after
@@ -129,7 +155,65 @@ impl Tile {
         }
         pool.attach(tile)
     }
+    pub(crate) fn compact(id: u64, ink: Pixel, amounts: Vec<f32>) -> Self {
+        let empty = amounts.iter().all(|&a| a == 0.);
+        Self {
+            id,
+            empty,
+            ink: Some(ink),
+            solid: Default::default(),
+            white: Default::default(),
+            state: Mutex::new(State {
+                resident: None,
+                backing: None,
+                compact: Some((ink, Arc::new(amounts))),
+                pool: Weak::new(),
+            }),
+        }
+    }
+    pub(crate) fn compact_ink(&self) -> Option<Pixel> {
+        self.ink
+    }
+    // Only inspect resident data. A cold tile must not be faulted in
+    // solely to decide whether a transport operation is a no-op.
+    pub(crate) fn solid_color(&self) -> Option<Pixel> {
+        if self.empty {
+            return Some(Pixel::TRANSPARENT);
+        }
+        *self.solid.get_or_init(|| {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((ink, alpha)) = &state.compact {
+                return alpha
+                    .iter()
+                    .all(|&v| v == alpha[0])
+                    .then(|| ink.scaled(alpha[0]));
+            }
+            let p = state.resident.as_ref()?;
+            (p[0] == p[4095] && p.iter().all(|&v| v == p[0])).then_some(p[0])
+        })
+    }
+    pub(crate) fn white_ink(&self) -> bool {
+        if let Some(ink) = self.ink {
+            return ink == Pixel::WHITE;
+        }
+        *self.white.get_or_init(|| {
+            if let Some(solid) = self.solid_color() {
+                return solid.components() == [solid.alpha(); 4];
+            }
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state
+                .resident
+                .as_ref()
+                .is_some_and(|p| p.iter().all(|v| v.components() == [v.alpha(); 4]))
+        })
+    }
+    pub(crate) fn reserve_id() -> u64 {
+        NEXT_TILE.fetch_add(1, Ordering::Relaxed)
+    }
     pub fn from_pixels(pixels: Vec<Pixel>) -> Result<Self> {
+        Self::with_id(pixels, Self::reserve_id())
+    }
+    pub(crate) fn with_id(pixels: Vec<Pixel>, id: u64) -> Result<Self> {
         if pixels.len() != 4096 {
             return Err(crate::Error::InvalidArgument(
                 "a tile requires exactly 4096 pixels",
@@ -137,13 +221,17 @@ impl Tile {
         }
         let empty = pixels.iter().all(|p| p.alpha() == 0.);
         Ok(Self {
-            id: NEXT_TILE.fetch_add(1, Ordering::Relaxed),
+            id,
             state: Mutex::new(State {
                 resident: Some(Arc::new(pixels.into_boxed_slice())),
+                compact: None,
                 backing: None,
                 pool: Weak::new(),
             }),
             empty,
+            ink: None,
+            solid: Default::default(),
+            white: Default::default(),
         })
     }
     /// Validate immutable backing without making history travel populate or
@@ -152,7 +240,7 @@ impl Tile {
     pub(crate) fn verify_storage(&self) -> Result<()> {
         let backing = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.resident.is_some() {
+            if state.resident.is_some() || state.compact.is_some() {
                 return Ok(());
             }
             state
@@ -165,7 +253,8 @@ impl Tile {
     /// Pin once per tile batch. Never replace an IO failure with transparent data.
     pub fn try_pixels(&self) -> Result<Arc<Box<[Pixel]>>> {
         let (resident, backing, pool) = {
-            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.expand();
             (
                 state.resident.clone(),
                 state.backing.clone(),
@@ -204,7 +293,27 @@ impl Tile {
         if x >= 64 || y >= 64 {
             return Ok(Pixel::TRANSPARENT);
         }
-        Ok(self.try_pixels()?[(y * 64 + x) as usize])
+        let mut result = [Pixel::TRANSPARENT];
+        self.copy_span((y * 64 + x) as usize, &mut result)?;
+        Ok(result[0])
+    }
+    pub(crate) fn copy_span(&self, start: usize, output: &mut [Pixel]) -> Result<()> {
+        let end = start + output.len();
+        {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((ink, values)) = &state.compact {
+                for (p, &a) in output.iter_mut().zip(&values[start..end]) {
+                    *p = ink.scaled(a);
+                }
+                return Ok(());
+            }
+            if let Some(pixels) = &state.resident {
+                output.copy_from_slice(&pixels[start..end]);
+                return Ok(());
+            }
+        }
+        output.copy_from_slice(&self.try_pixels()?[start..end]);
+        Ok(())
     }
     pub fn pixel(&self, x: u32, y: u32) -> Pixel {
         self.try_pixel(x, y)

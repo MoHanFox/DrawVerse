@@ -174,11 +174,11 @@ fn historical_schema_ranges_remain_accepted_and_current_limits_are_executable() 
 #[test]
 fn maximum_diameter_vbr_remains_1_0_and_executes() {
     let mut p = package();
-    p.brushes[0].parameters.diameter = 2000.;
+    p.brushes[0].parameters.diameter = 5000.;
     let token = CancellationToken::default();
     let read = decode(&encode(&p, &token).unwrap(), &token).unwrap();
-    assert_eq!(read.brushes[0].parameters.diameter, 2000.);
-    assert_eq!(read.brushes[0].parameters.definition().brush.radius, 1000.);
-    p.brushes[0].parameters.diameter = 2000.25;
+    assert_eq!(read.brushes[0].parameters.diameter, 5000.);
+    assert_eq!(read.brushes[0].parameters.definition().brush.radius, 2500.);
+    p.brushes[0].parameters.diameter = 5000.25;
     assert!(p.validate().is_err());
 }

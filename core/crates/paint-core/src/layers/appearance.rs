@@ -76,6 +76,9 @@ impl BlendMode {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayerAppearance {
+    /// Flags, then paired source/backdrop ramps for gray, red, green and blue.
+    /// Each ramp stores black endpoints and distances from white, in bytes.
+    pub advanced: [u32; 9],
     pub fill: f32,
     pub dissolve_seed: u32,
     pub blend: BlendMode,
@@ -86,6 +89,7 @@ pub struct LayerAppearance {
 impl Default for LayerAppearance {
     fn default() -> Self {
         Self {
+            advanced: [0;9],
             fill: 1.,
             dissolve_seed: 0,
             blend: BlendMode::Normal,
@@ -97,6 +101,13 @@ impl Default for LayerAppearance {
 }
 impl LayerAppearance {
     pub fn validate(self) -> Result<()> {
+        if self.advanced[0] & !63 != 0 || self.advanced[0] & 24 == 24 ||
+            self.advanced[1..].iter().any(|v| {
+                let [a,b,c,d]=v.to_le_bytes();
+                a>b || b>255-c || c<d
+            }) {
+            return Err(crate::Error::InvalidArgument("blend ranges"));
+        }
         if !self.fill.is_finite()
             || !(0. ..=1.).contains(&self.fill)
             || self.locks & !7 != 0

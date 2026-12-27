@@ -650,6 +650,7 @@ fn mask_to_text(mask: &SelectionMask) -> String {
 
 fn mask_from_text(text: &str, width: u32, height: u32) -> Result<SelectionMask> {
     let bytes = (width as usize) * (height as usize);
+    if bytes > MAX_SELECTION_MASK_BYTES {return Err(Error::ResourceLimit("selection mask size"));}
     let graded = text.starts_with('g');
     let runs = hex_decode(if graded { &text[1..] } else { text })?;
     let mut coverage = Vec::with_capacity(bytes);
@@ -1014,6 +1015,14 @@ impl Selection {
             output.fill(1.);
             return;
         }
+        if let [SelectionStep {
+            operation: SelectionOperation::Replace,
+            shape: Some(shape),
+        }] = self.steps.as_ref()
+        {
+            shape.coverage_samples(x, y, spacing, output);
+            return;
+        }
         output.fill(0.);
         let mut shape = vec![0.; output.len()];
         for step in self.steps.iter() {
@@ -1076,7 +1085,7 @@ impl Selection {
     }
     pub fn from_text(text: &str) -> Result<Self> {
         let invalid = || Error::InvalidArgument("invalid selection encoding");
-        if text.len() > 1024 * 1024 || !text.is_ascii() {
+        if text.len() > 128 * 1024 * 1024 || !text.is_ascii() {
             return Err(invalid());
         }
         let mut parts = text.split(';');
@@ -1204,15 +1213,124 @@ impl Selection {
 // Auxiliary working set only: never serialized, retained by snapshots or stored in history.
 const COVERAGE_BLOCK: usize = 64;
 const MAX_COVERAGE_BLOCKS: usize = 4096;
+#[derive(Clone, Debug)]
+pub(crate) enum TileCoverage {
+    Empty,
+    Full,
+    Partial(Arc<[f32]>),
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct SelectionCoverageCache {
     identity: Option<Selection>,
+    tiles: std::collections::HashMap<(i64, i64), TileCoverage>,
+    tile_order: std::collections::VecDeque<(i64, i64)>,
     blocks: std::collections::HashMap<(i64, i64, bool), Arc<[f32; COVERAGE_BLOCK]>>,
     order: std::collections::VecDeque<(i64, i64, bool)>,
 }
 impl SelectionCoverageCache {
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
+    }
+    fn bind(&mut self, selection: &Selection) {
+        if !self.identity.as_ref().is_some_and(|old| {
+            old.enabled == selection.enabled && Arc::ptr_eq(&old.steps, &selection.steps)
+        }) {
+            self.tiles.clear();
+            self.tile_order.clear();
+            self.blocks.clear();
+            self.order.clear();
+            self.identity = Some(selection.clone());
+        }
+    }
+    // Document-space origins include the layer offset. Keep exact f32 values
+    // only along partial edges, including holes and feathered regions.
+    pub(crate) fn tile(&mut self, selection: &Selection, x: i64, y: i64) -> TileCoverage {
+        if !selection.enabled {
+            return TileCoverage::Full;
+        }
+        if let [SelectionStep {
+            operation: SelectionOperation::Replace,
+            shape: Some(shape),
+        }] = selection.steps.as_ref()
+        {
+            // Only classify a whole tile when even its feather/AA margin
+            // cannot reach the boundary. Ambiguous tiles use exact spans.
+            let margin = shape.feather + 1.;
+            let (cx, cy) = (x as f64 + 32., y as f64 + 32.);
+            let r = 32. + margin;
+            let (rx, ry) = (shape.width * 0.5, shape.height * 0.5);
+            let (dx, dy) = ((cx - shape.x - rx).abs(), (cy - shape.y - ry).abs());
+            if dx > rx + r || dy > ry + r {
+                return TileCoverage::Empty;
+            }
+            match shape.kind {
+                SelectionKind::Rectangle if dx + r < rx && dy + r < ry => {
+                    return TileCoverage::Full
+                }
+                SelectionKind::Ellipse if rx > 0. && ry > 0. => {
+                    if ((dx + r) / rx).hypot((dy + r) / ry) < 1. {
+                        return TileCoverage::Full;
+                    }
+                    if ((dx - r).max(0.) / rx).hypot((dy - r).max(0.) / ry) > 1. {
+                        return TileCoverage::Empty;
+                    }
+                }
+                SelectionKind::Polygon if shape.points.len() <= 128 => {
+                    // Test all segments, including the closing edge. Checking
+                    // the four corners alone would miss concavities and holes.
+                    let mut a = shape.points[shape.points.len() - 1];
+                    let touches = shape.points.iter().any(|&b| {
+                        let hit = a[0].min(b[0]) <= cx + r
+                            && a[0].max(b[0]) >= cx - r
+                            && a[1].min(b[1]) <= cy + r
+                            && a[1].max(b[1]) >= cy - r
+                            // Also test the segment normal. A diagonal edge's bounding
+                            // box can span thousands of completely interior tiles.
+                            && {
+                                let (vx, vy) = (b[0] - a[0], b[1] - a[1]);
+                                let distance = (vx * (cy - a[1]) - vy * (cx - a[0])).abs();
+                                distance <= (r + 1e-6) * (vx.abs() + vy.abs())
+                            };
+                        a = b;
+                        hit
+                    });
+                    if !touches {
+                        return if shape.coverage(cx, cy) == 1. {
+                            TileCoverage::Full
+                        } else {
+                            TileCoverage::Empty
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.bind(selection);
+        let key = (x, y);
+        if let Some(tile) = self.tiles.get(&key) {
+            return tile.clone();
+        }
+        let mut values = [0.; 4096];
+        for (row, span) in values.chunks_exact_mut(64).enumerate() {
+            selection.coverage_span(x as f64 + 0.5, (y + row as i64) as f64 + 0.5, span);
+        }
+        let tile = if values.iter().all(|&v| v == 1.) {
+            TileCoverage::Full
+        } else if values.iter().all(|&v| v == 0.) {
+            TileCoverage::Empty
+        } else {
+            TileCoverage::Partial(Arc::from(values.as_slice()))
+        };
+        // Bound even the all-partial case to 32 MiB of sample data.
+        if self.tiles.len() >= 2048 {
+            if let Some(old) = self.tile_order.pop_front() {
+                self.tiles.remove(&old);
+            }
+        }
+        self.tile_order.push_back(key);
+        self.tiles.insert(key, tile.clone());
+        tile
     }
     fn block(
         &mut self,
@@ -1221,13 +1339,7 @@ impl SelectionCoverageCache {
         y: i64,
         centered: bool,
     ) -> Arc<[f32; COVERAGE_BLOCK]> {
-        if !self.identity.as_ref().is_some_and(|old| {
-            old.enabled == selection.enabled && Arc::ptr_eq(&old.steps, &selection.steps)
-        }) {
-            self.blocks.clear();
-            self.order.clear();
-            self.identity = Some(selection.clone());
-        }
+        self.bind(selection);
         let key = (x.div_euclid(COVERAGE_BLOCK as i64), y, centered);
         let offset = if centered { 0.5 } else { 0.0 };
         if let Some(block) = self.blocks.get(&key) {
@@ -1297,127 +1409,8 @@ impl SelectionCoverageCache {
 }
 
 #[cfg(test)]
-mod coverage_cache_tests {
-    use super::*;
-    #[test]
-    fn spaced_polygon_rows_match_scalar_samples_for_meshes_and_previews() {
-        for feather in [0., 2., 8.] {
-            for antialias in [false, true] {
-                let shape = SelectionShape::polygon(
-                    vec![[-3., -2.], [80., 4.], [5., 65.], [70., 72.], [10., -2.]],
-                    antialias,
-                    feather,
-                )
-                .unwrap();
-                let mut selection = Selection::default()
-                    .apply_shape(Some(shape), SelectionOperation::Replace, 128, 96)
-                    .unwrap();
-                selection = selection
-                    .apply_shape(
-                        Some(SelectionShape::geometry(
-                            SelectionKind::Ellipse,
-                            15.,
-                            10.,
-                            42.,
-                            40.,
-                            true,
-                        )),
-                        SelectionOperation::Subtract,
-                        128,
-                        96,
-                    )
-                    .unwrap();
-                for spacing in [0.25, 1., 2., 8.5, 128.] {
-                    for y in [-2., 0.5, 4., 10.5, 35.5, 65., 72., 95.5] {
-                        let mut row = vec![0.; 128];
-                        selection.coverage_samples(-10.5, y, spacing, &mut row);
-                        for (i, value) in row.iter().enumerate() {
-                            let expected = selection.coverage(-10.5 + i as f64 * spacing, y);
-                            assert!(
-                                (value - expected).abs() < 1e-6,
-                                "{feather} {antialias} {spacing} {y} {i}: {value} != {expected}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-    #[test]
-    fn cache_reuses_blocks_bounds_memory_and_invalidates_only_with_selection_identity() {
-        let triangle =
-            SelectionShape::polygon(vec![[0., 0.], [80., 0.], [0., 80.]], true, 4.).unwrap();
-        let selection = Selection::default()
-            .apply(triangle, SelectionOperation::Replace, 1000000, 1000000)
-            .unwrap();
-        let mut cache = SelectionCoverageCache::default();
-        let first = cache.block(&selection, 0, 10, true);
-        let hit = cache.block(&selection, 0, 10, true);
-        assert!(Arc::ptr_eq(&first, &hit));
-        let row = cache.row(&selection, -5, 10, 64);
-        for (i, &value) in row.iter().enumerate() {
-            assert!((value - selection.coverage(-4.5 + i as f64, 10.5)).abs() < 1e-6);
-        }
-        let corner = cache.corner_row(&selection, -5, 10, 64);
-        for (i, &value) in corner.iter().enumerate() {
-            assert!((value - selection.coverage(-5. + i as f64, 10.)).abs() < 1e-6);
-        }
-        assert!(!Arc::ptr_eq(&first, &cache.block(&selection, 0, 10, false)));
-        for y in 100..(100 + MAX_COVERAGE_BLOCKS as i64) {
-            cache.row(&selection, 0, y, 64);
-        }
-        assert_eq!(cache.blocks.len(), MAX_COVERAGE_BLOCKS);
-        assert_eq!(cache.order.len(), MAX_COVERAGE_BLOCKS);
-        assert!(!cache.blocks.contains_key(&(0, 10, true)));
-        let inverted = selection.inverted(1000000, 1000000).unwrap();
-        let reverse = cache.block(&inverted, 0, 10, true);
-        assert_eq!(cache.blocks.len(), 1);
-        for (a, b) in first.iter().zip(reverse.iter()) {
-            assert!((a + b - 1.).abs() < 1e-6);
-        }
-        let restored = cache.block(&selection, 0, 10, true);
-        assert_eq!(&*first, &*restored);
-        assert!(!Arc::ptr_eq(&first, &restored));
-        cache.clear();
-        assert!(cache.blocks.is_empty() && cache.order.is_empty() && cache.identity.is_none());
-    }
-}
+#[path = "tests/mod_coverage_cache_tests.rs"]
+mod coverage_cache_tests;
 
 #[cfg(test)]
-#[test]
-fn identical_add_and_intersect_keep_identity_but_graded_subtraction_remains_ordered() {
-    let shape = |alpha| {
-        let mut shape = SelectionShape::geometry(SelectionKind::Mask, 0., 0., 1., 1., true);
-        shape.mask = Some(SelectionMask::from_alpha(1, 1, vec![alpha]).unwrap());
-        shape
-    };
-    let a = shape(192);
-    let b = shape(64);
-    for operation in [SelectionOperation::Add, SelectionOperation::Intersect] {
-        let first = Selection::default()
-            .apply(a.clone(), SelectionOperation::Replace, 1, 1)
-            .unwrap()
-            .apply(b.clone(), operation, 1, 1)
-            .unwrap();
-        let mut current = first.clone();
-        for _ in 0..100 {
-            current = current.apply(a.clone(), operation, 1, 1).unwrap();
-            current = current.apply(b.clone(), operation, 1, 1).unwrap();
-        }
-        assert_eq!(current, first);
-        assert!(Arc::ptr_eq(&current.steps, &first.steps));
-    }
-    let first = Selection::default()
-        .apply(a.clone(), SelectionOperation::Replace, 1, 1)
-        .unwrap();
-    let subtracted = first
-        .apply(b.clone(), SelectionOperation::Subtract, 1, 1)
-        .unwrap()
-        .apply(b, SelectionOperation::Subtract, 1, 1)
-        .unwrap();
-    assert_eq!(subtracted.steps().len(), 3);
-    assert!((subtracted.coverage(0.5, 0.5) - 64. / 255.).abs() < 1e-6);
-    let restored = subtracted.apply(a, SelectionOperation::Add, 1, 1).unwrap();
-    assert_eq!(restored.steps().len(), 4);
-    assert!((restored.coverage(0.5, 0.5) - 192. / 255.).abs() < 1e-6);
-}
+include!("tests/mod_standalone.rs");

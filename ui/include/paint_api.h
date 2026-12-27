@@ -16,7 +16,7 @@
 
 #define PAINT_ABI_MAJOR 1
 
-#define PAINT_ABI_MINOR 97
+#define PAINT_ABI_MINOR 105
 
 #define PAINT_ABI_PATCH 0
 
@@ -81,6 +81,8 @@
 
 #define PAINT_COMMAND_UNDO 6
 
+#define PAINT_COMPOSITION_ADVANCED 512
+
 #define PAINT_COMPOSITION_APPLY_PREPARED 10
 
 #define PAINT_COMPOSITION_BLEND_MODES 16
@@ -105,6 +107,8 @@
 
 #define PAINT_COMPOSITION_FAILED 2
 
+#define PAINT_COMPOSITION_FILTERS 1024
+
 /**
  * ABI1.83 optional version1 extensions; older feature sets retain old semantics.
  */
@@ -116,6 +120,10 @@
  * ABI1.85: ordered group operations and plan-local intermediate surfaces.
  */
 #define PAINT_COMPOSITION_GROUPS 32
+
+#define PAINT_COMPOSITION_HOLE_RASTER 11
+
+#define PAINT_COMPOSITION_HOLE_SURFACE 12
 
 #define PAINT_COMPOSITION_INFLUENCE 4
 
@@ -134,6 +142,8 @@
 
 #define PAINT_COMPOSITION_NODE_CLIPPED (1 << 49)
 
+#define PAINT_COMPOSITION_NODE_FILTER 1125899906842624
+
 /**
  * Node.reserved low32 = blend ID when BLEND_MODES is required.
  * Bit32 marks an unlinked mask when FIXED_MASK is required. With GROUPS,
@@ -145,6 +155,8 @@
 #define PAINT_COMPOSITION_NORMAL 1
 
 #define PAINT_COMPOSITION_PENDING 0
+
+#define PAINT_COMPOSITION_PUNCH 13
 
 #define PAINT_COMPOSITION_RASTER 0
 
@@ -356,6 +368,8 @@
 
 #define PAINT_FILE_CANCELLED 5
 
+#define PAINT_FILE_DVS_COPY 5
+
 #define PAINT_FILE_FAILED 4
 
 #define PAINT_FILE_JPEG 2
@@ -399,6 +413,10 @@
 
 #define PAINT_HISTORY_ADD_LAYER 7
 
+#define PAINT_HISTORY_BLACK_WHITE 64
+
+#define PAINT_HISTORY_BOX_BLUR 57
+
 #define PAINT_HISTORY_BRUSH 1
 
 #define PAINT_HISTORY_BUCKET 25
@@ -406,6 +424,8 @@
 #define PAINT_HISTORY_CLEAR_SELECTED_PIXELS 41
 
 #define PAINT_HISTORY_CLIPPING 18
+
+#define PAINT_HISTORY_COLOR_BALANCE 63
 
 #define PAINT_HISTORY_COPY_SELECTION_LAYER 50
 
@@ -425,12 +445,16 @@
 
 #define PAINT_HISTORY_FILL_SELECTION 52
 
+#define PAINT_HISTORY_FIND_EDGES 61
+
 /**
  * ABI1.76: distinct reflection history labels, including pure free transforms.
  */
 #define PAINT_HISTORY_FLIP_HORIZONTAL 39
 
 #define PAINT_HISTORY_FLIP_VERTICAL 40
+
+#define PAINT_HISTORY_GAUSSIAN_BLUR 54
 
 #define PAINT_HISTORY_GROUP 14
 
@@ -477,9 +501,15 @@
 
 #define PAINT_HISTORY_MOVE_LAYER 13
 
+#define PAINT_HISTORY_NOISE 59
+
 #define PAINT_HISTORY_PASTE_LAYERS 28
 
+#define PAINT_HISTORY_PIXELATE 60
+
 #define PAINT_HISTORY_POLYGON_SELECTION 24
+
+#define PAINT_HISTORY_RADIAL_BLUR 56
 
 /**
  * Automatic release of clipped layers whose base went away.
@@ -506,9 +536,13 @@
 
 #define PAINT_HISTORY_SELECT_ALL 3
 
+#define PAINT_HISTORY_SHARPEN 58
+
 #define PAINT_HISTORY_SMUDGE 26
 
 #define PAINT_HISTORY_STROKE_SELECTION 53
+
+#define PAINT_HISTORY_TEXT_LAYER 62
 
 #define PAINT_HISTORY_TRUNCATED 19
 
@@ -539,6 +573,8 @@
 #define PAINT_LAYER_ACTION_MERGE 3
 
 #define PAINT_LAYER_ACTION_PASTE 1
+
+#define PAINT_LAYER_ACTION_TEXT 8
 
 #define PAINT_LAYER_GROUP 1
 
@@ -848,6 +884,45 @@ typedef struct PaintCompositeTipPose {
   uint64_t reserved;
 } PaintCompositeTipPose;
 
+typedef struct PaintCompositionNode {
+  uint32_t struct_size;
+  uint32_t kind;
+  uint64_t layer_id;
+  /**
+   * u32::MAX means no mask. Otherwise an exact node index in this lease.
+   */
+  uint32_t mask_index;
+  uint32_t visible;
+  float opacity;
+  float fill;
+  int32_t offset_x;
+  int32_t offset_y;
+  uint32_t white_width;
+  uint32_t white_height;
+  uint32_t first_tile;
+  uint32_t tile_count;
+  uint64_t reserved;
+} PaintCompositionNode;
+
+/**
+ * Fixed-size immutable group/clipping work. For CLEAR, source/backdrop are unused;
+ * COPY reads backdrop, DRAW_RASTER reads node/backdrop, BLEND_SURFACE and
+ * INFLUENCE read source/backdrop/node. Output must not alias a read surface.
+ */
+typedef struct PaintCompositionOperation {
+  uint32_t struct_size;
+  uint32_t kind;
+  uint32_t node_index;
+  uint32_t output;
+  uint32_t source;
+  uint32_t backdrop;
+  /**
+   * With DISSOLVE: seed u32; otherwise zero. With CLIPPING: coverage
+   * surface+1 for CLIP operations, zero means full coverage.
+   */
+  uint32_t reserved[2];
+} PaintCompositionOperation;
+
 typedef struct PaintStrokeDesc {
   uint32_t struct_size;
   uint32_t mode;
@@ -1047,6 +1122,20 @@ typedef struct PaintSmudgeStrokeDesc {
   struct PaintStrokeDesc brush;
 } PaintSmudgeStrokeDesc;
 
+typedef struct PaintViewport {
+  uint32_t struct_size;
+  uint32_t view_id;
+  uint32_t enabled;
+  uint32_t reserved;
+  double x;
+  double y;
+  double width;
+  double height;
+  uint32_t pixel_width;
+  uint32_t pixel_height;
+  uint64_t document_generation;
+} PaintViewport;
+
 /**
  * ABI 1.16: single atomic fill; booleans are exactly 0 or 1, reserved fields zero.
  */
@@ -1098,45 +1187,6 @@ typedef struct PaintCompositionInfo {
    */
   uint64_t reserved[2];
 } PaintCompositionInfo;
-
-typedef struct PaintCompositionNode {
-  uint32_t struct_size;
-  uint32_t kind;
-  uint64_t layer_id;
-  /**
-   * u32::MAX means no mask. Otherwise an exact node index in this lease.
-   */
-  uint32_t mask_index;
-  uint32_t visible;
-  float opacity;
-  float fill;
-  int32_t offset_x;
-  int32_t offset_y;
-  uint32_t white_width;
-  uint32_t white_height;
-  uint32_t first_tile;
-  uint32_t tile_count;
-  uint64_t reserved;
-} PaintCompositionNode;
-
-/**
- * Fixed-size immutable group/clipping work. For CLEAR, source/backdrop are unused;
- * COPY reads backdrop, DRAW_RASTER reads node/backdrop, BLEND_SURFACE and
- * INFLUENCE read source/backdrop/node. Output must not alias a read surface.
- */
-typedef struct PaintCompositionOperation {
-  uint32_t struct_size;
-  uint32_t kind;
-  uint32_t node_index;
-  uint32_t output;
-  uint32_t source;
-  uint32_t backdrop;
-  /**
-   * With DISSOLVE: seed u32; otherwise zero. With CLIPPING: coverage
-   * surface+1 for CLIP operations, zero means full coverage.
-   */
-  uint32_t reserved[2];
-} PaintCompositionOperation;
 
 typedef struct PaintCompositionTile {
   uint32_t struct_size;
@@ -1364,20 +1414,6 @@ typedef struct PaintMovePreparationInfo {
   uint64_t layer_id;
   uint64_t source_id;
 } PaintMovePreparationInfo;
-
-typedef struct PaintViewport {
-  uint32_t struct_size;
-  uint32_t view_id;
-  uint32_t enabled;
-  uint32_t reserved;
-  double x;
-  double y;
-  double width;
-  double height;
-  uint32_t pixel_width;
-  uint32_t pixel_height;
-  uint64_t document_generation;
-} PaintViewport;
 
 typedef struct PaintCompositionRequest {
   uint32_t struct_size;
@@ -2086,6 +2122,19 @@ PaintStatus paint_brush_pose_read_composite(struct PaintBrushPose *pose,
                                             struct PaintCompositeTipPose *out);
 
 /**
+ * Recompile only the display operations for an immutable preview packet.
+ * # Safety
+ * Provide count nodes, count pairs (advanced flags, dissolve seed), capacity
+ * writable operations and three writable u32s for count, surfaces and output.
+ */
+PaintStatus paint_composition_preview_ops(const struct PaintCompositionNode *input,
+                                          const uint32_t *flags,
+                                          uint32_t count,
+                                          struct PaintCompositionOperation *output,
+                                          uint32_t capacity,
+                                          uint32_t *info);
+
+/**
  * UTF-8 JSON hardware list. Includes CPU; GPU builds also include auto and hardware. No terminator.
  * # Safety
  * Follow the caller-memory contract. out_required must be writable; buffer has capacity bytes.
@@ -2337,7 +2386,7 @@ PaintStatus paint_pressure_curve_samples(const uint8_t *json,
 
 /**
  * ABI 1.87. action: BEGIN=0, UPDATE=1, COMMIT=2, CANCEL=3. kind: curves=0,
- * levels=1, HSL=2. Only UPDATE accepts settings; all input is copied before queuing.
+ * levels=1, HSL=2, Gaussian=3, radial=5, box=6. Blur parameters: pixel radius, point count, normalized center X and Y. LUT rows: normalized X/Y, parent index (-1 for root), bend (root: 1 - relative strength). Only UPDATE accepts settings; all input is copied before queuing.
  * # Safety
  * Valid handles, readable sized settings on UPDATE, writable nonoverlapping sequence.
  */
@@ -2493,6 +2542,33 @@ PaintStatus paint_session_bind_wet_tool(struct PaintCore *core,
                                         uint64_t *out_sequence);
 
 /**
+ * Read the flags and eight packed blend ranges for an exact publication.
+ * # Safety
+ * out must point to nine writable u32 words. Session lifetime rules apply.
+ */
+PaintStatus paint_session_blend_ranges(struct PaintCore *core,
+                                       struct PaintSession *session,
+                                       uint64_t publication,
+                                       uint64_t layer_id,
+                                       uint32_t *out);
+
+/**
+ * Null viewport commits one atomic edit. A viewport requests a transient preview.
+ * # Safety
+ * ranges must point to nine readable u32 words, out to a writable sequence.
+ * Non-null viewport must be initialized. Session lifetime rules apply.
+ */
+PaintStatus paint_session_blending(struct PaintCore *core,
+                                   struct PaintSession *session,
+                                   uint64_t layer_id,
+                                   uint32_t mode,
+                                   float opacity,
+                                   float fill,
+                                   const uint32_t *ranges,
+                                   const struct PaintViewport *viewport,
+                                   uint64_t *out);
+
+/**
  * Copy, validate and enqueue an atomic fill; no pixel work on the submitting thread.
  * # Safety
  * Caller must provide aligned, valid, nonoverlapping sized request and writable sequence.
@@ -2540,6 +2616,17 @@ PaintStatus paint_session_committed_strokes(struct PaintCore *core,
                                             uint32_t *required);
 
 /**
+ * Read the filter of a leased composition node.
+ * # Safety
+ * The key must be valid and the output must point to a sized PaintAdjustment.
+ */
+PaintStatus paint_session_composition_filter(struct PaintCore *core,
+                                             struct PaintSession *handle,
+                                             const struct PaintCompositionKey *expected,
+                                             uint32_t index,
+                                             struct PaintAdjustment *out);
+
+/**
  * Poll bounded metadata. A ready key must be passed unchanged to all reads.
  * Cancelled/released/old-generation leases return CANCELLED, never stale data.
  * # Safety
@@ -2576,6 +2663,15 @@ PaintStatus paint_session_composition_operation(struct PaintCore *core,
                                                 struct PaintCompositionOperation *out_operation);
 
 /**
+ * Write nine packed advanced blending words for one leased node.
+ */
+PaintStatus paint_session_composition_ranges(struct PaintCore *core,
+                                             struct PaintSession *handle,
+                                             const struct PaintCompositionKey *expected,
+                                             uint32_t index,
+                                             uint32_t *out);
+
+/**
  * Read a stable tile identity and local signed 64px coordinates, without IO.
  * # Safety
  * Initialize key/out_tile sizes; outputs must not overlap inputs.
@@ -2585,6 +2681,19 @@ PaintStatus paint_session_composition_tile(struct PaintCore *core,
                                            const struct PaintCompositionKey *expected,
                                            uint32_t index,
                                            struct PaintCompositionTile *out_tile);
+
+/**
+ * Copy a contiguous range of immutable tile descriptors under one publication check.
+ * # Safety
+ * The key must be initialized and output must cover count nonoverlapping tile records.
+ */
+PaintStatus paint_session_composition_tiles(struct PaintCore *core,
+                                            struct PaintSession *handle,
+                                            const struct PaintCompositionKey *expected,
+                                            uint32_t first,
+                                            uint32_t count,
+                                            uint32_t stride,
+                                            struct PaintCompositionTile *output);
 
 /**
  * Current selected executor, including the reason for a CPU fallback. No terminator.
@@ -2709,6 +2818,36 @@ PaintStatus paint_session_file_submit(struct PaintCore *core,
                                       struct PaintSession *session,
                                       const struct PaintFileRequest *request,
                                       uint64_t *out_job);
+
+/**
+ * Read immutable filter controls from the published layer.
+ * # Safety
+ * Valid handles, writable byte buffer and length.
+ */
+PaintStatus paint_session_filter_controls(struct PaintCore *core,
+                                          struct PaintSession *session,
+                                          uint64_t publication,
+                                          uint64_t id,
+                                          uint8_t *buffer,
+                                          uint64_t capacity,
+                                          uint64_t *required);
+
+/**
+ * Create (id zero), edit, or preview (viewport provided) a filter layer.
+ * # Safety
+ * Valid handles, sized input records, UTF-8 buffers and writable sequence.
+ */
+PaintStatus paint_session_filter_layer(struct PaintCore *core,
+                                       struct PaintSession *session,
+                                       uint64_t id,
+                                       uint64_t target,
+                                       const struct PaintAdjustment *settings,
+                                       const uint8_t *json,
+                                       uint64_t len,
+                                       const uint8_t *name,
+                                       uint64_t name_len,
+                                       const struct PaintViewport *viewport,
+                                       uint64_t *out);
 
 /**
  * Return the latest complete frame. BUSY while pending/disabled. No partial frame is exposed.
@@ -2877,6 +3016,19 @@ PaintStatus paint_session_layer_name(struct PaintCore *core,
                                      uint64_t *required);
 
 /**
+ * Read editable text. Three little-endian f64 values (x, y, vertical scale) precede UTF-8.
+ * # Safety
+ * Output buffers must be writable and nonoverlapping.
+ */
+PaintStatus paint_session_layer_text(struct PaintCore *core,
+                                     struct PaintSession *session,
+                                     uint64_t publication,
+                                     uint64_t id,
+                                     uint8_t *buffer,
+                                     uint64_t capacity,
+                                     uint64_t *required);
+
+/**
  * ABI 1.21: begin/preview/reset/cancel/commit a single atomic liquify transaction.
  * Only DAB requires a descriptor. All other actions require null. OK means queued.
  * # Safety
@@ -2918,6 +3070,19 @@ PaintStatus paint_session_move_layer(struct PaintCore *core,
 PaintStatus paint_session_move_preparation_info(struct PaintCore *core,
                                                 struct PaintSession *session,
                                                 struct PaintMovePreparationInfo *out_info);
+
+/**
+ * Read presentation identities and history kinds from one exact publication.
+ * # Safety
+ * Output pointers must be writable and nonoverlapping, with capacity u32 slots for kinds.
+ */
+PaintStatus paint_session_panel_snapshot(struct PaintCore *core,
+                                         struct PaintSession *handle,
+                                         uint64_t expected,
+                                         uint64_t *layers,
+                                         uint64_t *selection,
+                                         uint32_t *kinds,
+                                         uint32_t capacity);
 
 /**
  * ABI 1.24: asynchronously select the top visible content pixel at document coordinates.
@@ -3164,6 +3329,22 @@ PaintStatus paint_session_select_wand(struct PaintCore *core,
                                       uint64_t *out_sequence);
 
 /**
+ * Read one band of the published selection at document pixel centers.
+ * # Safety
+ * The caller must provide writable storage for capacity floats.
+ */
+PaintStatus paint_session_selection_coverage(struct PaintCore *core,
+                                             struct PaintSession *session,
+                                             uint64_t generation,
+                                             uint64_t revision,
+                                             int32_t left,
+                                             int32_t top,
+                                             uint32_t width,
+                                             uint32_t height,
+                                             float *output,
+                                             uint64_t capacity);
+
+/**
  * ABI 1.15: copied feather/path for the same publication as selection_step.
  * On BUFFER_TOO_SMALL details contains the required point count; no point is written.
  * # Safety
@@ -3307,6 +3488,17 @@ PaintStatus paint_session_set_viewport(struct PaintCore *core,
                                        struct PaintSession *handle,
                                        const struct PaintViewport *viewport,
                                        uint64_t *out_request);
+
+/**
+ * Register a coalescible wakeup. Null unregisters and waits for in-flight callbacks.
+ * # Safety
+ * Keep the callback and token alive until unregistered. Never reenter the API
+ * or block from the callback, which may execute on any producer thread.
+ */
+PaintStatus paint_session_set_wake(struct PaintCore *core,
+                                   struct PaintSession *handle,
+                                   void (*wake)(uint64_t),
+                                   uint64_t token);
 
 /**
  * Copy a small command into Rust FIFO. OK means accepted, not completed; poll session_info.

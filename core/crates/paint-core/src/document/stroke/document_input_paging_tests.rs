@@ -749,7 +749,7 @@ fn input_paging_document_total_transaction_budget_includes_active_tail_replays()
         .as_ref()
         .unwrap()
         .pending_render());
-    doc.pending_input.as_mut().unwrap().work.visits = MAX_INPUT_SCHEDULE_VISITS;
+    doc.pending_input.as_mut().unwrap().work.dabs = MAX_INPUT_SCHEDULE_DABS;
     assert!(matches!(
         doc.continue_stroke_page(budget),
         Err(Error::ResourceLimit(_))

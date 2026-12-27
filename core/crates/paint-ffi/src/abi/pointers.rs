@@ -37,13 +37,7 @@ pub(crate) fn length(bytes: u64) -> ApiResult<usize> {
 }
 
 #[cfg(test)]
-#[test]
-fn buffer_lengths_obey_rust_pointer_offset_limits() {
-    assert_eq!(length(0).unwrap(), 0);
-    assert_eq!(length(isize::MAX as u64).unwrap(), isize::MAX as usize);
-    assert!(length(isize::MAX as u64 + 1).is_err());
-    assert!(length(u64::MAX).is_err());
-}
+include!("tests/pointers_standalone.rs");
 
 /// Copy a fixed-size slice into caller memory, after validating pointer and alignment.
 pub(crate) unsafe fn write_slice<T: Copy>(pointer: *mut T, values: &[T]) -> ApiResult<()> {

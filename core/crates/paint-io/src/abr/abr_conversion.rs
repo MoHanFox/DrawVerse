@@ -1632,7 +1632,7 @@ fn dual_controls(
             issues,
             "dualBrush.Dmtr",
             Status::Approximate,
-            "ABR 双笔刷直径超过原生 2000 px 上限，执行时钳制",
+            "ABR 双笔刷直径超过原生 5000 px 上限，执行时钳制",
         );
     }
     if roundness_source < 0.01 {
@@ -1759,7 +1759,7 @@ fn convert_inner<'a>(
                 Status::Mapped
             },
             if diameter_source > paint_core::MAX_BRUSH_RADIUS * 2. {
-                "ABR diameter above native 2000 px is clamped at execution"
+                "ABR diameter above native 5000 px is clamped at execution"
             } else {
                 "按源单位转换到真实原生参数"
             },

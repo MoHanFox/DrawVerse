@@ -488,7 +488,7 @@ read_frame 仅接受 RGBA8 sRGB 预乘格式（3），与字节序无关；strid
 
 旧前缀、符号和 session 行为保留。PaintFileRequest=64 字节（path 偏移16，generation偏移32），PaintFileJobInfo=64 字节；C11/C++20 实际 static/shared 调用验证布局与保存/重开。四函数为 paint_session_file_submit/info/cancel/message。每 session 最多一个 Queued/Running 作业；job_id 非拥有句柄，单调递增，结果保留到下次提交，旧ID NOT_FOUND。提交失败 out_job=0，提交成功不代表文件操作成功。
 
-kind Open=1 / Save=2；format Auto=0 / PNG=1 / JPEG=2 / WebP=3 / OpenRaster=4。打开要求Auto、按内容签名识别；成功结果format返回实际格式，不以扩展名决定是否可直接保存文档。路径为OS UTF-8路径+长度（1..32768字节，禁止NUL），调用内复制；无Qt URL类型。quality=1..100，linear_background RGB为有限0..1、alpha=1，reserved全零。
+kind Open=1 / Save=2；format Auto=0 / PNG=1 / JPEG=2 / WebP=3 / OpenRaster=4 / DVS_COPY=5。DVS_COPY 仅用于导出副本，按 OpenRaster 编码，不清除当前文档的修改标记。打开要求Auto、按内容签名识别；成功结果format返回实际格式，不以扩展名决定是否可直接保存文档。路径为OS UTF-8路径+长度（1..32768字节，禁止NUL），调用内复制；无Qt URL类型。quality=1..100，linear_background RGB为有限0..1、alpha=1，reserved全零。
 
 状态 Queued=1 / Running=2 / Succeeded=3 / Failed=4 / Cancelled=5，终态由info.status和message读取，消息UTF-8无NUL。info包含captured source_generation/revision、result_generation/revision；Open仅在捕获代际/修订未改变、无活动笔触时应用新文档，否则BUSY且旧文档保留。Save读取不可变快照，后台编码，不阻塞actor/GUI；仅同代际同修订、无活动笔触的成功ORA保存清除modified。扁平导出与保存期间的新修改保持modified。
 

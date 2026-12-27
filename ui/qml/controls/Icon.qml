@@ -8,6 +8,7 @@ Item {
     readonly property bool solidLayerIcon: name==="layerEye" || name==="layerFolder" || name==="layerAlpha"
     readonly property bool toolGlyph: ["pressure","move","rectangleSelection","ellipseSelection","lassoSelection","polygonSelection","wand","brush","eraser","bucket","smudge","eyedropper","undo","redo"].includes(name)
     readonly property string detailPath: ({
+        filterLayer:"M12 3C17.0 3 21 7 21 12C21 17 17 21 12 21Z",
         pressure:"M10 14L11.3 10.1L17.8 3.6L20.4 6.2L13.9 12.7ZM19 2.4L20.2 1.2Q20.8 .6 21.4 1.2L22.8 2.6Q23.4 3.2 22.8 3.8L21.6 5Z",
         brush:"M9 13C5 12 5 16 4.5 18Q4 20 2 21C7 22 12 20 11 15Z",
         bucket:"M3 12H20L12 20Q11 21 10 20ZM20 15Q16 21 20 21Q24 21 20 15Z",
@@ -19,6 +20,17 @@ Item {
     implicitWidth: 20; implicitHeight: 20
     // Code-native vectors use a fixed view box; no font glyphs or icon-font dependency.
     readonly property var paths: ({
+        copyLayers: "M8 8H21V21H8ZM4 16H3V3H16V5",
+        cutLayers: "M8 7A3 3 0 1 1 2 7A3 3 0 1 1 8 7ZM8 17A3 3 0 1 1 2 17A3 3 0 1 1 8 17ZM7 9L21 20M7 15L21 4",
+        typeLeft:"M3 4H21M3 9H15M3 14H21M3 19H12",
+        typeCenter:"M3 4H21M6 9H18M3 14H21M7 19H17",
+        typeRight:"M3 4H21M9 9H21M3 14H21M12 19H21",
+        typeTop:"M3 3H21M8 7V21M16 7V16",
+        typeMiddle:"M2 12H22M8 3V21M16 6V18",
+        typeBottom:"M3 21H21M8 3V17M16 8V17",
+        typeTool: "M4 7V4H20V7M12 4V20M8 20H16",
+        layoutGrid: "M2 4H22V20H2ZM9 4V20M9 11H22",
+        pathBlur: "M3 5A2 2 0 1 0 7 5A2 2 0 1 0 3 5ZM5 7Q6 19 21 16M16 12L21 16L17 21",
         layerEye: "M1 12Q12 -1 23 12Q12 25 1 12ZM7 12A5 5 0 1 0 17 12A5 5 0 1 0 7 12ZM10 12A2 2 0 1 0 14 12A2 2 0 1 0 10 12Z",
         layerFolder: "M2 5H10L12 7H22V20H2ZM4 7V10H20V9H11L9 7Z",
         layerLock: "M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10M12 14V17",
@@ -27,6 +39,7 @@ Item {
         layerAdd: "M3 3H21V21H3ZM7 12H17M12 7V17",
         layerClip: "M5 4V12Q5 16 9 16H19M15 12L19 16L15 20",
         layerUnlink: "M9 5L6 8Q2 12 6 16L8 18M15 19L18 16Q22 12 18 8L16 6M3 3L21 21",
+        message: "M6 4H18Q22 4 22 8V14Q22 18 18 18H11L5 22V18Q2 17.5 2 14V8Q2 4 6 4ZM7 9H17M7 13H14",
         warning: "M10.3 4Q12 1 13.7 4L22 18.5Q23 21 20.5 21H3.5Q1 21 2 18.5ZM12 9V14M12 17V17.3",
         saveFile: "M4 3H16L21 8V21H3V3ZM7 3V10H16V3M7 21V14H17V21",
         keyboard: "M2 5H22V19H2ZM5 9H6M9 9H10M13 9H14M17 9H18M5 12H6M9 12H10M13 12H14M17 12H18M8 15H16",
@@ -72,7 +85,13 @@ Item {
         importBrush: "M12 3V15M7 10L12 15L17 10M4 14V20H20V14",
         folder: "M3 6H10L12 8H21V20H3ZM3 6V4H10L12 6H21V8",
         trash: "M3 6H21M9 6V3H15V6M5 6L6 21H18L19 6M10 10V17M14 10V17",
-        mask: "M3 5H21V19H3ZM16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12",
+        mask: "M2 5H22V19H2ZM16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12Z",
+        filterLayer:"M12 3A9 9 0 1 1 12 21A9 9 0 1 1 12 3Z",
+        filterCurves:"M3 3V21H21M4 17C14 17 8 6 20 5M10 10H14V14H10Z",
+        filterLevels:"M2 20H22M5 17V13M9 17V6M13 17V3M17 17V8M21 17V15",
+        filterHue:"M2 6H8M12 6H22M2 12H14M18 12H22M2 18H5M9 18H22M8 4H12V8H8ZM14 10H18V14H14ZM5 16H9V20H5Z",
+        filterBalance:"M12 3V21M6 21H18M3 6H21M6 6L2 15Q6 19 10 15ZM18 6L14 15Q18 19 22 15Z",
+        renamePreset: "M4 16L16 4Q17 3 18 4L20 6Q21 7 20 8L8 20L3 21ZM14 6L18 10M12 21H21",
         plus: "M12 4V20M4 12H20",
         minus: "M4 12H20",
         close: "M6 6L18 18M18 6L6 18",
@@ -97,7 +116,7 @@ Item {
         settings: "M4 6H20M4 12H20M4 18H20M8 3V9M16 9V15M10 15V21"
         ,minimize: "M5 12H19"
         ,maximize: "M5 5H19V19H5Z"
-        ,restore: "M8 4H20V16H16M4 8H16V20H4Z"
+        ,restore: "M8 8V4H20V16H16M4 8H16V20H4Z"
     })
     Item {
         width: 24; height: 24
@@ -107,7 +126,7 @@ Item {
             anchors.fill: parent
             id: glyphShape
             Component.onCompleted: {
-                if ((root.toolGlyph || root.name.startsWith("layer") || ["warning","search","imageImport","resetTip","removeTexture"].includes(root.name)) && "preferredRendererType" in glyphShape)
+                if ((root.toolGlyph || root.name.startsWith("layer") || ["filterLayer","mask","close","maximize","minimize","restore","warning","message","search","imageImport","resetTip","removeTexture"].includes(root.name)) && "preferredRendererType" in glyphShape)
                     glyphShape.preferredRendererType = Shape.CurveRenderer
             }
             ShapePath {
@@ -116,7 +135,7 @@ Item {
                 PathSvg {path:root.detailPath || "M3 3H16V9H9V16H3Z"}
             }
             ShapePath {
-                strokeColor: root.solidLayerIcon ? "transparent" : root.color; strokeWidth: root.name==="pressure" ? 1.25 : ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : root.toolGlyph ? 1.5 : 1.6
+                strokeColor: root.solidLayerIcon ? "transparent" : root.color; strokeWidth: ["filterLayer","mask","close","maximize","minimize","restore"].includes(root.name) ? 2 : root.name==="pressure" ? 1.25 : ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : root.toolGlyph ? 1.5 : 1.6
                 capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
                 fillColor: root.solidLayerIcon || root.name==="selectionNew" || root.name==="selectionAdd" ? root.color : "transparent"
                 PathSvg { path: root.paths[root.name] || root.paths.page }

@@ -106,6 +106,7 @@ fn engine(tool: WetTool) -> Engine {
     let document = Document::with_storage(128, 64, storage.options, storage.space.clone()).unwrap();
     let initial = publish(&document, 1, 1, 0, None, false);
     let shared = Arc::new(Shared {
+        wake: Mutex::default(),
         display_sender: Default::default(),
         composition: crate::engine::composition::Service::default(),
         task_progress: Mutex::new(None),
@@ -122,6 +123,7 @@ fn engine(tool: WetTool) -> Engine {
         views: Mutex::new(std::array::from_fn(|_| ViewSlot {
             preview_layer: 0,
             blend_preview: None,
+            filter_preview: None,
             request_id: 0,
             generation: 1,
             request: None,
@@ -154,6 +156,7 @@ fn engine(tool: WetTool) -> Engine {
         floor: 0,
         frames: 0,
         equivalent_pixels: (0, 0),
+        retry_render: false,
         failed_views: std::array::from_fn(|_| None),
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+mod blur;
 
 /// Validated settings, independent of UI/graphics ownership. LUTs operate in display sRGB.
 #[derive(Clone, Debug)]
@@ -17,9 +18,71 @@ pub(super) struct AdjustmentState {
     histogram: Arc<Vec<f32>>,
 }
 impl Adjustment {
+    pub fn filter_pixel(&self, p: Pixel) -> Result<Pixel> {
+        if p.alpha() == 0. { return Ok(p); }
+        let c = p.components();
+        let value = match self.kind {
+            0..=2 if self.lut.len()==4097 => paint_ops::AdjustmentOp::pixel_with(u32::from(self.kind==2), self.parameters, &self.lut, c),
+            11 | 12 if self.lut.len()>=3 => {
+                if self.parameters[0]==0. { return Ok(p); }
+                self.tone_pixel(c)
+            }
+            _ => return Err(Error::InvalidArgument("filter layer kind")),
+        };
+        Pixel::from_premultiplied(value)
+    }
+
     pub fn validate(&self) -> Result<()> {
-        if self.kind > 2 {
-            return Err(Error::InvalidArgument("adjustment kind"));
+        if matches!(self.kind,11|12) {
+            if self.lut.len()<3 || !self.lut[..3].iter().flatten().chain(self.parameters.iter()).all(|x|x.is_finite() && x.abs()<=4.) {
+                return Err(Error::InvalidArgument("tone parameters"));
+            }
+            return Ok(());
+        }
+        if self.kind >= 7 {
+            let [amount, mode, color, _] = self.parameters;
+            let limit = match self.kind {
+                7 => 500.,
+                8 => 100.,
+                9 => 256.,
+                10 => 300.,
+                _ => -1.,
+            };
+            return if (0.0..=limit).contains(&amount)
+                && amount.fract() == 0.
+                && (0.0..=2.).contains(&mode)
+                && mode.fract() == 0.
+                && (color == 0. || color == 1.)
+            {
+                Ok(())
+            } else {
+                Err(Error::InvalidArgument("filter parameters"))
+            };
+        }
+        if self.kind >= 3 {
+            let [radius, count, x, y] = self.parameters;
+            return if matches!(self.kind, 3 | 5 | 6)
+                && (0.0..=1000.).contains(&radius)
+                && count.fract() == 0.
+                && (0.0..=4096.).contains(&count)
+                && count as usize <= self.lut.len()
+                && self.lut.iter().take(count as usize).enumerate().all(
+                    |(i, &[u, v, parent, bend])| {
+                        (0.0..=1.).contains(&u)
+                            && (0.0..=1.).contains(&v)
+                            && parent.fract() == 0.
+                            && parent >= -1.
+                            && parent < i as f32
+                            && bend.abs() <= 2.
+                    },
+                )
+                && ((0.0..=1.).contains(&x) || (self.kind == 3 && x == -1. && count == 0.))
+                && (0.0..=1.).contains(&y)
+            {
+                Ok(())
+            } else {
+                Err(Error::InvalidArgument("blur parameters"))
+            };
         }
         self.operator(vec![[0.; 4]])
             .validate()
@@ -33,7 +96,42 @@ impl Adjustment {
             lut: self.lut.clone(),
         }
     }
+    // Same display-space tonal weights and hue basis as composition.frag.
+    fn tone_pixel(&self, p:[f32;4]) -> [f32;4] {
+        let a=p[3];
+        if a==0. {return p;}
+        let encode=|v:f32|if v<=0.0031308 {12.92*v}else{1.055*v.powf(1./2.4)-0.055};
+        let linear=[p[0]/a,p[1]/a,p[2]/a];
+        let luma=|v:[f32;3]|v[0]*0.2126+v[1]*0.7152+v[2]*0.0722;
+        let mut c=linear.map(encode);
+        if self.kind==11 {
+            let y=luma(c);
+            let t=((y-0.2)/0.6).clamp(0.,1.);
+            let w=[(1.-t)*(1.-t),2.*t*(1.-t),t*t];
+            for (i,v) in c.iter_mut().enumerate(){
+                *v+=(0..3).map(|j|w[j]*self.lut[j][i]).sum::<f32>();
+            }
+            if self.parameters[1]>0. {
+                let delta=y-luma(c);
+                let mut scale=1f32;
+                for v in &mut c {
+                    *v+=delta;
+                    if *v>1. {scale=scale.min((1.-y)/(*v-y));}
+                    if *v<0. {scale=scale.min(y/(y-*v));}
+                }
+                c=c.map(|v|y+(v-y)*scale);
+            }
+        } else {
+            let [r,g,b]=c;
+            let basis=[r-g.max(b),r.min(g)-b,g-r.max(b),g.min(b)-r,b-r.max(g),b.min(r)-g];
+            let gray=(encode(luma(linear))+(0..6).map(|i|basis[i].max(0.)*self.lut[i/3][i%3]).sum::<f32>()).clamp(0.,1.);
+            c=std::array::from_fn(|i|gray+gray.min(1.-gray)*self.lut[2][i]);
+        }
+        let rgb=c.map(|v|{let v=v.clamp(0.,1.);a*if v<=0.04045 {v/12.92}else{((v+0.055)/1.055).powf(2.4)}});
+        [rgb[0],rgb[1],rgb[2],a]
+    }
     fn neutral(&self) -> bool {
+        if self.kind>=11 { return self.parameters[0]==0.; }
         if self.kind == 2 {
             return self.parameters == [0.; 4];
         }
@@ -52,15 +150,25 @@ impl Document {
     }
     pub fn begin_adjustment(&mut self, kind: u32) -> Result<()> {
         self.idle()?;
-        if kind > 2 {
+        if kind > 12 || kind == 4 {
             return Err(Error::InvalidArgument("adjustment kind"));
         }
         self.check_ancestors(self.active_layer, crate::LOCK_ALL)?;
         let layer = self
             .layer(self.active_layer)
             .ok_or(Error::InvalidArgument("adjustment target"))?;
-        if layer.group || layer.mask || layer.placed.is_some() {
+        if layer.filter.is_some() || layer.group || layer.mask || layer.placed.is_some() {
             return Err(Error::InvalidArgument("adjustment requires a raster layer"));
+        }
+        if kind >= 3 && kind != 12 {
+            self.adjustment = Some(AdjustmentState {
+                original: layer.clone(),
+                candidate: layer.clone(),
+                kind,
+                changed: false,
+                histogram: Arc::new(vec![0.; 1024]),
+            });
+            return Ok(());
         }
         // One bounded, deterministic source sample; cold tiles are read on the Actor.
         // Sparse transparent pixels carry no weight. Selection coverage is in canvas space.
@@ -139,7 +247,11 @@ impl Document {
         let original = state.original.clone();
         let mut candidate = original.clone();
         let mut changed = false;
-        if !settings.neutral() {
+        if (3..=10).contains(&settings.kind) {
+            if settings.parameters[0] >= 1. {
+                changed = self.blur_layer(&original, &mut candidate, settings)?;
+            }
+        } else if !settings.neutral() {
             let mut keys: BTreeSet<_> = original.tiles.keys().copied().collect();
             let columns = original.white.0.div_ceil(64);
             let rows = original.white.1.div_ceil(64);
@@ -176,12 +288,14 @@ impl Document {
                         }
                     }
                 }
-                let output = self
+                let output = if settings.kind>=11 {
+                    source.iter().copied().map(|p|settings.tone_pixel(p)).collect()
+                } else { self
                     .compute
                     .execute(&paint_ops::Operator::Adjustment(
                         settings.operator(source.clone()),
                     ))
-                    .map_err(|_| Error::ResourceLimit("adjustment execution"))?;
+                    .map_err(|_| Error::ResourceLimit("adjustment execution"))? };
                 if output.len() != source.len() {
                     return Err(Error::InvalidArgument("adjustment output size"));
                 }
@@ -266,6 +380,15 @@ impl Document {
             let action = match state.kind {
                 0 => crate::HistoryAction::Curves,
                 1 => crate::HistoryAction::Levels,
+                3 => crate::HistoryAction::GaussianBlur,
+                5 => crate::HistoryAction::RadialBlur,
+                6 => crate::HistoryAction::BoxBlur,
+                7 => crate::HistoryAction::Sharpen,
+                8 => crate::HistoryAction::Noise,
+                9 => crate::HistoryAction::Pixelate,
+                10 => crate::HistoryAction::FindEdges,
+                11 => crate::HistoryAction::ColorBalance,
+                12 => crate::HistoryAction::BlackWhite,
                 _ => crate::HistoryAction::HueSaturation,
             };
             if let Err(e) = self.commit_with_action(
@@ -289,162 +412,5 @@ impl Document {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn settings(kind: u32) -> Adjustment {
-        Adjustment {
-            kind,
-            parameters: [0.; 4],
-            lut: (0..=4096)
-                .map(|i| {
-                    let x = i as f32 / 4096.;
-                    [x, x, x, 1.]
-                })
-                .collect(),
-        }
-    }
-    #[test]
-    fn adjustment_histogram_tracks_original_selection_and_colorize() {
-        let mut d = Document::new(65, 65).unwrap();
-        d.initialize_white_background().unwrap();
-        d.set_selection(crate::Selection::all(65, 65)).unwrap();
-        d.begin_adjustment(2).unwrap();
-        let hist = d.adjustment_histogram().unwrap();
-        assert_eq!(hist.len(), 1024);
-        for c in 0..4 {
-            assert_eq!(hist[c * 256 + 255], 4225.);
-            assert_eq!(hist[c * 256..(c + 1) * 256].iter().sum::<f32>(), 4225.);
-        }
-        let mut s = settings(2);
-        s.parameters = [0.3, 1., -0.5, 1.];
-        d.update_adjustment(&s).unwrap();
-        assert_eq!(*d.adjustment_histogram().unwrap(), *hist);
-        assert!(d.finish_adjustment(true).unwrap());
-        assert_ne!(d.pixel(32, 32), Pixel::WHITE);
-        d.undo().unwrap();
-        assert_eq!(d.pixel(32, 32), Pixel::WHITE);
-        assert!(d.adjustment_histogram().is_none());
-    }
-    #[test]
-    fn adjustment_neutral_cancel_commit_history_and_selection() {
-        for kind in 0..3 {
-            let mut d = Document::new(96, 80).unwrap();
-            d.initialize_white_background().unwrap();
-            let original = d.snapshot();
-            let undo = d.history_depth().0;
-            d.begin_adjustment(kind).unwrap();
-            assert!(d.undo().is_err());
-            d.update_adjustment(&settings(kind)).unwrap();
-            assert!(!d.finish_adjustment(true).unwrap());
-            assert_eq!(d.history_depth().0, undo);
-            let mut s = settings(kind);
-            if kind == 2 {
-                s.parameters = [0., 0., -0.5, 0.];
-            } else {
-                for p in &mut s.lut {
-                    p[0] = 0.;
-                    p[1] = 0.;
-                    p[2] = 0.;
-                }
-            }
-            d.begin_adjustment(kind).unwrap();
-            d.update_adjustment(&s).unwrap();
-            assert_ne!(d.pixel(20, 20), original.pixel(20, 20));
-            assert_eq!(d.history_depth().0, undo);
-            d.finish_adjustment(false).unwrap();
-            assert_eq!(d.pixel(20, 20), original.pixel(20, 20));
-            d.set_selection(crate::Selection::all(96, 80)).unwrap();
-            let undo = d.history_depth().0;
-            d.begin_adjustment(kind).unwrap();
-            d.update_adjustment(&s).unwrap();
-            d.finish_adjustment(true).unwrap();
-            let adjusted = d.pixel(20, 20);
-            assert_eq!(d.history_depth().0, undo + 1);
-            d.undo().unwrap();
-            assert_eq!(d.pixel(20, 20), original.pixel(20, 20));
-            d.redo().unwrap();
-            assert_eq!(d.pixel(20, 20), adjusted);
-        }
-    }
-    #[test]
-    fn adjustment_latest_is_from_original_invalid_request_keeps_preview() {
-        let mut d = Document::new(65, 65).unwrap();
-        d.initialize_white_background().unwrap();
-        d.begin_adjustment(2).unwrap();
-        let mut s = settings(2);
-        s.parameters[2] = -0.5;
-        d.update_adjustment(&s).unwrap();
-        let p = d.pixel(32, 32);
-        d.update_adjustment(&s).unwrap();
-        assert_eq!(d.pixel(32, 32), p);
-        s.parameters[2] = f32::NAN;
-        assert!(d.update_adjustment(&s).is_err());
-        assert_eq!(d.pixel(32, 32), p);
-        d.finish_adjustment(false).unwrap();
-        assert_eq!(d.pixel(32, 32), Pixel::WHITE);
-    }
-    #[test]
-    fn adjustment_feather_offsets_alpha_and_paged_history() {
-        for offset in [-7, 13] {
-            let mut d = Document::with_options(
-                130,
-                96,
-                DocumentOptions {
-                    max_resident_tiles: 1,
-                    max_history_bytes: 2 * TILE_BYTES + 256,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            d.initialize_white_background().unwrap();
-            d.layers[0].appearance.offset_x = offset;
-            let mut shape = crate::SelectionShape::geometry(
-                crate::SelectionKind::Rectangle,
-                23.,
-                17.,
-                38.,
-                31.,
-                true,
-            );
-            shape.feather = 5.;
-            d.selection = crate::Selection::default()
-                .apply(shape, crate::SelectionOperation::Replace, 130, 96)
-                .unwrap();
-            let original = d.snapshot();
-            let selection = d.selection.clone();
-            let mut s = settings(0);
-            for p in &mut s.lut {
-                p[0] = 0.;
-                p[1] = 0.;
-                p[2] = 0.;
-            }
-            d.begin_adjustment(0).unwrap();
-            d.update_adjustment(&s).unwrap();
-            for y in 0..96 {
-                for x in 0..130 {
-                    let before = original.pixel(x, y);
-                    let expected = before.mix(
-                        Pixel::from_straight([0., 0., 0., before.alpha()]).unwrap(),
-                        selection.coverage(x as f64 + 0.5, y as f64 + 0.5),
-                    );
-                    assert_eq!(d.pixel(x, y), expected, "{offset} {x} {y}");
-                }
-            }
-            d.finish_adjustment(true).unwrap();
-            let after = d.snapshot();
-            d.undo().unwrap();
-            for y in 0..96 {
-                for x in 0..130 {
-                    assert_eq!(d.pixel(x, y), original.pixel(x, y));
-                }
-            }
-            d.redo().unwrap();
-            assert_eq!(d.selection, selection);
-            for y in 0..96 {
-                for x in 0..130 {
-                    assert_eq!(d.pixel(x, y), after.pixel(x, y));
-                }
-            }
-        }
-    }
-}
+#[path = "tests/adjustment_tests.rs"]
+mod tests;

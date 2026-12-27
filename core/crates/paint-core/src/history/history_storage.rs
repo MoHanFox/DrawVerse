@@ -440,7 +440,16 @@ fn encode_layer(w: &mut impl Write, index: usize, layer: &Layer) -> io::Result<(
         coordinate(w, *coord)?;
         encode_tile(w, Some(tile))?;
     }
-    put_u8(w, u8::from(layer.placed.is_some()))?;
+    if let Some(filter)=layer.adjustment_filter() {
+        put_u8(w,3)?;
+        put_u32(w,filter.kind)?;
+        for v in filter.parameters.iter().chain(filter.lut.iter().flatten()) {
+            put_u32(w,v.to_bits())?;
+        }
+        put_u32(w,layer.filter_controls.len() as u32)?;
+        return w.write_all(layer.filter_controls.as_bytes());
+    }
+    put_u8(w, if layer.text_source().is_some() {2} else {u8::from(layer.placed.is_some())})?;
     if let Some(image) = &layer.placed {
         for value in image.bounds {
             put_u64(w, value.to_bits())?;
@@ -453,6 +462,10 @@ fn encode_layer(w: &mut impl Write, index: usize, layer: &Layer) -> io::Result<(
             put_u64(w, value.to_bits())?;
         }
         encode_layer(w, 0, &image.source)?;
+        if let Some(text)=&image.text {
+            put_u32(w,text.len() as u32)?;
+            w.write_all(text.as_bytes())?;
+        }
     }
     Ok(())
 }
@@ -503,7 +516,26 @@ fn decode_layer_depth<R: Read>(r: &mut CheckedReader<R>, depth: usize) -> Result
             return Err(invalid());
         }
     }
-    if r.image_model && boolean(r)? {
+    let image_kind=if r.image_model {u8_value(r)?} else {0};
+    if image_kind==3 {
+        if depth!=0 || layer.group || layer.mask || count!=0 || layer.white!=(0,0) {return Err(invalid());}
+        let kind=u32_value(r)?;
+        if !matches!(kind,0..=2|11|12) {return Err(invalid());}
+        let mut settings=crate::Adjustment{kind,parameters:[0.;4],lut:vec![[0.;4];4097]};
+        for v in settings.parameters.iter_mut().chain(settings.lut.iter_mut().flatten()) {
+            *v=f32::from_bits(u32_value(r)?);
+        }
+        settings.validate()?;
+        let len=u32_value(r)? as usize;
+        if len>1024*1024 {return Err(invalid());}
+        let mut buf=vec![0;len];
+        r.read_exact(&mut buf).map_err(storage_error)?;
+        layer.filter_controls=String::from_utf8(buf).map_err(storage_error)?.into();
+        layer.filter=Some(Arc::new(settings));
+        return Ok((index,layer));
+    }
+    if image_kind>2 {return Err(invalid());}
+    if image_kind!=0 {
         if depth != 0 || layer.group || layer.mask {
             return Err(invalid());
         }
@@ -539,7 +571,15 @@ fn decode_layer_depth<R: Read>(r: &mut CheckedReader<R>, depth: usize) -> Result
         if source.group || source.mask {
             return Err(invalid());
         }
+        let text=if image_kind==2 {
+            let len=u32_value(r)? as usize;
+            if len==0 || len>1048576 {return Err(invalid());}
+            let mut bytes=vec![0;len];
+            r.read_exact(&mut bytes).map_err(storage_error)?;
+            Some(String::from_utf8(bytes).map_err(storage_error)?.into())
+        } else {None};
         layer.placed = Some(Arc::new(crate::PlacedImage {
+            text,
             source,
             bounds,
             geometry,
@@ -550,16 +590,22 @@ fn decode_layer_depth<R: Read>(r: &mut CheckedReader<R>, depth: usize) -> Result
 fn appearance(w: &mut impl Write, a: crate::LayerAppearance) -> io::Result<()> {
     put_u32(w, a.fill.to_bits())?;
     put_u32(w, a.dissolve_seed)?;
-    put_u32(w, a.blend as u32)?;
+    let extended=a.advanced != [0;9];
+    put_u32(w, a.blend as u32 | (u32::from(extended)<<31))?;
+    if extended {for v in a.advanced {put_u32(w,v)?;}}
     put_u32(w, a.locks)?;
     put_u32(w, a.offset_x as u32)?;
     put_u32(w, a.offset_y as u32)
 }
 fn read_appearance(r: &mut impl Read) -> Result<crate::LayerAppearance> {
+    let fill=f32::from_bits(u32_value(r)?);
+    let dissolve_seed=u32_value(r)?;
+    let mode=u32_value(r)?;
+    let mut advanced=[0;9];
+    if mode>>31!=0 {for v in &mut advanced {*v=u32_value(r)?;}}
     let a = crate::LayerAppearance {
-        fill: f32::from_bits(u32_value(r)?),
-        dissolve_seed: u32_value(r)?,
-        blend: crate::BlendMode::from_id(u32_value(r)?).map_err(|_| invalid())?,
+        fill,dissolve_seed,advanced,
+        blend: crate::BlendMode::from_id(mode & 0x7fffffff).map_err(|_| invalid())?,
         locks: u32_value(r)?,
         offset_x: u32_value(r)? as i32,
         offset_y: u32_value(r)? as i32,
@@ -1138,175 +1184,5 @@ pub(crate) fn decode_layer_bundle(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn selection_disk_roundtrip_and_corruption_are_checked() {
-        let shape = crate::SelectionShape::geometry(
-            crate::SelectionKind::Ellipse,
-            1.25,
-            2.5,
-            50.,
-            30.,
-            true,
-        );
-        let before = crate::Selection::default();
-        let after = before
-            .apply(shape, crate::SelectionOperation::Replace, 100, 100)
-            .unwrap()
-            .apply(
-                crate::SelectionShape::polygon(vec![[2., 3.], [70., 4.], [5., 60.]], true, 5.)
-                    .unwrap(),
-                crate::SelectionOperation::Add,
-                100,
-                100,
-            )
-            .unwrap()
-            .inverted(100, 100)
-            .unwrap();
-        let command = Command::Selection {
-            before: before.clone(),
-            after: after.clone(),
-        };
-        let mut payload = Payload::encode(&command, 0).unwrap();
-        match payload.decode().unwrap() {
-            Command::Selection {
-                before: b,
-                after: a,
-            } => {
-                assert_eq!(b, before);
-                assert_eq!(a, after);
-            }
-            _ => panic!("selection tag"),
-        }
-        payload.truncate_for_test();
-        assert!(payload.decode().is_err());
-    }
-    fn command(noisy: bool) -> Command {
-        let pixels = (0..4096)
-            .map(|i| {
-                Pixel::from_straight(if noisy {
-                    [i as f32 / 4096., ((i * 17) % 4096) as f32 / 4096., 0.25, 1.]
-                } else {
-                    [0.5, 0.25, 0.125, 0.75]
-                })
-                .unwrap()
-            })
-            .collect();
-        let tile = Arc::new(Tile::from_pixels(pixels).unwrap());
-        Command::Stroke {
-            layer: 1,
-            changes: vec![TileChange {
-                coord: TileCoord { x: 0, y: 0 },
-                before: Some(Arc::clone(&tile)),
-                after: Some(tile),
-            }],
-        }
-    }
-    #[test]
-    fn compressed_and_raw_tiles_are_bit_exact_in_memory_and_on_disk() {
-        for noisy in [false, true] {
-            for budget in [0, 1024 * 1024] {
-                let command = command(noisy);
-                let payload = Payload::encode(&command, budget).unwrap();
-                let restored = payload.decode().unwrap();
-                let Command::Stroke {
-                    changes: expected, ..
-                } = command
-                else {
-                    unreachable!()
-                };
-                let Command::Stroke {
-                    changes: actual, ..
-                } = restored
-                else {
-                    unreachable!()
-                };
-                for (a, b) in [
-                    (actual[0].before.as_ref(), expected[0].before.as_ref()),
-                    (actual[0].after.as_ref(), expected[0].after.as_ref()),
-                ] {
-                    for (a, b) in a.unwrap().pixels().iter().zip(b.unwrap().pixels().iter()) {
-                        assert_eq!(bits(*a), bits(*b));
-                    }
-                }
-                if budget == 0 {
-                    assert!(payload.disk_bytes() > 0);
-                    assert_eq!(payload.memory_bytes(), 0);
-                } else {
-                    assert_eq!(payload.disk_bytes(), 0);
-                    if !noisy {
-                        assert!(payload.memory_bytes() < 128);
-                    }
-                }
-            }
-        }
-    }
-    #[test]
-    fn mask_link_metadata_survives_disk_history_and_legacy_mask_bytes() {
-        for linked in [false, true] {
-            let mut owner = Layer::new(1, "owner".into());
-            owner.appearance.offset_x = 12;
-            let mut mask = Layer::new(2, "mask".into());
-            mask.mask = true;
-            mask.parent = 1;
-            mask.mask_linked = linked;
-            mask.appearance.offset_x = 4;
-            let command = Command::Structure {
-                before: vec![mask.clone(), owner.clone()],
-                after: vec![mask, owner],
-            };
-            for budget in [0, 1024 * 1024] {
-                let payload = Payload::encode(&command, budget).unwrap();
-                let Command::Structure { before, after } = payload.decode().unwrap() else {
-                    panic!("structure history");
-                };
-                for layers in [before, after] {
-                    assert!(layers[0].mask);
-                    assert_eq!(layers[0].mask_linked, linked);
-                    assert_eq!(layers[0].appearance.offset_x, 4);
-                    assert_eq!(layers[1].appearance.offset_x, 12);
-                }
-            }
-        }
-    }
-    #[test]
-    fn corruption_and_truncation_are_rejected_before_use() {
-        let mut payload = Payload::encode(&command(true), 1024 * 1024).unwrap();
-        let Backing::Memory(bytes) = &mut payload.backing else {
-            unreachable!()
-        };
-        // Change a raw normalized channel to another valid value: checksum must catch it.
-        bytes[26..30].copy_from_slice(&0.125f32.to_bits().to_le_bytes());
-        assert!(payload.decode().is_err());
-        for budget in [0, 1024 * 1024] {
-            let mut payload = Payload::encode(&command(false), budget).unwrap();
-            payload.truncate_for_test();
-            assert!(payload.decode().is_err());
-        }
-    }
-    #[test]
-    fn temporary_history_is_removed_when_payload_is_released() {
-        let payload = Payload::encode(&command(false), 0).unwrap();
-        let Backing::Disk(file) = &payload.backing else {
-            unreachable!()
-        };
-        let path = file.path().to_owned();
-        assert!(path.exists());
-        drop(payload);
-        assert!(!path.exists());
-    }
-    #[test]
-    fn writer_cap_fails_before_unbounded_disk_growth() {
-        let mut writer = SpillWriter {
-            storage: ScratchSpace::system(),
-            memory: Vec::new(),
-            file: None,
-            memory_limit: 0,
-            length: MAX_DISK_HISTORY_BYTES,
-            checksum: HASH_START,
-        };
-        assert!(writer.write_all(b"more").is_err());
-        assert!(writer.file.is_none());
-    }
-}
+#[path = "tests/history_storage_tests.rs"]
+mod tests;

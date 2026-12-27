@@ -11,7 +11,7 @@ pub(super) fn certificate(snapshot: &DocumentSnapshot) -> Option<u64> {
             || layer.is_mask()
             || layer.is_clipped()
             || layer.parent_id() != 0
-            || a.blend != BlendMode::Normal
+            || a.advanced != [0;9] || a.blend != BlendMode::Normal
         {
             return None;
         }

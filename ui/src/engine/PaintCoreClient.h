@@ -66,6 +66,7 @@ class PaintCoreClient final : public QObject {
     Q_PROPERTY(QVariantMap brushSourceInfo READ brushSourceInfo NOTIFY brushSourceChanged)
     Q_PROPERTY(QString brushSourceMessage READ brushSourceMessage NOTIFY brushSourceChanged)
     Q_PROPERTY(bool brushSourceBusy READ brushSourceBusy NOTIFY brushSourceChanged)
+    Q_PROPERTY(QString importingBrushName READ importingBrushName NOTIFY brushFileChanged)
     Q_PROPERTY(QString brushImportMessage READ brushImportMessage NOTIFY brushFileChanged)
     Q_PROPERTY(QStringList brushResources READ brushResources NOTIFY brushResourcesChanged)
     Q_PROPERTY(bool brushResourcesBusy READ brushResourcesBusy NOTIFY brushResourcesChanged)
@@ -107,6 +108,7 @@ class PaintCoreClient final : public QObject {
     Q_PROPERTY(bool drawing READ drawing NOTIFY stateChanged)
     Q_PROPERTY(bool closing READ closing NOTIFY stateChanged)
     Q_PROPERTY(bool modified READ modified NOTIFY stateChanged)
+    Q_PROPERTY(QString transferTask READ transferTask NOTIFY stateChanged)
     Q_PROPERTY(bool fileBusy READ fileBusy NOTIFY stateChanged)
     Q_PROPERTY(QString documentName READ documentName NOTIFY stateChanged)
     Q_PROPERTY(QUrl documentUrl READ documentUrl NOTIFY stateChanged)
@@ -119,6 +121,7 @@ class PaintCoreClient final : public QObject {
     // Panel-level multi-selection. Not document state: never written to history or disk.
     Q_PROPERTY(bool layerShortcutsAllowed READ layerShortcutsAllowed NOTIFY layerShortcutsChanged)
     Q_PROPERTY(bool textInputFocused READ textInputFocused NOTIFY layerShortcutsChanged)
+    Q_PROPERTY(bool clipboardHasImage READ clipboardHasImage NOTIFY stateChanged)
     Q_PROPERTY(bool canPasteLayers READ canPasteLayers NOTIFY stateChanged)
     Q_PROPERTY(bool canMergeLayers READ canMergeLayers NOTIFY stateChanged)
     Q_PROPERTY(QString mergeLayersText READ mergeLayersText NOTIFY stateChanged)
@@ -171,6 +174,7 @@ public:
     void setBrushPreferencePersistenceEnabled(bool enabled) {m_brushPreferencePersistenceEnabled=enabled;}
     void persistBrushPreferences(const QByteArray &state);
     bool brushFileBusy() const {return m_brushFileBusy;}
+    QString importingBrushName() const {return m_brushFileBusy ? m_brushImportGroupName : QString{};}
     QString brushImportMessage() const {return m_brushImportMessage;}
     QString cursorTipImage() const {return m_cursorImages.value(m_drawing && !m_liquifyActive?m_strokeOutlineResource:m_outlineResource);}
     QString cursorSecondaryTipImage() const {if(m_drawing && !m_strokeSecondImageEligible)return {};return m_cursorImages.value(m_drawing && !m_liquifyActive?m_strokeSecondOutlineResource:m_secondOutlineResource);}
@@ -247,12 +251,19 @@ public:
     Q_INVOKABLE QString localFolderPath(const QUrl &url) const { return url.toLocalFile(); }
     bool ready() const { return m_ready; }
     bool drawing() const { return m_drawing; }
+    bool committedOverviewReady() const {
+        return !m_drawing && m_pendingMutation<=m_completedSequence && !transformActive() &&
+            !transformBusy() && !adjustmentActive() && !adjustmentBusy() && !liquifyActive() &&
+            !liquifyBusy() && !layerMoveActive() && m_frameRevisions[1]>=m_revision;
+    }
     bool closing() const { return m_closing; }
     bool modified() const { return m_modified || (m_drawing && !m_liquifyActive); }
+    QString transferTask() const;
     bool fileBusy() const { return m_fileBusy; }
     QString documentName() const;
     void initializeCanvasMetadata(const QString &name,int dpi) { m_untitledName=name; m_initialDpi=dpi; emit stateChanged(); }
     QUrl documentUrl() const { return m_documentUrl; }
+    QUrl sourceUrl() const { return m_sourceUrl; }
     int documentWidth() const { return m_width; }
     int documentHeight() const { return m_height; }
     int undoDepth() const { return m_undo; }
@@ -278,6 +289,12 @@ public:
     /// clear the other tools themselves, because a statement block inside a single-line binding does
     /// not parse.
     Q_INVOKABLE void activateBrush();
+    Q_INVOKABLE void formatText(QObject *editor,int first,int last,const QString &key,const QVariant &value);
+    Q_INVOKABLE bool commitPerspective(const QVariantList &nodes, bool reference, int mode);
+    Q_INVOKABLE bool commitText(QObject *editor,int x,int y,bool editing,int alignment,int vertical,int tracking,int leading,int boxWidth,int boxHeight);
+    Q_INVOKABLE void textSpacing(QObject *editor,int tracking,int leading);
+    Q_INVOKABLE void loadText(QObject *editor,const QVariantMap &data);
+    Q_INVOKABLE QVariantMap textStyle(QObject *editor,int position) const;
     Q_INVOKABLE void activateEraser();
     Q_INVOKABLE void activateMoveTool();
     Q_INVOKABLE void activateEyedropper();
@@ -303,6 +320,8 @@ public:
     void setBucketAntialias(bool value);
     void setBucketContiguous(bool value);
     void setBucketAllLayers(bool value);
+    Q_PROPERTY(bool bucketBusy READ bucketBusy NOTIFY stateChanged)
+    bool bucketBusy() const { return m_bucketSequence > m_completedSequence; }
     bool bucketFill(QPointF position);
     bool samplingRingEnabled() const {return m_samplingRingEnabled;}
     void setSamplingRingEnabled(bool enabled);
@@ -312,7 +331,7 @@ public:
     Q_INVOKABLE void activateMarquee();
     Q_INVOKABLE void activateLasso();
     bool moveTool() const { return m_moveTool; }
-    bool layerEditBusy() const { return m_adjustmentActive || m_layerMoveActive || m_pendingLayer != 0 || m_pendingCopy != 0; }
+    bool layerEditBusy() const { return m_guidePreparing || m_adjustmentActive || m_layerMoveActive || m_pendingLayer != 0 || m_pendingCopy != 0; }
     void setMoveTool(bool enabled);
     bool selectionEnabled() const { return m_selection.value("enabled").toBool(); }
     QVariantList selectionSteps() const { return m_selection.value("steps").toList(); }
@@ -356,7 +375,7 @@ public:
     void setTransformPreviewDevice(const std::shared_ptr<CompositionCounters> &device){m_transformPreviewDevice=device;}
     void setCompositionPrecisionAvailable(bool available){m_compositionPrecisionAvailable=available;}
     qint64 compositionTargetConfirmedNs()const{return m_compositionTargetNs;}
-    QString compositionFallback()const{return m_blendPreviewLayer?QStringLiteral("CPU: blend mode hover preview"):m_compositionTransformCpu?QStringLiteral("CPU: composition transform closure"):(m_compositionEditFallbackReason.isEmpty()?m_compositionFallback:m_compositionEditFallbackReason);}
+    QString compositionFallback()const{return m_compositionViewportOverBudget?QStringLiteral("CPU: composition viewport budget"):(m_blendPreviewLayer && !m_gpuBlendPreview)?QStringLiteral("CPU: blend mode hover preview"):m_compositionTransformCpu?QStringLiteral("CPU: composition transform closure"):(m_compositionEditFallbackReason.isEmpty()?m_compositionFallback:m_compositionEditFallbackReason);}
     void setCompositionDevice(quint64 epoch,bool enabled);
     bool cpuDisplaySuppressed(int view=0)const{return m_cpuViewSuppressed[view==1?1:0];}
     void setCpuSamplingRequired(bool required){if(required && !flushTransformGeometry())return;if(required!=m_cpuSamplingRequired){m_cpuSamplingRequired=required;refreshCpuDisplayDemand();}}
@@ -381,6 +400,8 @@ public:
 
     quint64 revision() const { return m_revision; }
     quint64 generation() const { return m_generation; }
+    void setLiveOutputSize(QSize size);
+    void setSyncOutputSize(const QObject *view,QSize size);
     void requestViewport(int view, QRectF region, QSize physicalPixels, bool enabled = true);
     void ensureOverview();
     int historyLimit() const {return m_historyLimit;}
@@ -400,6 +421,8 @@ public:
     void updateLayerMove(QPoint delta);
     void finishLayerMove(QPoint delta, bool commit);
     bool layerMoveActive() const { return m_layerMoveActive; }
+    Q_PROPERTY(bool transformUiVisible READ transformUiVisible NOTIFY stateChanged)
+    bool transformUiVisible() const {return m_transformActive && !m_transformCancelling;}
     bool transformActive() const {return m_transformActive;}
     Q_PROPERTY(bool transformControlsVisible READ transformControlsVisible NOTIFY transformChanged)
     bool transformControlsVisible() const {return m_transformActive && !m_transformClosing &&
@@ -423,7 +446,11 @@ public:
     bool adjustmentFailed() const {return m_adjustmentFailed;}
     bool adjustmentActive() const {return m_adjustmentActive;}
     bool adjustmentBusy() const {return m_pendingAdjustment!=0;}
+    Q_INVOKABLE QString blackWhitePresets() const;
+    Q_INVOKABLE bool saveBlackWhitePresets(const QString &json);
     Q_INVOKABLE bool beginAdjustment(int kind);
+    Q_INVOKABLE bool beginFilterEdit(quint64 id);
+    Q_INVOKABLE bool createFilterLayer(quint64 target,int kind,const QString &name,const QVariantMap &values);
     Q_INVOKABLE bool updateAdjustment(int kind,const QVariantList &lut,qreal hue,qreal saturation,qreal lightness,bool colorize=false);
     Q_INVOKABLE bool updateAdjustmentControls(int kind,const QVariantMap &values);
     Q_INVOKABLE bool finishAdjustment(bool commit);
@@ -455,7 +482,7 @@ public:
     bool beginStroke(const InputSample &sample);
     void strokeTo(const InputSample &sample);
     void airbrushTick();
-    void endStroke();
+    Q_INVOKABLE void endStroke();
     Q_INVOKABLE void cancelStroke();
     Q_INVOKABLE bool selectHistory(int depth);
     Q_INVOKABLE void undo();
@@ -475,10 +502,13 @@ public:
     QVariantList selectedLayers() const;
     void pruneSelectedLayers();
     /// Eyedropper: sample the composited pixel at document coordinates. Read-only, no history.
+    QColor samplePickingPixel(qreal x,qreal y);
+    void releasePickingView();
     Q_INVOKABLE QColor sampleDocumentPixel(qreal x, qreal y);
     Q_INVOKABLE void setLayerProperties(quint64 id, bool visible, qreal opacity);
     Q_INVOKABLE bool setLayerFill(quint64 id, qreal fill);
     Q_INVOKABLE bool setLayerBlend(quint64 id, int blend);
+    Q_INVOKABLE bool configureBlending(quint64 id,int mode,double opacity,double fill,const QVariantList &ranges,bool preview);
     Q_INVOKABLE void previewLayerBlend(quint64 id, int blend);
     Q_INVOKABLE void clearLayerBlendPreview();
     Q_INVOKABLE bool setLayerLocks(quint64 id, int locks);
@@ -496,6 +526,7 @@ public:
     Q_INVOKABLE void newTransparentDocument(int width,int height);
     bool layerShortcutsAllowed() const;
     bool textInputFocused() const;
+    bool clipboardHasImage() const;
     bool canPasteLayers() const;
     bool canMergeLayers() const;
     QString mergeLayersText() const;
@@ -514,10 +545,13 @@ public:
     Q_INVOKABLE void newDocument(int width, int height);
     Q_INVOKABLE bool openDocument(const QUrl &path);
     Q_INVOKABLE bool saveDocument(const QUrl &path, int format = 4);
+    Q_INVOKABLE bool exportDocument(const QUrl &path, int format, int quality);
+    Q_INVOKABLE QString jpegEstimate(int quality) const;
     Q_INVOKABLE void cancelFile();
     Q_INVOKABLE void clearError();
     Q_INVOKABLE void shutdown();
 signals:
+    void filterEditorRequested(int kind,quint64 target,quint64 editId,QVariantMap controls);
     void brushCursorPreferencesChanged();
     void brushCursorImageChanged();
     void brushOutlineChanged();
@@ -563,19 +597,29 @@ signals:
     void movePreparationChanged();
     void stopped();
     void commandCompleted(bool onWorkerThread);
+    void recentFileVisited(const QUrl &url);
+    void fileSaved(const QString &message);
     void fileFinished(bool success);
 private:
     void refreshCpuDisplayDemand();
     void observeInteractiveEdit(quint64 sequence=0);
     bool m_adjustmentActive=false,m_adjustmentFailed=false;
+    bool submitFilterLayer(quint64 target,const QString &name);
+    bool m_creatingFilter=false;
+    quint64 m_filterEdit=0;
+    QByteArray m_filterJson;
     quint64 m_pendingAdjustment=0,m_adjustmentFinalRevision=0;
     bool m_adjustmentMaterialized=false,m_adjustmentCommitRequested=false;
     QVariantList m_adjustmentHistogram;
     std::unique_ptr<PaintAdjustment> m_adjustmentSettings;
     bool applyAdjustmentSettings(std::unique_ptr<PaintAdjustment> settings);
     CompositionPacketPtr m_adjustmentBase,m_adjustmentFrame;
-    CompositionPacketPtr m_compositionPacket;
+    CompositionPacketPtr m_compositionPacket, m_previewHandoff;
     CompositionPacketPtr m_compositionEditBase,m_compositionEditFrame;
+    bool m_compositionViewportOverBudget=false;
+    bool m_selectedComposition=false;
+    QByteArray m_transformCoverage;
+    QMap<int,QRectF> m_transformParts;
     QVector<quint64> m_compositionEditTargets;
     qint64 m_compositionTargetNs=0;
     quint64 m_compositionGeometry=0,m_compositionFinalRevision=0,m_compositionBeginSequence=0;
@@ -624,12 +668,12 @@ private:
     QSet<QString> m_pendingBrushResourcePreviews;
     bool m_brushResourcesBusy=false;
     int m_brushResourcePreviewRevision=0;
-    QStringList m_cursorImageDemand;
+    QStringList m_cursorImageDemand, m_outlineDemand;
     bool m_strokeSecondImageEligible=false;
     bool submit(int type, const InputSample &sample = {}, quint64 id = 0,
                 const QString &text = {}, qreal amount = 0, bool flag = false);
     void showError(const QString &error);
-    bool submitFile(const QUrl &path, int kind, int format);
+    bool submitFile(const QUrl &path, int kind, int format, int quality = 95);
     bool setAppearance(quint64 id, const QString &field, const QVariant &value);
     bool submitGroup(quint32 kind, quint64 id, quint64 parent, const QString &name = {});
     bool submitSelectionShape(const PaintSelectionShapeEdit &request);
@@ -654,6 +698,10 @@ private:
     QString m_untitledName;
     int m_initialDpi=72;
     QUrl m_documentUrl, m_sourceUrl, m_fileUrl;
+    int m_transferKind = 0;
+    bool m_guidePreparing=false,m_submittingGuide=false;
+    quint64 m_guideSequence=0;
+    int m_copyKind = -1;
     quint64 m_fileId = 0;
     int m_width = 960, m_height = 640, m_undo = 0, m_redo = 0;
     quint64 m_active = 1;
@@ -704,7 +752,7 @@ private:
     bool m_layerMoveGpuPresentation=false;
     quint64 m_layerMoveSource=0;
     ResidentPreviewPtr m_layerMoveAnchor;
-    bool m_transformClosing=false;
+    bool m_transformClosing=false,m_transformCancelling=false;
     bool m_transformActive=false,m_transformWarp=false,m_transformPublished=false,m_transformLinked=true;
     QVariantList m_transformInitialPoints;
     bool m_transformInitialWarp=false;
@@ -718,7 +766,7 @@ private:
     bool submitLiquifyDab(const InputSample &from,const InputSample &to,int elapsedMs);
     bool m_liquifyFocus=false,m_liquifyActive=false,m_liquifyPressure=false;
     int m_liquifyTool=0,m_liquifySize=200,m_liquifyStrength=50,m_liquifyDensity=100,m_liquifySpeed=100;
-    quint64 m_completedSequence=0;
+    quint64 m_completedSequence=0, m_bucketSequence=0;
     quint64 m_pendingLiquify=0,m_lastLiquifyDab=0;
     bool m_liquifyCommitting=false;
     InputSample m_liquifyLast;
@@ -768,9 +816,20 @@ private:
     bool m_residentGpuPreviewAvailable=false;
     QRectF m_regions[2], m_requestedRegions[2];
     QSize m_requestedPixels[2];
+    void updateOverviewSize();
+    QHash<const QObject*,QSize> m_syncSizes;
+    QSize m_liveOutputSize, m_sharedOverviewSize, m_savedOverviewSize;
+    bool m_savedOverviewEnabled = false;
+    QRectF m_pickRegion,m_pickViewport;
+    QSize m_pickSize;
+    quint64 m_pickRequest=0,m_pickGeneration=0;
     quint64 m_requests[2]{}, m_frameRevisions[2]{},m_frameIds[2]{},m_frameRequestIds[2]{};
     bool m_viewEnabled[2]{};
     bool m_cpuViewSuppressed[2]{},m_overviewExplicit=false,m_requestingAutomaticOverview=false,m_compositionDeviceAvailable=false,m_cpuSamplingRequired=false;
+    CompositionPacketPtr m_gpuBlendPreview;
     quint64 m_blendPreviewLayer = 0;
     int m_blendPreviewMode = 0;
+    bool m_fullBlendPreview=false;
+    float m_previewOpacity=1,m_previewFill=1;
+    uint32_t m_previewRanges[9]={};
 };

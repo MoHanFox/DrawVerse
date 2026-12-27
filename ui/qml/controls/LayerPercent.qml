@@ -58,7 +58,7 @@ Control {
             validator: RegularExpressionValidator { regularExpression: /(?:100|[0-9]{1,2})%?/ }
             background: null
             font.family: Theme.numberFamily
-            color: root.enabled ? Theme.strongText : Theme.disabled; font.pixelSize: 9
+            color: root.enabled ? Theme.strongText : Theme.disabled; font.pixelSize:Theme.controlSize
             function commit() {
                 if(acceptableInput) root.committed(Math.max(root.minimumPercent,parseInt(text,10))/100)
                 text=Qt.binding(function() { return root.displayPercent+"%" })

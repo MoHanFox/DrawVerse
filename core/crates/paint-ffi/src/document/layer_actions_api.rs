@@ -25,7 +25,10 @@ pub unsafe extern "C" fn paint_session_layer_action(
     boundary(|| unsafe {
         pointers::write(out_sequence, 0)?;
         runtime::outside_callback()?;
-        let operation = if kind == PAINT_LAYER_ACTION_PASTE {
+        let operation = if kind == PAINT_LAYER_ACTION_TEXT {
+            if count != 0 || !ids.is_null() {return Err(ApiError::invalid("text fields"));}
+            Operation::TextLayer(pointers::layer_clipboard_bytes(bytes,length)?,target)
+        } else if kind == PAINT_LAYER_ACTION_PASTE {
             if count != 0 || !ids.is_null() {
                 return Err(ApiError::invalid("paste fields"));
             }
@@ -52,6 +55,29 @@ pub unsafe extern "C" fn paint_session_layer_action(
         pointers::write(out_sequence, sequence)
     })
 }
+/// Read editable text. Three little-endian f64 values (x, y, vertical scale) precede UTF-8.
+/// # Safety
+/// Output buffers must be writable and nonoverlapping.
+#[no_mangle]
+pub unsafe extern "C" fn paint_session_layer_text(
+    core:*mut PaintCore,session:*mut PaintSession,publication:u64,id:u64,
+    buffer:*mut u8,capacity:u64,required:*mut u64,
+) -> PaintStatus {
+    boundary(|| unsafe {
+        pointers::write(required,0)?;
+        let snapshot=runtime::registry()?.session(core,session)?.publication();
+        if snapshot.info.publication!=publication { return Err(ApiError::new(PAINT_BUSY,"publication changed")); }
+        let layer=snapshot.layers.iter().find(|l|l.info.layer_id==id).ok_or_else(||ApiError::invalid("layer"))?;
+        if let (Some(text),Some(placement))=(&layer.text,layer.text_placement) {
+            let mut payload=Vec::with_capacity(text.len()+24);
+            for value in placement {payload.extend_from_slice(&value.to_le_bytes());}
+            payload.extend_from_slice(text.as_bytes());
+            pointers::copy_buffer(&payload,buffer,capacity,required)?;
+        }
+        Ok(())
+    })
+}
+
 /// Latest successful copy result remains owned by the session. Query with null buffer/zero capacity.
 /// # Safety
 /// Output required must be writable, buffer writable for capacity, outputs nonoverlapping.
