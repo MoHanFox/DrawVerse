@@ -368,6 +368,7 @@ public:
     Q_INVOKABLE bool clearSelection();
     Q_INVOKABLE bool invertSelection();
     const QImage &frame(int view = 0) const { return m_frames[view == 1 ? 1 : 0]; }
+    const InkPreview &inkPreview()const{return m_inkPreview;}
     CompositionPacketPtr compositionPacket()const;
     quint64 compositionHandoffRevision()const{return std::max(m_compositionFinalRevision,m_adjustmentFinalRevision);}
     void compositionPrimaryAdopted(quint64 generation,quint64 epoch,quint64 revision);
@@ -614,6 +615,7 @@ private:
     std::unique_ptr<PaintAdjustment> m_adjustmentSettings;
     bool applyAdjustmentSettings(std::unique_ptr<PaintAdjustment> settings);
     CompositionPacketPtr m_adjustmentBase,m_adjustmentFrame;
+    InkPreview m_inkPreview;
     CompositionPacketPtr m_compositionPacket, m_previewHandoff;
     CompositionPacketPtr m_compositionEditBase,m_compositionEditFrame;
     bool m_compositionViewportOverBudget=false;

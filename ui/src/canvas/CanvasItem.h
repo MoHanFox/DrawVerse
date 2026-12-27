@@ -185,6 +185,7 @@ private:
     PaintCoreClient *m_client = nullptr;
     QPointer<QQuickWindow> m_observedWindow;
     QImage m_image;
+    int m_inkBlock=0;
     quint64 m_imageRevision=0;
     QImage m_overview;
     ResidentPreviewPtr m_residentPreview;

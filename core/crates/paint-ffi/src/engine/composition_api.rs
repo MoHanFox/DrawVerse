@@ -463,6 +463,71 @@ pub unsafe extern "C" fn paint_session_release_composition(
     })
 }
 
+/// Reduced display for one normal layer. Average coverage in linear light
+/// before applying the transfer function. No document pixels are modified.
+/// # Safety
+/// The caller provides a valid lease key and writable RGBA buffer of len bytes.
+/// cbindgen:ignore
+#[no_mangle]
+pub unsafe extern "C" fn dv_qt_ink_preview(
+    core: *mut PaintCore, handle: *mut PaintSession, expected: *const PaintCompositionKey,
+    block: u32, output: *mut u8, len: u64,
+) -> PaintStatus {
+    boundary(|| unsafe {
+        runtime::outside_callback()?;
+        let key = key(expected)?;
+        let session = session(core, handle)?;
+        let service = session.composition();
+        let (lease, cancel) = service.get(key)?;
+        let plan = &lease.plan;
+        let (w,h) = plan.dimensions;
+        let skip = || ApiError::new(PAINT_UNSUPPORTED, "full composition required");
+        if !matches!(block,4|8|16|32|64) || plan.nodes.len()!=1 || !plan.operations.is_empty() {
+            return Err(skip());
+        }
+        let width = w.div_ceil(block);
+        let height = h.div_ceil(block);
+        let white = plan.nodes[0].white_extent;
+        if len>16*1024*1024 || len!=u64::from(width)*u64::from(height)*4
+            || (white!=(0,0) && white!=(w,h)) { return Err(skip()); }
+        let mut bytes=vec![if white==(0,0) {0u8} else {255};len as usize];
+        static LUT: std::sync::OnceLock<Vec<f32>>=std::sync::OnceLock::new();
+        let lut=LUT.get_or_init(|| (0..=4096).map(|i|{
+            let x=i as f32/4096.;
+            255.*if x<=0.0031308 {12.92*x} else {1.055*x.powf(1./2.4)-0.055}
+        }).collect());
+        for tile in &plan.tiles {
+            if cancel.is_cancelled() {return Err(ApiError::new(PAINT_CANCELLED,"preview superseded"));}
+            let (ink, values, opaque)=tile.ink_plane().ok_or_else(skip)?;
+            let (x,y)=(tile.coord.signed_x(),tile.coord.signed_y());
+            if x<0 || y<0 {return Err(skip());}
+            let (x,y)=(x as u32*64,y as u32*64);
+            let color=ink.components();
+            for dy in (0..64.min(h.saturating_sub(y))).step_by(block as usize) {
+                for dx in (0..64.min(w.saturating_sub(x))).step_by(block as usize) {
+                    let nx=block.min(w-x-dx);
+                    let ny=block.min(h-y-dy);
+                    let mut sum=0.;
+                    for row in dy..dy+ny {
+                        let i=(row*64+dx) as usize;
+                        sum+=values[i..i+nx as usize].iter().sum::<f32>();
+                    }
+                    let a=(sum/(nx*ny) as f32).clamp(0.,1.);
+                    let alpha=if opaque {1.} else {a*color[3]};
+                    let base=if opaque {1.-a*color[3]} else {0.};
+                    let i=(((y+dy)/block*width+(x+dx)/block)*4) as usize;
+                    for k in 0..3 {
+                        let linear=(base+a*color[k])/alpha.max(1e-12);
+                        bytes[i+k]=(lut[((linear*4096.+0.5) as usize).min(4096)]*alpha+0.5) as u8;
+                    }
+                    bytes[i+3]=(alpha*255.+0.5) as u8;
+                }
+            }
+        }
+        service.publish_read(key,|| pointers::write_slice(output,&bytes))
+    })
+}
+
 // Private in-process Qt transport. The public copying ABI is unchanged.
 // The renderer charges each retained pin against its source-byte budget.
 /// # Safety

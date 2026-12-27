@@ -183,6 +183,9 @@ pub(crate) struct MaskDab<'a> {
     lod: (usize, usize, f32),
 }
 impl MaskDab<'_> {
+    pub(crate) fn image_owner(&self) -> &Arc<[u8]> {
+        self.mask.shared_bytes()
+    }
     pub(crate) fn raster_image(&self) -> Option<([f32; 2], [u32; 2], &[u8])> {
         // Preserve trilinear minification on the reference path.
         if self.lod.0 != 0 || self.lod.2 != 0. {

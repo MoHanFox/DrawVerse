@@ -131,7 +131,10 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         ledger[slot*2u]=old.a;
         ledger[slot*2u+1u]=0.0;
     } else if compact {old=g.color*ledger[slot*2u];}
-    else {old=current[slot];}
+    else if (tile.w & 8u)!=0u {
+        old=vec4(select(0.0,1.0,all(pos<g.white)));
+        current[slot]=old;
+    } else {old=current[slot];}
     let capped = (g.mode & 2u)!=0u;
     var color = old;
     var a = 0.0;
@@ -184,6 +187,8 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
                 if compact {
                     base=vec4(0.0);
                     if (g.mode & 1u)!=0u {base=g.color*eraseBase;}
+                } else if !smear && (tile.w & 16u)!=0u {
+                    base=vec4(select(0.0,1.0,all(pos<g.white)));
                 } else {base=original[slot];}
             } else {amount*=grain;}
             if smear {

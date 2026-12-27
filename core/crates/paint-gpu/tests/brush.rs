@@ -148,6 +148,13 @@ fn textured_soft_tool_timing() {
         {
             continue;
         }
+        let white = std::env::var_os("DV_TEST_WHITE").is_some();
+        if white && mode != BrushMode::Paint {
+            continue;
+        }
+        if std::env::var_os("DV_TEST_WET").is_some() && mode == BrushMode::Erase {
+            continue;
+        }
         let gpu = Arc::new(paint_gpu::Accelerated::new("auto"));
         let mut baseline: Option<Vec<Pixel>> = None;
         let radius = if std::env::var_os("DV_TEST_5000").is_some() {
@@ -166,7 +173,8 @@ fn textured_soft_tool_timing() {
                 },
             )
             .unwrap();
-            if mode != BrushMode::Paint {
+            if white { doc.initialize_white_background().unwrap(); }
+            if mode != BrushMode::Paint || std::env::var_os("DV_TEST_WET").is_some() {
                 doc.begin_stroke(
                     Brush {
                         radius,
@@ -275,9 +283,31 @@ fn textured_soft_tool_timing() {
             if std::env::var_os("DV_SOFT").is_some() {
                 brush.texture = Default::default();
             }
+            if !reference {
+                let preset = paint_core::BrushSettings {
+                    mask: brush.mask.clone(),
+                    texture: brush.texture.clone(),
+                    dual: brush.dual.clone(),
+                    dynamics: brush.dynamics.clone(),
+                    tip: brush.tip,
+                    diameter: radius * 2.,
+                    ..Default::default()
+                };
+                preset.prepare_stamp();
+                preset.prepare_material(gpu.as_ref());
+            }
+            let wet = std::env::var_os("DV_TEST_WET").is_some();
             let start = Instant::now();
-            doc.begin_brush_stroke(brush, InputPoint::new(4444., 3333., 1.))
-                .unwrap();
+            let first = InputPoint::new(4444., 3333., 1.);
+            if wet {
+                let ink = paint_core::WetCarrier::new(
+                    paint_core::WetMix::default(),
+                    radius * 2., brush.brush.color,
+                ).unwrap();
+                doc.begin_wet_brush_stroke(brush, first, &ink, false).unwrap();
+            } else {
+                doc.begin_brush_stroke(brush, first).unwrap();
+            }
             let advance = |doc: &mut Document, p| {
                 doc.begin_stroke_input(p).unwrap();
                 while doc.stroke_input_pending() {
@@ -288,6 +318,7 @@ fn textured_soft_tool_timing() {
             let down = start.elapsed();
             advance(&mut doc, InputPoint::new(4444. + step_px, 3333., 1.));
             let elapsed = start.elapsed();
+            let initial_uploads = gpu.material_uploads();
             let mut times = Vec::new();
             let steps = if std::env::var_os("DV_LONG").is_some() {
                 48
@@ -303,6 +334,11 @@ fn textured_soft_tool_timing() {
                 );
                 times.push(t.elapsed());
             }
+            if !reference {
+                let uploads = gpu.material_uploads();
+                eprintln!("material uploads after warmup={initial_uploads} final={uploads}");
+                assert_eq!(initial_uploads, uploads, "material was uploaded again during movement");
+            }
             times.sort();
             let avg = times.iter().sum::<std::time::Duration>() / steps as u32;
             eprintln!(
@@ -311,7 +347,11 @@ fn textured_soft_tool_timing() {
                 times.last().unwrap(),
                 gpu.brush_stats()
             );
-            assert!(doc.end_stroke().unwrap());
+            if wet {
+                assert!(doc.end_wet_brush_stroke().unwrap().0);
+            } else {
+                assert!(doc.end_stroke().unwrap());
+            }
             let read = Instant::now();
             let samples: Vec<_> = (2000..4800)
                 .step_by(64)
@@ -342,7 +382,7 @@ fn textured_soft_tool_timing() {
                     .fold(0f32, f32::max);
                 eprintln!("max deviation {error}");
                 assert!(error < 0.0001, "{mode:?} deviation {error}");
-                assert!(gpu.brush_stats().1 > 0);
+                if !wet { assert!(gpu.brush_stats().1 > 0); }
             }
             eprintln!("{mode:?} cpu={reference} down={down:?} elapsed={elapsed:?} avg={avg:?} read={read_time:?} cache={:?}",gpu.brush_stats());
         }

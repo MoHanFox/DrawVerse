@@ -3114,6 +3114,16 @@ PaintStatus paint_session_prepare_layer_move(struct PaintCore *core,
                                              uint64_t *out_sequence);
 
 /**
+ * Prime the ready preset on the current session device without changing document state.
+ * # Safety
+ * All handles must stay live for the duration of this call.
+ */
+PaintStatus paint_session_prime_brush(struct PaintCore *core,
+                                      struct PaintSession *session,
+                                      struct PaintBrushLibrary *library,
+                                      uint64_t sequence);
+
+/**
  * Worker-only: may perform cold storage IO. Query null/zero returns required
  * bytes/BUFFER_TOO_SMALL without IO. No partial writes, no compressed format,
  * no native GPU pointer. Capacity is bytes, at most 64KiB for version 1.

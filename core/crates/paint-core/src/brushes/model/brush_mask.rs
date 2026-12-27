@@ -18,7 +18,7 @@ static NORMALIZED: [f64; 256] = {
 struct Level {
     width: u32,
     height: u32,
-    coverage: Box<[u8]>,
+    coverage: std::sync::Arc<[u8]>,
 }
 /// Immutable coverage resource with bounded minification levels.
 #[derive(Debug)]
@@ -57,7 +57,7 @@ impl BrushMask {
         let mut levels = vec![Level {
             width,
             height,
-            coverage: coverage.into_boxed_slice(),
+            coverage: coverage.into(),
         }];
         while levels.last().is_some_and(|l| l.width > 1 || l.height > 1) {
             let before = levels.last().expect("base level");
@@ -80,7 +80,7 @@ impl BrushMask {
             levels.push(Level {
                 width,
                 height,
-                coverage: pixels.into_boxed_slice(),
+                coverage: pixels.into(),
             });
         }
         Ok(Self {
@@ -105,6 +105,9 @@ impl BrushMask {
     }
     pub fn dimensions(&self) -> (u32, u32) {
         (self.levels[0].width, self.levels[0].height)
+    }
+    pub(crate) fn shared_bytes(&self) -> &std::sync::Arc<[u8]> {
+        &self.levels[0].coverage
     }
     pub fn coverage(&self) -> &[u8] {
         &self.levels[0].coverage

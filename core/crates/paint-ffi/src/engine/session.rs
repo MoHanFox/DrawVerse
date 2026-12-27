@@ -150,6 +150,7 @@ pub(crate) struct Publication {
     pub resident_preview: Option<Arc<paint_core::ResidentPreview>>,
     pub transform_sources: Option<[Arc<paint_core::ResidentPreviewSource>; 2]>,
     pub compute: String,
+    pub brush_executor: std::sync::Weak<dyn paint_ops::Executor>,
     pub transform: Option<paint_core::TransformGeometry>,
     pub history: Vec<PaintHistoryEntry>,
     pub selection: paint_core::Selection,
@@ -1128,6 +1129,7 @@ fn publish(
         resident_preview: doc.resident_preview().map(Arc::new),
         transform_sources: doc.transform_preview_sources(),
         compute: doc.compute_backend_name(),
+        brush_executor: Arc::downgrade(&doc.compute_executor()),
         transform: doc.transform_geometry(),
         selection: doc.selection().clone(),
         info: PaintSessionInfo {

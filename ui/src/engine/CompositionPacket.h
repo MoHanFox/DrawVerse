@@ -1,4 +1,6 @@
 #pragma once
+#include <utility>
+#include <QImage>
 #include <QMap>
 #include "paint_api.h"
 #include <QByteArray>
@@ -163,9 +165,19 @@ struct CompositionCounters {
 
 // BackendWorker owns this reader. Each poll has bounded work; cold IO never
 // runs in the GUI/render thread. A held lease keeps its source immutable.
+struct InkPreview {
+    QImage image;
+    quint64 generation=0, revision=0;
+    int block=1;
+};
 class CompositionReader {
 public:
     ~CompositionReader();
+    InkPreview takeInk(){return std::exchange(m_ink,InkPreview{});}
+private:
+    InkPreview m_ink;
+    bool m_reduced=false;
+public:
     void reset(PaintCore *core,PaintSession *session,bool keepSources=false);
     bool hasUnreadTiles() const { return m_packet && !m_packet->nodes.isEmpty(); }
     bool retryRequested() const { return m_retryRequested; }

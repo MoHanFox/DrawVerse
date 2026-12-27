@@ -438,6 +438,27 @@ pub unsafe extern "C" fn paint_brush_library_prepared_state(
         pointers::copy_buffer(&bytes, buffer, capacity, required)
     })
 }
+/// Prime the ready preset on the current session device without changing document state.
+/// # Safety
+/// All handles must stay live for the duration of this call.
+#[no_mangle]
+pub unsafe extern "C" fn paint_session_prime_brush(
+    core: *mut PaintCore,
+    session: *mut PaintSession,
+    library: *mut PaintBrushLibrary,
+    sequence: u64,
+) -> PaintStatus {
+    boundary(|| {
+        let session = runtime::registry()?.session(core, session)?;
+        let library = runtime::registry()?.brush_library(library)?;
+        let snapshot = library.ticket(sequence)?.try_result()?;
+        if let Some(executor) = session.publication().brush_executor.upgrade() {
+            snapshot.selected().settings().prepare_material(executor.as_ref());
+        }
+        Ok(())
+    })
+}
+
 /// Read last valid canonical parameter state; pending/failed drafts do not erase it.
 /// # Safety
 /// Live library, writable required and buffer of capacity bytes required.

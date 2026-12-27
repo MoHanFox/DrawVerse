@@ -53,6 +53,26 @@ impl Default for BrushSettings {
     }
 }
 impl BrushSettings {
+    pub fn prepare_stamp(&self) {
+        let prepare = |d: &crate::BrushDynamics| {
+            let _ = d.size.compile();
+            let _ = d.flow.compile();
+            let _ = d.opacity.compile();
+        };
+        prepare(&self.dynamics);
+        if self.dual.enabled() {
+            prepare(self.dual.secondary().dynamics());
+        }
+        let _ = self.texture.prepare_stamp();
+    }
+
+    pub fn prepare_material(&self, executor: &dyn paint_ops::Executor) {
+        let primary = self.mask.as_ref().map(|m| m.shared_bytes());
+        let secondary = self.dual.secondary().mask().filter(|_| self.dual.enabled())
+            .map(|m| m.shared_bytes());
+        let paper = self.texture.prepare_stamp();
+        executor.prepare_material(primary, secondary, paper.as_ref());
+    }
     /// Tool colour/mode and temporary size are applied by the stroke caller.
     pub fn definition(&self) -> BrushDefinition {
         BrushDefinition {

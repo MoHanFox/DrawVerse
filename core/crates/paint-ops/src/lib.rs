@@ -170,13 +170,13 @@ pub struct StampTile {
 #[derive(Clone, Copy)]
 pub struct PairedTip<'a> {
     pub center:[f32;2], pub profile:[f32;2], pub rotation:[f32;2],
-    pub image:[u32;2], pub mask:&'a [u8], pub flip:[f32;2],
+    pub image:[u32;2], pub mask:Option<&'a std::sync::Arc<[u8]>>, pub flip:[f32;2],
     pub flow:f32, pub mode:u32,
 }
 #[derive(Clone,Copy)]
 pub struct Stamp<'a> {
     pub paired: Option<PairedTip<'a>>,
-    pub darken: Option<&'a (dyn Fn(u32,u32)->Option<Vec<f32>> + Sync)>,
+    pub darken: Option<&'a (dyn Fn(u32, u32, &mut [f32]) + Sync)>,
     pub tip_burn: Option<[f64;2]>,
     pub selection: &'a [Option<Arc<[f32]>>],
     pub white: [u32;2],
@@ -192,9 +192,9 @@ pub struct Stamp<'a> {
     pub erase: bool,
     pub image: [u32; 2],
     pub rotation: [f32; 2],
-    pub mask: &'a [u8],
+    pub mask: Option<&'a std::sync::Arc<[u8]>>,
     pub paper_depth: f32,
-    pub paper: &'a [f32],
+    pub paper: Option<&'a std::sync::Arc<Vec<f32>>>,
     pub period: [u32; 2],
     pub compact: bool,
 }
@@ -205,6 +205,9 @@ pub struct StampResult {
 }
 
 pub trait Executor: Debug + Send + Sync {
+    /// Optional warmup. The normal stamp path validates residency again.
+    fn prepare_material(&self, _primary: Option<&std::sync::Arc<[u8]>>,
+        _secondary: Option<&std::sync::Arc<[u8]>>, _paper: Option<&std::sync::Arc<Vec<f32>>>) {}
     fn stamp_supported(&self) -> bool {
         false
     }

@@ -68,17 +68,23 @@ impl PressureCurve {
         self.points.iter().all(|(x, y)| x == y)
     }
 }
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct PressureControl {
     curve: PressureCurve,
     minimum: f32,
+    compiled: Arc<OnceLock<CompiledPressureControl>>,
+}
+impl PartialEq for PressureControl {
+    fn eq(&self, other: &Self) -> bool {
+        self.curve == other.curve && self.minimum == other.minimum
+    }
 }
 impl PressureControl {
     pub fn new(curve: PressureCurve, minimum: f32) -> Result<Self> {
         if !minimum.is_finite() || !(0. ..=1.).contains(&minimum) {
             return Err(Error::InvalidArgument("pressure minimum ratio"));
         }
-        Ok(Self { curve, minimum })
+        Ok(Self { curve, minimum, compiled: Default::default() })
     }
     pub fn curve(&self) -> &PressureCurve {
         &self.curve
@@ -116,6 +122,9 @@ impl PressureControl {
         Some(self.compile_dynamic())
     }
     pub(crate) fn compile_dynamic(&self) -> CompiledPressureControl {
+        self.compiled.get_or_init(|| self.build_response()).clone()
+    }
+    fn build_response(&self) -> CompiledPressureControl {
         let points = self.curve.points();
         let h: Vec<_> = points
             .windows(2)

@@ -231,6 +231,20 @@ public:
         }
         QString status=QStringLiteral("正在初始化计算硬件…");
         const bool busy=info.completed_sequence<m_computeSequence;
+        // The catalog may have finished before initial device enumeration.
+        // Re-prime once on device replacement, outside the pointer input path.
+        if(!busy && m_computeSequence!=m_primedComputeSequence && !info.stroke_active){
+            PaintBrushLibrary *library=nullptr;
+            quint64 preparation=0;
+            {
+                QMutexLocker lock(&m_catalog->mutex);
+                library=m_catalog->library;
+                preparation=m_catalog->preparation;
+            }
+            if(library && preparation && preparation==m_reportedBrushPreparation)
+                paint_session_prime_brush(m_core,m_session,library,preparation);
+            m_primedComputeSequence=m_computeSequence;
+        }
         if(!busy){uint64_t size=0;if(paint_session_compute_status(m_core,m_session,nullptr,0,&size)==PAINT_BUFFER_TOO_SMALL && size<=65536){QByteArray bytes(qsizetype(size),'\0');if(paint_session_compute_status(m_core,m_session,reinterpret_cast<uint8_t*>(bytes.data()),size,&size)==PAINT_OK)status=QString::fromUtf8(bytes);}}
         emit computeState(m_computeHardware,m_computeDevice,status,busy);
     }
@@ -380,7 +394,7 @@ signals:
     void metadata(PaintSessionInfo info, QVariantList layers, QVariantMap selection, QVariantList history,QVariantMap transform,QVariantList committedStrokes);
     void thumbnailReady(quint64 generation, quint64 revision, quint64 layer, QString image);
     void pixels(int view, QImage image, QRectF region, quint64 generation, quint64 revision, quint64 request, quint64 frameId);
-    void compositionReady(CompositionPacketPtr packet,quint64 serial,QString fallback);
+    void compositionReady(CompositionPacketPtr packet,quint64 serial,QString fallback,InkPreview ink);
     void failure(QString message);
     void completed(bool workerThread);
     void finished();
@@ -630,9 +644,10 @@ public:
             // next dispatcher turn. A pending lease wakes us on completion.
             if (m_compositionReader.hasUnreadTiles()) schedule();
             else if (m_compositionReader.retryRequested()) retry(8);
-            if(packet || fallback!=m_compositionFallback){
+            auto ink=m_compositionReader.takeInk();
+            if(packet || !ink.image.isNull() || fallback!=m_compositionFallback){
                 m_compositionFallback=fallback;m_connection->compositionPending=true;
-                emit compositionReady(std::move(packet),view.serial,fallback);
+                emit compositionReady(std::move(packet),view.serial,fallback,std::move(ink));
             }
         }
     }
@@ -982,6 +997,8 @@ public:
         if(status!=PAINT_OK){error=immediateError(status);if(paint_brush_library_current_state(library,reinterpret_cast<uint8_t*>(canonical.data()),quint64(canonical.size()),&required)!=PAINT_OK)canonical.clear();}
         if(!canonical.isEmpty())canonical.resize(qsizetype(required));
         if(preparation!=m_reportedBrushPreparation){m_reportedBrushPreparation=preparation;
+            if(status==PAINT_OK && m_session)
+                paint_session_prime_brush(m_core,m_session,library,preparation);
             // Identity/default normalization must not rebuild the entire live
             // library. Compare this exact prepared input on the worker first.
             if(!error.isEmpty() || !BrushLibrary::equivalentCatalogState(canonical,submitted))emit nativeBrushCatalog(preparation,canonical,error);
@@ -1134,7 +1151,7 @@ public:
     QVariantList m_computeHardware;
     QString m_computeDevice;
 
-    quint64 m_computeSequence=0;
+    quint64 m_computeSequence=0, m_primedComputeSequence=0;
     std::shared_ptr<BackendConnection> m_connection;
     QTimer *m_timer;
     PaintCore *m_core = nullptr;
@@ -1548,7 +1565,7 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         m_movePreparationCompleted=true;
         emit movePreparationChanged();
     });
-    connect(m_worker,&BackendWorker::compositionReady,this,[this](CompositionPacketPtr packet,quint64 serial,QString fallback){
+    connect(m_worker,&BackendWorker::compositionReady,this,[this](CompositionPacketPtr packet,quint64 serial,QString fallback,InkPreview ink){
         m_connection->compositionPending=false;
         if(!m_closing) m_worker->schedule();
         {QMutexLocker lock(&m_connection->mutex);if(m_closing || serial!=m_connection->compositionView.serial)return;}
@@ -1556,6 +1573,7 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
             QMutexLocker lock(&m_connection->mutex);
             if(m_connection->compositionView.enabled && !m_connection->compositionView.region.isEmpty() && !m_connection->compositionView.pixels.isEmpty())m_compositionFinalFallback=true;
         }
+        m_inkPreview=std::move(ink);
         m_compositionFallback=std::move(fallback);
         if(packet && packet->info.key.document_generation==m_generation &&
            (!m_compositionPacket || packet->info.key.revision>=m_compositionPacket->info.key.revision))m_compositionPacket=std::move(packet);

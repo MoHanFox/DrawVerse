@@ -185,6 +185,9 @@ pub struct SourceTile {
     tile: Arc<Tile>,
 }
 impl SourceTile {
+    pub fn ink_plane(&self) -> Option<(paint_core::Pixel, Arc<Vec<f32>>, bool)> {
+        self.tile.ink_plane()
+    }
     /// Pin one immutable linear tile for a worker-side native upload.
     pub fn pin_pixels(
         &self,

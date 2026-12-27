@@ -422,6 +422,16 @@ impl BrushTexture {
     pub fn is_default(&self) -> bool {
         !self.enabled && self.settings == TextureSettings::default() && self.resource.is_none()
     }
+    /// Run on the catalog worker. Dynamic depth and tip position stay per dab.
+    pub fn prepare_stamp(&self) -> Option<Arc<Vec<f32>>> {
+        if let Some(texture) = self.compile() {
+            let dab = texture.dab(0., 0., 1., 0., 1.);
+            if texture.document_space() || dab.native_burn().is_some() {
+                return texture.repeat(&dab).map(|(_, data)| data);
+            }
+        }
+        None
+    }
     pub(crate) fn compile(&self) -> Option<CompiledTexture> {
         if !self.enabled || self.settings.depth == 0. {
             return None;
@@ -503,6 +513,43 @@ pub(crate) struct TextureDab<'a> {
     mode: TextureMode,
 }
 impl CompiledTexture {
+    // The four most recent immutable patterns are shared across tools and
+    // documents. Cache misses are built outside the lock. At most 64 MiB
+    // of expanded samples can be retained by this cache.
+    pub(crate) fn repeat(&self, dab: &TextureDab<'_>) -> Option<([u32; 2], Arc<Vec<f32>>)> {
+        use std::sync::{Mutex, Weak};
+        struct Entry {
+            resource: Weak<TextureResource>,
+            settings: TextureSettings,
+            data: Option<([u32; 2], Arc<Vec<f32>>)>,
+        }
+        static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+        let key = Arc::downgrade(&self.resource);
+        let matches = |e: &Entry| e.resource.ptr_eq(&key) && e.settings == self.settings;
+        {
+            let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(i) = cache.iter().position(matches) {
+                let entry = cache.remove(i);
+                let data = entry.data.clone();
+                cache.push(entry);
+                return data;
+            }
+        }
+        let data = if self.document_space() {
+            dab.paper_repeat().map(|(dims, values)| (dims, Arc::new(values)))
+        } else {
+            let (dims, _, bytes) = dab.native_burn()?;
+            Some((dims, Arc::new(bytes.iter().map(|&v| v as f32 / 255.).collect())))
+        };
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.iter().find(|e| matches(e)) {
+            return entry.data.clone();
+        }
+        cache.retain(|e| e.resource.strong_count() != 0);
+        if cache.len() >= 4 { cache.remove(0); }
+        cache.push(Entry { resource: key, settings: self.settings, data: data.clone() });
+        data
+    }
     pub(crate) fn document_space(&self) -> bool {
         self.settings.space == TextureSpace::Document
     }

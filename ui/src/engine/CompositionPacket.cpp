@@ -1,6 +1,7 @@
 #include "CompositionPacket.h"
 #include <QElapsedTimer>
 #if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+extern "C" PaintStatus dv_qt_ink_preview(PaintCore*,PaintSession*,const PaintCompositionKey*,uint32_t,uint8_t*,uint64_t);
 extern "C" PaintStatus dv_qt_pin_tile(PaintCore*,PaintSession*,const PaintCompositionKey*,uint32_t,const uint8_t**,const void**);
 extern "C" void dv_qt_release_tile(const void*);
 #endif
@@ -45,7 +46,7 @@ std::shared_ptr<CompositionTileData> CompositionTileData::allocate(){
 CompositionReader::~CompositionReader(){reset(m_core,m_session);}
 void CompositionReader::reset(PaintCore *core,PaintSession *session,bool keepSources){
     if(m_lease && core && session)paint_session_release_composition(core,session,m_lease);
-    m_lease=0;m_packet.reset();if(!keepSources){m_cache.clear();m_recent.clear();}m_core=nullptr;m_session=nullptr;
+    m_lease=0;m_reduced=false;m_packet.reset();if(!keepSources){m_cache.clear();m_recent.clear();}m_core=nullptr;m_session=nullptr;
     m_attemptRevision=~quint64(0);m_serial=m_epoch=m_generation=0;
 }
 CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *session,const PaintSessionInfo &state,
@@ -65,7 +66,7 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
     m_core=core;m_session=session;
     if(!m_lease){
         if(qEnvironmentVariable("DRAWVERSE_COMPOSITION_FAIL")=="transport"){fallback=QStringLiteral("CPU: injected composition transport budget");return {};}
-        if(m_attemptRevision==state.revision)return {};
+        if(m_attemptRevision==state.revision && (!m_reduced || state.stroke_active))return {};
         m_attemptRevision=state.revision;
         if(view.pixels.isEmpty() || view.region.isEmpty()){
             fallback=QStringLiteral("CPU: composition view unavailable");return {};
@@ -173,6 +174,28 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         if(m_cache.size()>std::max<qsizetype>(2048,qsizetype(info.tile_count)*3)){
             for(auto it=m_cache.begin();it!=m_cache.end();)if(it.value().expired())it=m_cache.erase(it);else ++it;
         }
+        if((state.stroke_active || m_reduced) && m_packet->lod>=2 && info.node_count==1 && info.tile_count &&
+           !qEnvironmentVariableIsSet("DRAWVERSE_CPU_DISPLAY_REFERENCE") &&
+           !(info.required_features & PAINT_COMPOSITION_ADVANCED)){
+            const auto &n=m_packet->nodes.first();
+            const int block=1<<m_packet->lod;
+            const int w=(info.document_width+block-1)/block,h=(info.document_height+block-1)/block;
+            if(n.kind==PAINT_COMPOSITION_RASTER && n.visible && !n.reserved && n.opacity==1 && n.fill==1 &&
+               n.mask_index==UINT32_MAX && !n.offset_x && !n.offset_y && quint64(w)*h<=4194304){
+                QImage image(w,h,QImage::Format_RGBA8888_Premultiplied);
+                if(!image.isNull() && dv_qt_ink_preview(core,session,&info.key,block,image.bits(),image.sizeInBytes())==PAINT_OK){
+                    m_ink={std::move(image),info.key.document_generation,info.key.revision,block};
+                    if(state.stroke_active){
+                        m_reduced=true;m_attemptRevision=info.key.revision;
+                        paint_session_release_composition(core,session,m_lease);m_lease=0;m_packet.reset();
+                        fallback.clear();return {};
+                    }
+                    // Deliver the last dab immediately, then resume full transport
+                    // from this exact lease for editing, picking and export.
+                }
+            }
+        }
+        m_reduced=false;
         m_packet->tiles.resize(info.tile_count);
         for(quint32 i=0;i<info.tile_count;){
             const auto count=std::min<quint32>(4096,info.tile_count-i);
@@ -181,6 +204,7 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
             i+=count;
         }
         m_packet->data.reserve(info.tile_count);
+        if(!m_ink.image.isNull()){fallback.clear();return {};}
     }
     QElapsedTimer elapsed;elapsed.start();int reads=0;
     while(m_packet->data.size()<m_packet->tiles.size()){

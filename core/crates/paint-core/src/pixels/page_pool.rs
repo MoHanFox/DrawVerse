@@ -226,12 +226,15 @@ impl PagePool {
             };
             {
                 let mut state = tile.state.lock().unwrap_or_else(|e| e.into_inner());
-                state.expand();
+                if state.resident.is_none() {
+                    state.expand();
+                }
                 match &state.resident {
                     Some(pixels) if Arc::strong_count(pixels) == 1 => {
                         if state.backing.is_none() {
                             state.backing = Some(self.write(pixels)?);
                         }
+                        state.compact = None;
                         state.resident = None;
                         // Tile state -> registry is the only nested lock order.
                         // Publish eviction before unlocking state, so a concurrent

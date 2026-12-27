@@ -205,7 +205,7 @@ struct Stroke {
     dual_index: u64,
     dual_last: InputPoint,
     airbrush_last_ns: u64,
-    paper_cache: Option<([u32; 2], Vec<f32>)>,
+    paper_cache: Option<([u32; 2], Arc<Vec<f32>>)>,
     airbrush_tick: bool,
     speed: f32,
     fade_index: u32,
@@ -2791,15 +2791,20 @@ impl Document {
             .flatten();
         let custom = IMAGED || DUAL || circular.is_none();
         let smear = matches!(stroke.brush.mode, BrushMode::Smudge { .. });
+        // Pickup is ordered between dabs. Once sampled, the ink grid and
+        // geometry are immutable, so tile workers can share the same dab.
+        let parallel_wet = wet.is_some() && !SELECTED && !alpha_locked && !airbrush_tick
+            && !DUAL && radius >= 128. && write_blend == crate::BlendMode::Normal
+            && self.compute.stamp_supported();
         if tiled
             && (simple_smear || (!SELECTED && !alpha_locked))
             && !mask
-            && stroke.wet.is_none()
+            && (stroke.wet.is_none() || parallel_wet)
             && stroke.taper.is_none()
             && stroke.outline.is_none()
             && appearance.offset_x == 0
             && appearance.offset_y == 0
-            && (if smear {
+            && (parallel_wet || if smear {
                 simple_smear && (radius >= 64. || self.compute.stamp_supported())
             } else {
                 radius >= 128.
@@ -2830,14 +2835,9 @@ impl Document {
                 }
                 let profile = circular.unwrap_or((0., f64::INFINITY));
                 // Only depth varies between stamps in a document-anchored pattern.
-                if let Some((dims, _, bytes)) = burn {
-                    if stroke.paper_cache.is_none() {
-                        stroke.paper_cache =
-                            Some((dims, bytes.iter().map(|&v| v as f32 / 255.).collect()));
-                    }
-                }
-                if paper_texture && stroke.paper_cache.is_none() {
-                    stroke.paper_cache = texture_dab.as_ref().and_then(|t| t.paper_repeat());
+                if (paper_texture || burn.is_some()) && stroke.paper_cache.is_none() {
+                    stroke.paper_cache = stroke.program.texture.as_ref()
+                        .zip(texture_dab.as_ref()).and_then(|(t, dab)| t.repeat(dab));
                 }
                 let repeat = if paper_texture {
                     stroke.paper_cache.as_ref()
@@ -2898,13 +2898,30 @@ impl Document {
                     }
                 };
                 let pressure = pressure_opacity.unwrap_or(1.);
-                let secondary_alpha = |tx: u32, ty: u32| {
+                let secondary_alpha = |tx: u32, ty: u32, dst: &mut [f32]| {
                     let idx = ((ty as i64 - y0 / 64) * stride + tx as i64 - x0 / 64) as usize;
-                    secondary
-                        .get(idx)?
-                        .as_ref()
-                        .map(|v| v.iter().map(|p| p.alpha()).collect::<Vec<_>>())
+                    if let Some(Some(pixels)) = secondary.get(idx) {
+                        for (a, p) in dst.iter_mut().zip(pixels.iter()) {
+                            *a = p.alpha();
+                        }
+                    }
                 };
+                if let Some(dab) = wet.as_ref() {
+                    let sample = |x: f64, y: f64| {
+                        let (u, v) = geometry.normalized(x - point.x, y - point.y, radius);
+                        let ink = dab.sample(u.clamp(0., 1.), v.clamp(0., 1.));
+                        wet_color.map_or(ink, |transform| transform.apply(ink))
+                    };
+                    let changed = self.paint_round_tiles(
+                        &mut stroke.before, &mut stroke.coverage, index, (x0, y0, x1, y1),
+                        stroke.color_sample, erase, false, flow,
+                        (!wet_smudge).then_some((pressure, stroke.brush.opacity)),
+                        None, Some(&sample), None, shape,
+                    )?;
+                    stroke.first_dab = false;
+                    Self::commit_wet(stroke, wet)?;
+                    return Ok(changed);
+                }
                 let device_stamp = ((!DUAL || darken || paired.is_some())
                     && (stamp_image.is_some() || circular.is_some())
                     && (!TEXTURED || repeat.is_some() || burn.is_some())
@@ -2913,7 +2930,7 @@ impl Document {
                     let (period, paper) = stroke
                         .paper_cache
                         .as_ref()
-                        .map_or(([0, 0], &[][..]), |(dims, v)| (*dims, v.as_slice()));
+                        .map_or(([0, 0], None), |(dims, v)| (*dims, Some(v)));
                     paint_ops::Stamp {
                         paired,
                         darken: if darken { Some(&secondary_alpha) } else { None },
@@ -2933,7 +2950,7 @@ impl Document {
                         center: [point.x as f32, point.y as f32],
                         profile: stamp_image.map_or([profile.0 as f32, profile.1 as f32], |v| v.0),
                         image: stamp_image.map_or([0, 0], |v| v.1),
-                        mask: stamp_image.map_or(&[][..], |v| v.2),
+                        mask: mask_dab.as_ref().map(|m| m.image_owner()),
                         rotation: geometry.raster_axes().0,
                         paper_depth: texture_dab.as_ref().map_or(1., |t| t.paper_depth()),
                         color: stroke.color_sample.components(),
@@ -2988,6 +3005,7 @@ impl Document {
                         flow,
                         (capped && !airbrush_tick).then_some((pressure, stroke.brush.opacity)),
                         airbrush_tick.then_some((stroke.brush.opacity, pressure)),
+                        None,
                         device_stamp,
                         shape,
                     );

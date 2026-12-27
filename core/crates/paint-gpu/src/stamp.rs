@@ -7,22 +7,36 @@ const TILE: u64 = 65536;
 #[derive(Debug, Default)]
 pub(super) struct Cache {
     atlas: Option<Atlas>,
+    scratch: PageScratch,
     warm_lease: Option<Arc<()>>,
     invalid: bool,
     tried_large: bool,
     batches: u64,
     reused: u64,
 }
+// All scratch is page-bounded and reused by paint, erase and smudge.
+// write_buffer copies its input before returning; no in-flight references.
+#[derive(Debug, Default)]
+struct PageScratch {
+    slots: Vec<usize>,
+    taken: Vec<bool>,
+    descriptors: Vec<[u32; 4]>,
+    taps: Vec<[u32; 4]>,
+    lookup: std::collections::HashMap<u64, usize>,
+    alpha: Vec<f32>,
+    pairs: Vec<[f32; 2]>,
+}
 #[derive(Debug)]
 struct Atlas {
+    material_uploads: u64,
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
     buffers: Vec<wgpu::Buffer>,
     read: wgpu::Buffer,
     versions: Vec<[u64; 3]>,
-    second_mask: Vec<u8>,
-    mask: Vec<u8>,
-    paper: Vec<f32>,
+    second_mask: Option<Arc<[u8]>>,
+    mask: Option<Arc<[u8]>>,
+    paper: Option<Arc<Vec<f32>>>,
     // A toroidal address space preserves slots during small translations.
     side: u32,
     compact: bool,
@@ -73,6 +87,11 @@ impl Gpu {
                 }
             });
     }
+    pub(super) fn material_uploads(&self) -> u64 {
+        let cache = self.stamps.lock().unwrap_or_else(|e| e.into_inner());
+        cache.atlas.as_ref().map_or(0, |a| a.material_uploads)
+    }
+
     pub fn brush_stats(&self) -> (u64, u64) {
         let c = self.stamps.lock().unwrap_or_else(|e| e.into_inner());
         (c.batches, c.reused)
@@ -92,13 +111,14 @@ impl Gpu {
         d.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         // Growing the tile grid must not recompile the brush shader or
         // recreate its staging, readback and material buffers.
-        let (pipeline, mut reuse, old_read, mask, paper) = if let Some(old) = previous {
+        let material_uploads = previous.as_ref().map_or(0, |a| a.material_uploads);
+        let (pipeline, mut reuse, old_read, mask, paper, second_mask) = if let Some(old) = previous {
             drop(old.group);
             let mut buffers: Vec<_> = old.buffers.into_iter().map(Some).collect();
             for b in &mut buffers[2..=4] {
                 *b = None;
             }
-            (old.pipeline, buffers, Some(old.read), old.mask, old.paper)
+            (old.pipeline, buffers, Some(old.read), old.mask, old.paper, old.second_mask)
         } else {
             let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Brush tile blend"),
@@ -112,7 +132,7 @@ impl Gpu {
                 compilation_options: Default::default(),
                 cache: None,
             });
-            (pipeline, Vec::new(), None, Vec::new(), Vec::new())
+            (pipeline, Vec::new(), None, None, None, None)
         };
         let make = |size, usage| {
             d.create_buffer(&wgpu::BufferDescriptor {
@@ -173,12 +193,72 @@ impl Gpu {
             buffers,
             read,
             versions: vec![[u64::MAX; 3]; slots as usize],
-            second_mask: Vec::new(),
+            material_uploads,
+            second_mask,
             mask,
             paper,
             side,
             compact: false,
         })
+    }
+
+    pub(super) fn prime_material(&self, primary: Option<&Arc<[u8]>>,
+        second: Option<&Arc<[u8]>>, paper: Option<&Arc<Vec<f32>>>) {
+        let Some(offset) = (4096usize * 4096).checked_sub(second.map_or(0, |v| v.len().next_multiple_of(4))) else { return };
+        if primary.is_some_and(|v| v.len() > offset) || paper.is_some_and(|v| v.len() > PAPER_BYTES as usize / 4)
+            || self.failed.load(Ordering::Acquire) { return; }
+        // Never queue behind a drawing submission or allocate an atlas for
+        // an inactive document just because the shared preset changed.
+        let Ok(mut cache) = self.stamps.try_lock() else { return };
+        if cache.invalid { return; }
+        if let Some(atlas) = cache.atlas.as_mut() {
+            let previous = atlas.material_uploads;
+            self.write_material(atlas, primary, second, paper, offset);
+            if atlas.material_uploads != previous {
+                self.queue.submit([]);
+            }
+        }
+    }
+
+    fn write_material(&self, atlas: &mut Atlas, primary: Option<&Arc<[u8]>>,
+        second: Option<&Arc<[u8]>>, paper: Option<&Arc<Vec<f32>>>, second_offset: usize) {
+        let mask_len = primary.map_or(0, |v| v.len());
+        let b = &atlas.buffers;
+        // Share the paper binding to stay within eight storage buffers.
+        // Keep the exact immutable allocations alive. Unlike raw addresses,
+        // Arc identity cannot alias a later brush after a preset is replaced.
+        let upload = |offset: u64, bytes: &[u8]| {
+            let aligned = bytes.len() & !3;
+            if aligned != 0 {
+                self.queue.write_buffer(&b[5], offset, &bytes[..aligned]);
+            }
+            if aligned != bytes.len() {
+                let mut tail = [0; 4];
+                tail[..bytes.len()-aligned].copy_from_slice(&bytes[aligned..]);
+                self.queue.write_buffer(&b[5], offset + aligned as u64, &tail);
+            }
+        };
+        if let Some(mask) = primary.filter(|m| !atlas.mask.as_ref().is_some_and(|v| Arc::ptr_eq(v, m))) {
+            if mask_len + atlas.second_mask.as_ref().map_or(0, |v| v.len().next_multiple_of(4)) > 4096 * 4096 {
+                atlas.second_mask = None;
+            }
+            upload(PAPER_BYTES, mask);
+            atlas.material_uploads += 1;
+            atlas.mask = Some(mask.clone());
+        }
+        if let Some(mask) = second.filter(|m| !atlas.second_mask.as_ref().is_some_and(|v| Arc::ptr_eq(v, m))) {
+            if atlas.mask.as_ref().is_some_and(|v| v.len() > second_offset) {
+                atlas.mask = None;
+            }
+            upload(PAPER_BYTES + second_offset as u64, mask);
+            atlas.material_uploads += 1;
+            atlas.second_mask = Some(mask.clone());
+        }
+        if let Some(paper) = paper.filter(|m| !atlas.paper.as_ref().is_some_and(|v| Arc::ptr_eq(v, m))) {
+            self.queue.write_buffer(&b[5], 0, bytemuck::cast_slice(paper));
+            atlas.material_uploads += 1;
+            atlas.paper = Some(paper.clone());
+        }
     }
 
     pub(super) fn run_stamp(
@@ -187,14 +267,17 @@ impl Gpu {
         tiles: &[StampTile],
         fetch: &dyn Fn(usize, usize) -> Option<Vec<Rgba>>,
     ) -> Option<Vec<StampResult>> {
-        let second = s.paired.map_or(&[][..], |p| p.mask);
+        let second = s.paired.and_then(|p| p.mask);
+        let second_len = second.map_or(0, |v| v.len());
+        let mask_len = s.mask.map_or(0, |v| v.len());
+        let paper_len = s.paper.map_or(0, |v| v.len());
         let second_offset = 4096usize
             .checked_mul(4096)?
-            .checked_sub(second.len().next_multiple_of(4))?;
-        if s.mask.len() > second_offset
+            .checked_sub(second_len.next_multiple_of(4))?;
+        if mask_len > second_offset
             || s.paired.is_some_and(|p| {
                 s.smudge.is_none()
-                    || p.mask.len() as u64 != u64::from(p.image[0]) * u64::from(p.image[1])
+                    || second_len as u64 != u64::from(p.image[0]) * u64::from(p.image[1])
             })
         {
             return None;
@@ -204,12 +287,12 @@ impl Gpu {
             || self.failed.load(Ordering::Acquire)
             || tiles.is_empty()
             || tiles.len() > PAGE
-            || s.mask.len() > 4096 * 4096
-            || s.mask.len() as u64 != u64::from(s.image[0]) * u64::from(s.image[1])
+            || mask_len > 4096 * 4096
+            || mask_len as u64 != u64::from(s.image[0]) * u64::from(s.image[1])
             || (s.image[0] != 0 && s.image[1] == 0)
-            || s.paper.len() as u64 > PAPER_BYTES / 4
+            || paper_len as u64 > PAPER_BYTES / 4
             || (s.period[0] != 0 && s.period[1] == 0)
-            || s.paper.len() as u64 != u64::from(s.period[0]) * u64::from(s.period[1])
+            || paper_len as u64 != u64::from(s.period[0]) * u64::from(s.period[1])
         {
             return None;
         }
@@ -232,7 +315,9 @@ impl Gpu {
                 return None;
             }
         }
-        let atlas = cache.atlas.as_mut()?;
+        let Cache { atlas, scratch, .. } = &mut *cache;
+        let atlas = atlas.as_mut()?;
+        let PageScratch { slots, taken, descriptors, taps, lookup, alpha, pairs } = scratch;
         if atlas.compact != s.compact {
             atlas.compact = s.compact;
             // Compact slots store two scalars in the ledger instead of RGBA.
@@ -247,13 +332,15 @@ impl Gpu {
                 .resize((atlas.side * atlas.side) as usize, [u64::MAX; 3]);
             atlas.versions.fill([u64::MAX; 3]);
         }
+        self.write_material(atlas, s.mask, second, s.paper, second_offset);
         let b = &atlas.buffers;
-        let mut slots = Vec::with_capacity(tiles.len());
+        slots.clear();
         let smear = s.smudge.is_some();
         if smear && (s.cap.is_some() || s.erase) {
             return None;
         }
-        let mut taken = vec![false; atlas.versions.len()];
+        taken.clear();
+        taken.resize(atlas.versions.len(), false);
         for t in tiles.iter().filter(|_| !smear) {
             let mut slot = ((t.xy[1] % atlas.side) * atlas.side + t.xy[0] % atlas.side) as usize;
             while taken[slot] {
@@ -263,7 +350,7 @@ impl Gpu {
             slots.push(slot);
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        let mut descriptors = Vec::with_capacity(tiles.len());
+        descriptors.clear();
         let mut reused = 0;
         for (i, (&slot, t)) in slots.iter().zip(tiles).enumerate() {
             descriptors.push([t.xy[0], t.xy[1], slot as u32, 0]);
@@ -280,9 +367,10 @@ impl Gpu {
                         if src.len() != 4096 {
                             return None;
                         }
-                        let alpha: Vec<f32> = src.iter().map(|v| v[3]).collect();
+                        alpha.clear();
+                        alpha.extend(src.iter().map(|v| v[3]));
                         self.queue
-                            .write_buffer(&b[3], offset, bytemuck::cast_slice(&alpha));
+                            .write_buffer(&b[3], offset, bytemuck::cast_slice(alpha));
                     }
                 }
                 if prev[0] == t.versions[0] && (s.cap.is_none() || prev[2] == t.versions[2]) {
@@ -305,7 +393,8 @@ impl Gpu {
                     // Initialize empty compact slots inside the same dispatch.
                     descriptors[i][3] |= 1;
                 } else {
-                    let mut pairs = vec![[0f32; 2]; 4096];
+                    pairs.clear();
+                    pairs.resize(4096, [0.; 2]);
                     for (component, k) in [0, 2].into_iter().enumerate() {
                         if t.versions[k] == 0 || (k == 2 && s.cap.is_none()) {
                             continue;
@@ -319,12 +408,18 @@ impl Gpu {
                         }
                     }
                     self.queue
-                        .write_buffer(&b[4], offset, bytemuck::cast_slice(&pairs));
+                        .write_buffer(&b[4], offset, bytemuck::cast_slice(pairs));
                 }
                 continue;
             }
             for channel in 0..if s.cap.is_some() { 3 } else { 1 } {
                 let id = t.versions[channel];
+                // Resolve implicit background pixels in the shader. No upload,
+                // even when only part of the tile belongs to the white area.
+                if !smear && channel < 2 && id == paint_ops::WHITE_SOURCE {
+                    descriptors[i][3] |= 8 << channel;
+                    continue;
+                }
                 if prev[channel] == id {
                     if channel == 0 && id != 0 {
                         reused += 1;
@@ -343,9 +438,10 @@ impl Gpu {
                         return None;
                     }
                     if channel == 2 {
-                        let a: Vec<f32> = v.iter().map(|p| p[3]).collect();
+                        alpha.clear();
+                        alpha.extend(v.iter().map(|p| p[3]));
                         self.queue
-                            .write_buffer(&b[4], offset, bytemuck::cast_slice(&a));
+                            .write_buffer(&b[4], offset, bytemuck::cast_slice(alpha));
                     } else {
                         self.queue
                             .write_buffer(&b[2 + channel], offset, bytemuck::cast_slice(&v));
@@ -355,7 +451,7 @@ impl Gpu {
         }
         if smear {
             // Cache immutable inputs by tile version in the original plane.
-            let mut lookup = std::collections::HashMap::new();
+            lookup.clear();
             for (i, v) in atlas.versions.iter().enumerate() {
                 if v[1] != u64::MAX && v[1] != 0 {
                     lookup.insert(v[1], i);
@@ -372,7 +468,7 @@ impl Gpu {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, &used)| (!used).then_some(i));
-            let mut taps = Vec::new();
+            taps.clear();
             for (i, t) in tiles.iter().enumerate() {
                 let mut indices = [u32::MAX; 5];
                 for (k, id) in std::iter::once(t.versions[0]).chain(t.taps).enumerate() {
@@ -393,11 +489,12 @@ impl Gpu {
                             return None;
                         }
                         if s.compact {
-                            let alpha: Vec<_> = data.iter().map(|p| p[3]).collect();
+                            alpha.clear();
+                            alpha.extend(data.iter().map(|p| p[3]));
                             self.queue.write_buffer(
                                 &b[3],
                                 slot as u64 * TILE / 4,
-                                bytemuck::cast_slice(&alpha),
+                                bytemuck::cast_slice(alpha),
                             );
                         } else {
                             self.queue.write_buffer(
@@ -415,7 +512,7 @@ impl Gpu {
                 descriptors.push([t.xy[0], t.xy[1], indices[0], 0]);
                 taps.push([indices[1], indices[2], indices[3], indices[4]]);
             }
-            descriptors.extend(taps);
+            descriptors.extend_from_slice(taps);
             if !s.selection.is_empty() {
                 if s.selection.len() != tiles.len() {
                     return None;
@@ -438,13 +535,8 @@ impl Gpu {
             }
             descriptors.resize(secondary_start + tiles.len() * 1024, [0; 4]);
             for (i, t) in tiles.iter().enumerate() {
-                if let Some(data) = fetch_alpha(t.xy[0], t.xy[1]) {
-                    if data.len() != 4096 {
-                        return None;
-                    }
-                    let start = secondary_start + i * 1024;
-                    descriptors[start..start + 1024].copy_from_slice(bytemuck::cast_slice(&data));
-                }
+                let start = secondary_start + i * 1024;
+                fetch_alpha(t.xy[0], t.xy[1], bytemuck::cast_slice_mut(&mut descriptors[start..start + 1024]));
             }
         }
         let (canvas, shift) = s.smudge.unwrap_or_default();
@@ -533,43 +625,7 @@ impl Gpu {
         self.queue
             .write_buffer(&b[0], 0, bytemuck::cast_slice(&params));
         self.queue
-            .write_buffer(&b[1], 0, bytemuck::cast_slice(&descriptors));
-        // Share the paper binding to stay within eight storage buffers.
-        if !s.mask.is_empty() && atlas.mask.as_slice() != s.mask {
-            if s.mask.len() + atlas.second_mask.len().next_multiple_of(4) > 4096 * 4096 {
-                atlas.second_mask.clear();
-            }
-            atlas.mask.clear();
-            atlas.mask.extend_from_slice(s.mask);
-            atlas.mask.resize(s.mask.len().next_multiple_of(4), 0);
-            self.queue.write_buffer(&b[5], PAPER_BYTES, &atlas.mask);
-            atlas.mask.truncate(s.mask.len());
-        }
-        if !second.is_empty() && atlas.second_mask.as_slice() != second {
-            if atlas.mask.len() > second_offset {
-                atlas.mask.clear();
-            }
-            atlas.second_mask.clear();
-            atlas.second_mask.extend_from_slice(second);
-            atlas
-                .second_mask
-                .resize(second.len().next_multiple_of(4), 0);
-            self.queue.write_buffer(
-                &b[5],
-                PAPER_BYTES + second_offset as u64,
-                &atlas.second_mask,
-            );
-            atlas.second_mask.truncate(second.len());
-        }
-        if !s.paper.is_empty()
-            && bytemuck::cast_slice::<f32, u8>(&atlas.paper)
-                != bytemuck::cast_slice::<f32, u8>(s.paper)
-        {
-            self.queue
-                .write_buffer(&b[5], 0, bytemuck::cast_slice(s.paper));
-            atlas.paper.clear();
-            atlas.paper.extend_from_slice(s.paper);
-        }
+            .write_buffer(&b[1], 0, bytemuck::cast_slice(descriptors));
         encoder.clear_buffer(&b[8], 0, Some(n * 4));
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -634,7 +690,7 @@ impl Gpu {
                 self.queue.submit([copy.finish()]);
             }
         }
-        for ((slot, t), r) in slots.into_iter().zip(tiles).zip(&out) {
+        for ((slot, t), r) in slots.iter().copied().zip(tiles).zip(&out) {
             atlas.versions[slot] = [
                 if r.color.is_some() || r.alpha.is_some() {
                     t.next[0]

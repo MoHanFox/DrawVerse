@@ -84,6 +84,7 @@ impl Recipe {
                 if let Some(base) = self.base.as_ref().and_then(Weak::upgrade) {
                     match base.reselect(&self.json, self.support) {
                         Ok(Some((catalog, receipts))) => {
+                            catalog.selected().settings().prepare_stamp();
                             let result = self.anchors.lock().map_err(|_| ApiError::internal()).map(
                                 |mut held| {
                                     *held = receipts;
@@ -165,6 +166,7 @@ impl Recipe {
                             "stroke outline requires updated native entry",
                         ));
                     }
+                    catalog.selected().settings().prepare_stamp();
                     *self.anchors.lock().map_err(|_| ApiError::internal())? = receipts;
                     Ok(Arc::new(catalog))
                 });

@@ -685,10 +685,11 @@ impl DualDab<'_> {
             return None;
         }
         let (profile, image, mask) = if let Some(m) = &d.mask {
-            m.raster_image()?
+            let (profile, image, _) = m.raster_image()?;
+            (profile, image, Some(m.image_owner()))
         } else {
             let ((core, width), _) = d.profile?;
-            ([core as f32, width as f32], [0, 0], &[][..])
+            ([core as f32, width as f32], [0, 0], None)
         };
         use DualMode::*;
         let mode = match self.mode {

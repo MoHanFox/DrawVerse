@@ -425,6 +425,9 @@ impl Accelerated {
             },
         }
     }
+    pub fn material_uploads(&self) -> u64 {
+        self.gpu.as_ref().map_or(0, |gpu| gpu.material_uploads())
+    }
     pub fn brush_stats(&self)->(u64,u64) {
         self.gpu.as_ref().map_or((0,0),|gpu|gpu.brush_stats())
     }
@@ -441,6 +444,11 @@ impl Accelerated {
     }
 }
 impl Executor for Accelerated {
+    fn prepare_material(&self, primary: Option<&Arc<[u8]>>, secondary: Option<&Arc<[u8]>>, paper: Option<&Arc<Vec<f32>>>) {
+        if let Some(gpu) = self.gpu.as_ref().filter(|_| self.stamp_supported()) {
+            gpu.prime_material(primary, secondary, paper);
+        }
+    }
     fn stamp_supported(&self)->bool { !self.disabled.load(Ordering::Acquire) && self.gpu.as_ref().is_some_and(|g|g.stamp_supported()) }
     fn stamp(&self,s:&paint_ops::Stamp<'_>,t:&[paint_ops::StampTile],fetch:&dyn Fn(usize,usize)->Option<Vec<Rgba>>)->Option<Vec<paint_ops::StampResult>>{
         if !self.stamp_supported(){return None;}

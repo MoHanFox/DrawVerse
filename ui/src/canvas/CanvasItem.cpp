@@ -471,6 +471,14 @@ void CanvasItem::refresh() {
     m_imageRevision=m_client->frameRevision(view);
     if(m_interactive && window())m_client->setCompositionDevice(m_compositionEpoch,CompositionNode::supportsWindow(window()) && !m_compositionFailed && isVisible());
     m_compositionPacket=m_interactive && m_client->gpuCompositionEnabled()?m_client->compositionPacket():CompositionPacketPtr{};
+    m_inkBlock=0;
+    const auto &ink=m_client->inkPreview();
+    if(m_interactive && ink.generation==m_generation && !ink.image.isNull() && ink.revision>=m_imageRevision &&
+       (!m_compositionPacket || ink.revision>m_compositionPacket->info.key.revision)){
+        m_inkBlock=ink.block;m_image=ink.image;m_imageRevision=ink.revision;
+        m_imageRegion=QRectF(0,0,logicalSize.width(),logicalSize.height());
+        m_compositionPacket.reset();
+    }
     // Keep old pixels and their canvas geometry together until the replacement
     // publication arrives. In particular, rotation must not put a landscape
     // packet over a portrait transparency grid while its sources are preparing.
@@ -711,6 +719,8 @@ QSGNode *CanvasItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
                 return node;
             }
         }
+    }else if(node->composition && m_inkBlock && node->compositionEpoch==m_compositionEpoch){
+        node->composition->setRect({});
     }else if(node->composition){delete node->composition;node->composition=nullptr;node->compositionEpoch=0;}
     if(m_previewPart){
         if(!m_residentPreview){delete node;return nullptr;}
@@ -811,6 +821,8 @@ QSGNode *CanvasItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
         // setTexture deletes the previous texture when ownsTexture is true.
         node->image->setTexture(texture); node->imageKey = m_image.cacheKey();
     }
+    node->image->setSourceRect(m_inkBlock ? QRectF(QPointF(),m_imageRegion.size()/m_inkBlock)
+                                         : QRectF(QPointF(),m_image.size()));
     // A viewport frame covers only its document-space region, never the whole canvas.
     node->image->setRect(QRectF(documentRect().topLeft() + m_imageRegion.topLeft() * m_zoom,
                                  m_imageRegion.size() * m_zoom));
