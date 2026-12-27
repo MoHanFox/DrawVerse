@@ -1971,6 +1971,89 @@ impl Document {
             if x0 >= x1 || y0 >= y1 {
                 continue;
             }
+            // Rasterize large secondary masks in parallel; keep history and tile
+            // publication serial. Stream oversized stamps through the tile loop.
+            let area = (x1 - x0) * (y1 - y0);
+            if (262144..=8388608).contains(&area) && stroke.taper.is_none() {
+                let threads = std::thread::available_parallelism()
+                    .map_or(1, usize::from)
+                    .min(16);
+                let plan = &plan;
+                let field = &stroke.dual_coverage;
+                let render = |lane: usize| -> Result<Vec<(TileCoord, Vec<Pixel>)>> {
+                    let mut result = Vec::new();
+                    for ty in
+                        (y0.div_euclid(64) + lane as i64..=(y1 - 1).div_euclid(64)).step_by(threads)
+                    {
+                        for tx in x0.div_euclid(64)..=(x1 - 1).div_euclid(64) {
+                            let coord = TileCoord::from_signed(tx as i32, ty as i32);
+                            let old = field.get(&coord).map(|t| t.try_pixels()).transpose()?;
+                            let mut output = None;
+                            for y in y0.max(ty * 64)..y1.min(ty * 64 + 64) {
+                                for x in x0.max(tx * 64)..x1.min(tx * 64 + 64) {
+                                    let i = ((y - ty * 64) * 64 + x - tx * 64) as usize;
+                                    let prev = old.as_ref().map_or(0., |p| p[i].alpha());
+                                    if prev == 1. {
+                                        continue;
+                                    }
+                                    let amount = plan.coverage(
+                                        child,
+                                        (x + ox) as f64 + 0.5,
+                                        (y + oy) as f64 + 0.5,
+                                    ) * transfer.flow;
+                                    let next = prev + amount * (1. - prev);
+                                    if next != prev {
+                                        let pixels = output.get_or_insert_with(|| {
+                                            old.as_ref().map_or_else(
+                                                || vec![Pixel::TRANSPARENT; 4096],
+                                                |p| p.to_vec(),
+                                            )
+                                        });
+                                        pixels[i] = Pixel::from_straight([0., 0., 0., next])?;
+                                    }
+                                }
+                            }
+                            if let Some(values) = output {
+                                result.push((coord, values));
+                            }
+                        }
+                    }
+                    Ok(result)
+                };
+                let bands = std::thread::scope(|scope| -> Result<Vec<_>> {
+                    let mut handles = Vec::new();
+                    for lane in 1..threads {
+                        let render = &render;
+                        handles.push(
+                            std::thread::Builder::new()
+                                .spawn_scoped(scope, move || render(lane))
+                                .map_err(|_| Error::ResourceLimit("secondary brush worker"))?,
+                        );
+                    }
+                    let mut bands = vec![render(0)?];
+                    for h in handles {
+                        bands.push(
+                            h.join()
+                                .map_err(|_| Error::ResourceLimit("secondary brush worker"))??,
+                        );
+                    }
+                    Ok(bands)
+                })?;
+                for (coord, values) in bands.into_iter().flatten() {
+                    if !stroke.dual_coverage.contains_key(&coord)
+                        && stroke.dual_coverage.len() >= self.options.max_document_tiles
+                    {
+                        return Err(Error::ResourceLimit(
+                            "secondary coverage tile limit; entire stroke rolled back",
+                        ));
+                    }
+                    let tile = Arc::new(Tile::from_pixels(values)?);
+                    self.pool.attach(&tile)?;
+                    stroke.dual_coverage.insert(coord, tile);
+                    self.pool.trim()?;
+                }
+                continue;
+            }
             for ty in y0.div_euclid(64)..=(y1 - 1).div_euclid(64) {
                 for tx in x0.div_euclid(64)..=(x1 - 1).div_euclid(64) {
                     let coord = TileCoord::from_signed(tx as i32, ty as i32);
@@ -2501,6 +2584,23 @@ impl Document {
                 ..
             }
         ) || finger;
+        let burn = texture_dab
+            .as_ref()
+            .filter(|_| !paper_texture)
+            .and_then(|t| t.native_burn());
+        let paired = if simple_smear
+            && !(finger
+                && stroke
+                    .program
+                    .dual
+                    .as_ref()
+                    .is_some_and(|d| d.color.enabled()))
+        {
+            dual_dab.as_ref().and_then(|d| d.paired_tip())
+        } else {
+            None
+        };
+        let darken = dual_path && stroke.program.dual.as_ref().is_some_and(|d| d.is_darken());
         let gpu_tip = (|| {
             if radius < 128. || x1 <= x0 || y1 <= y0 {
                 return None;
@@ -2511,11 +2611,11 @@ impl Document {
                     && !alpha_locked
                     && !matches!(stroke.brush.mode, BrushMode::Smudge { .. })))
                 && ((!IMAGED && aspect == 1.) || stamp_image.is_some())
-                && !DUAL
+                && (!DUAL || darken || paired.is_some())
                 && !mask
                 && self.compute.stamp_supported()
                 && stroke.wet.is_none()
-                && (!TEXTURED || paper_texture)
+                && (!TEXTURED || paper_texture || burn.is_some())
                 && stroke.taper.is_none()
                 && stroke.outline.is_none()
                 && write_blend == crate::BlendMode::Normal
@@ -2730,13 +2830,17 @@ impl Document {
                 }
                 let profile = circular.unwrap_or((0., f64::INFINITY));
                 // Only depth varies between stamps in a document-anchored pattern.
+                if let Some((dims, _, bytes)) = burn {
+                    if stroke.paper_cache.is_none() {
+                        stroke.paper_cache =
+                            Some((dims, bytes.iter().map(|&v| v as f32 / 255.).collect()));
+                    }
+                }
+                if paper_texture && stroke.paper_cache.is_none() {
+                    stroke.paper_cache = texture_dab.as_ref().and_then(|t| t.paper_repeat());
+                }
                 let repeat = if paper_texture {
-                    texture_dab.as_ref().and_then(|t| {
-                        if stroke.paper_cache.is_none() {
-                            stroke.paper_cache = t.paper_repeat();
-                        }
-                        stroke.paper_cache.as_ref()
-                    })
+                    stroke.paper_cache.as_ref()
                 } else {
                     None
                 };
@@ -2794,13 +2898,26 @@ impl Document {
                     }
                 };
                 let pressure = pressure_opacity.unwrap_or(1.);
-                let device_stamp = ((!custom || (!DUAL && stamp_image.is_some()))
-                    && (!TEXTURED || repeat.is_some())
+                let secondary_alpha = |tx: u32, ty: u32| {
+                    let idx = ((ty as i64 - y0 / 64) * stride + tx as i64 - x0 / 64) as usize;
+                    secondary
+                        .get(idx)?
+                        .as_ref()
+                        .map(|v| v.iter().map(|p| p.alpha()).collect::<Vec<_>>())
+                };
+                let device_stamp = ((!DUAL || darken || paired.is_some())
+                    && (stamp_image.is_some() || circular.is_some())
+                    && (!TEXTURED || repeat.is_some() || burn.is_some())
                     && self.compute.stamp_supported())
                 .then(|| {
-                    let (period, paper) =
-                        repeat.map_or(([0, 0], &[][..]), |(dims, v)| (*dims, v.as_slice()));
+                    let (period, paper) = stroke
+                        .paper_cache
+                        .as_ref()
+                        .map_or(([0, 0], &[][..]), |(dims, v)| (*dims, v.as_slice()));
                     paint_ops::Stamp {
+                        paired,
+                        darken: if darken { Some(&secondary_alpha) } else { None },
+                        tip_burn: burn.map(|v| v.1),
                         selection: &[],
                         white: [self.layers[index].white.0, self.layers[index].white.1],
                         lock_alpha: alpha_locked,

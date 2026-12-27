@@ -20,6 +20,7 @@ struct Atlas {
     buffers: Vec<wgpu::Buffer>,
     read: wgpu::Buffer,
     versions: Vec<[u64; 3]>,
+    second_mask: Vec<u8>,
     mask: Vec<u8>,
     paper: Vec<f32>,
     // A toroidal address space preserves slots during small translations.
@@ -128,7 +129,7 @@ impl Gpu {
                 .and_then(Option::take)
                 .unwrap_or_else(|| make(size, usage))
         };
-        let mut buffers = vec![allocate(0, 144, U::UNIFORM | U::COPY_DST)];
+        let mut buffers = vec![allocate(0, 208, U::UNIFORM | U::COPY_DST)];
         for n in [
             (32 + 16384) * page,
             slots * TILE,
@@ -172,6 +173,7 @@ impl Gpu {
             buffers,
             read,
             versions: vec![[u64::MAX; 3]; slots as usize],
+            second_mask: Vec::new(),
             mask,
             paper,
             side,
@@ -185,6 +187,18 @@ impl Gpu {
         tiles: &[StampTile],
         fetch: &dyn Fn(usize, usize) -> Option<Vec<Rgba>>,
     ) -> Option<Vec<StampResult>> {
+        let second = s.paired.map_or(&[][..], |p| p.mask);
+        let second_offset = 4096usize
+            .checked_mul(4096)?
+            .checked_sub(second.len().next_multiple_of(4))?;
+        if s.mask.len() > second_offset
+            || s.paired.is_some_and(|p| {
+                s.smudge.is_none()
+                    || p.mask.len() as u64 != u64::from(p.image[0]) * u64::from(p.image[1])
+            })
+        {
+            return None;
+        }
         let mut cache = self.stamps.lock().ok()?;
         if cache.invalid
             || self.failed.load(Ordering::Acquire)
@@ -417,11 +431,27 @@ impl Gpu {
                 }
             }
         }
+        let secondary_start = descriptors.len();
+        if let Some(fetch_alpha) = s.darken {
+            if !s.selection.is_empty() {
+                return None;
+            }
+            descriptors.resize(secondary_start + tiles.len() * 1024, [0; 4]);
+            for (i, t) in tiles.iter().enumerate() {
+                if let Some(data) = fetch_alpha(t.xy[0], t.xy[1]) {
+                    if data.len() != 4096 {
+                        return None;
+                    }
+                    let start = secondary_start + i * 1024;
+                    descriptors[start..start + 1024].copy_from_slice(bytemuck::cast_slice(&data));
+                }
+            }
+        }
         let (canvas, shift) = s.smudge.unwrap_or_default();
         let delta = shift.map(|v| v.ceil() as i32);
         let (pressure, opacity) = s.cap.unwrap_or((1., 1.));
         let n = tiles.len() as u64;
-        let params = [
+        let mut params = [
             s.bounds[0],
             s.bounds[1],
             s.bounds[2],
@@ -442,7 +472,9 @@ impl Gpu {
                 + 4 * u32::from(s.compact)
                 + 8 * u32::from(smear)
                 + 16 * u32::from(s.lock_alpha)
-                + 32 * u32::from(s.finger),
+                + 32 * u32::from(s.finger)
+                + 64 * u32::from(s.tip_burn.is_some())
+                + 128 * u32::from(s.darken.is_some()),
             s.period[0],
             s.period[1],
             n as u32,
@@ -461,20 +493,73 @@ impl Gpu {
             ((shift[1].ceil() - shift[1]) as f32).to_bits(),
             s.white[0],
             s.white[1],
+            (s.tip_burn.unwrap_or_default()[0].ceil() as f32).to_bits(),
+            (s.tip_burn.unwrap_or_default()[1].ceil() as f32).to_bits(),
+            s.tip_burn
+                .map_or(0, |p| ((p[0].ceil() - p[0]) as f32).to_bits()),
+            s.tip_burn
+                .map_or(0, |p| ((p[1].ceil() - p[1]) as f32).to_bits()),
+            s.paired.map_or(0, |p| p.mode),
+            ((PAPER_BYTES as usize + second_offset) / 4) as u32,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
             0,
             0,
         ];
+        if let Some(p) = s.paired {
+            params[40..].copy_from_slice(&[
+                p.center[0].to_bits(),
+                p.center[1].to_bits(),
+                p.profile[0].to_bits(),
+                p.profile[1].to_bits(),
+                p.rotation[0].to_bits(),
+                p.rotation[1].to_bits(),
+                p.image[0],
+                p.image[1],
+                p.flip[0].to_bits(),
+                p.flip[1].to_bits(),
+                p.flow.to_bits(),
+                0,
+            ]);
+        }
         self.queue
             .write_buffer(&b[0], 0, bytemuck::cast_slice(&params));
         self.queue
             .write_buffer(&b[1], 0, bytemuck::cast_slice(&descriptors));
         // Share the paper binding to stay within eight storage buffers.
         if !s.mask.is_empty() && atlas.mask.as_slice() != s.mask {
+            if s.mask.len() + atlas.second_mask.len().next_multiple_of(4) > 4096 * 4096 {
+                atlas.second_mask.clear();
+            }
             atlas.mask.clear();
             atlas.mask.extend_from_slice(s.mask);
             atlas.mask.resize(s.mask.len().next_multiple_of(4), 0);
             self.queue.write_buffer(&b[5], PAPER_BYTES, &atlas.mask);
             atlas.mask.truncate(s.mask.len());
+        }
+        if !second.is_empty() && atlas.second_mask.as_slice() != second {
+            if atlas.mask.len() > second_offset {
+                atlas.mask.clear();
+            }
+            atlas.second_mask.clear();
+            atlas.second_mask.extend_from_slice(second);
+            atlas
+                .second_mask
+                .resize(second.len().next_multiple_of(4), 0);
+            self.queue.write_buffer(
+                &b[5],
+                PAPER_BYTES + second_offset as u64,
+                &atlas.second_mask,
+            );
+            atlas.second_mask.truncate(second.len());
         }
         if !s.paper.is_empty()
             && bytemuck::cast_slice::<f32, u8>(&atlas.paper)

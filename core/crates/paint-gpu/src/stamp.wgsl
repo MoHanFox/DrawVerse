@@ -4,7 +4,9 @@ struct Params {
     color: vec4<f32>,
     flow: f32, pressure: f32, opacity: f32, mode: u32,
     period: vec2<u32>, count: u32, power_of_two: u32,
-    image: vec2<u32>, rot: vec2<f32>, mask_offset: u32, depth: f32, canvas: vec2<u32>, delta: vec2<i32>, fraction: vec2<f32>, white:vec2<u32>,
+    image: vec2<u32>, rot: vec2<f32>, mask_offset: u32, depth: f32, canvas: vec2<u32>, delta: vec2<i32>, fraction: vec2<f32>, white:vec2<u32>, tip_origin:vec2<f32>, phase:vec2<f32>, dual_mode:u32, second_offset:u32,
+    second_center:vec2<f32>, second_profile:vec2<f32>, second_rot:vec2<f32>,
+    second_image:vec2<u32>, flip:vec2<f32>, second_flow:f32,
 }
 @group(0) @binding(0) var<uniform> g: Params;
 @group(0) @binding(1) var<storage,read> tiles: array<vec4<u32>>;
@@ -16,21 +18,74 @@ struct Params {
 @group(0) @binding(7) var<storage,read_write> pressure_out: array<f32>;
 @group(0) @binding(8) var<storage,read_write> flags: array<atomic<u32>>;
 
-fn sample_mask(p: vec2<u32>) -> f32 {
-    let i = p.y * g.image.x + p.x;
-    return f32((paper[g.mask_offset + (i >> 2u)] >> ((i & 3u)*8u)) & 255u) / 255.0;
+fn sample_mask(dims:vec2<u32>,base:u32,p:vec2<u32>) -> f32 {
+    let i = p.y * dims.x + p.x;
+    return f32((paper[base + (i >> 2u)] >> ((i & 3u)*8u)) & 255u) / 255.0;
 }
-fn stamp(p: vec2<f32>) -> f32 {
-    let edge = min(clamp(g.profile + 0.5 - abs(p),vec2(0.0),vec2(1.0)),2.0*g.profile);
+fn stamp(p: vec2<f32>,profile:vec2<f32>,dims:vec2<u32>,base:u32) -> f32 {
+    let edge = min(clamp(profile + 0.5 - abs(p),vec2(0.0),vec2(1.0)),2.0*profile);
     if min(edge.x,edge.y) == 0.0 {return 0.0;}
-    let top = g.image - vec2(1u);
-    let xy = clamp((0.5*p/g.profile+0.5)*vec2<f32>(g.image)-0.5,vec2(0.0),vec2<f32>(top));
+    let top = dims - vec2(1u);
+    let xy = clamp((0.5*p/profile+0.5)*vec2<f32>(dims)-0.5,vec2(0.0),vec2<f32>(top));
     let a = vec2<u32>(xy);
     let b = min(a+vec2(1u),top);
-    let f = fract(xy);
-    let u = mix(sample_mask(a),sample_mask(vec2(b.x,a.y)),f.x);
-    let v = mix(sample_mask(vec2(a.x,b.y)),sample_mask(b),f.x);
+    var f = fract(xy);
+    // Avoid losing fractional texel bits before the high-gain burn blend.
+    if (g.mode&64u)!=0u {
+        let scale=max(profile.x,profile.y);
+        let dim=f32(max(dims.x,dims.y));
+        if all(abs(profile*dim-vec2<f32>(dims)*scale)<vec2(0.01)){
+            f=clamp((p*dim+(vec2<f32>(top)-2.0*vec2<f32>(a))*scale)/(2.0*scale),vec2(0.0),vec2(1.0));
+        }
+    }
+    let u = mix(sample_mask(dims,base,a),sample_mask(dims,base,vec2(b.x,a.y)),f.x);
+    let v = mix(sample_mask(dims,base,vec2(a.x,b.y)),sample_mask(dims,base,b),f.x);
     return mix(u,v,f.y)*edge.x*edge.y;
+}
+
+fn paired(a:f32,pos:vec2<u32>)->f32 {
+    if a==0.0{return 0.0;}
+    let d=(vec2<f32>(pos)+0.5-g.second_center)*g.flip;
+    var b=0.0;
+    if g.second_image.x!=0u {
+        let p=vec2(dot(d,g.second_rot),dot(d,vec2(-g.second_rot.y,g.second_rot.x)));
+        b=stamp(p,g.second_profile,g.second_image,g.second_offset);
+    }else{
+        let u=max(0.0,length(d)-g.second_profile.x)/max(0.25,g.second_profile.y);
+        b=max(0.0,1.0-u*u/64.0);
+        for(var k=0;k<6;k++){b*=b;}
+    }
+    b*=g.second_flow;
+    switch g.dual_mode {
+        case 2u:{return min(a,b);}
+        case 3u:{return max(a,b);}
+        case 4u:{return a*(1.0-b);}
+        case 5u:{return abs(a-b);}
+        case 6u:{return a+b-a*b;}
+        case 7u:{return 1.0-min(1.0,(1.0-a)/max(b,1e-20));}
+        case 8u:{return a+b-1.0;}
+        case 9u:{return a/max(1.0-b,1e-20);}
+        case 10u:{return a+b;}
+        case 11u:{return select(1.0-2.0*(1.0-a)*(1.0-b),2.0*a*b,a<0.5);}
+        case 12u:{
+            let v=select(sqrt(a),((16.0*a-12.0)*a+4.0)*a,a<=0.25);
+            return select(a+(2.0*b-1.0)*(v-a),a-(1.0-2.0*b)*a*(1.0-a),b<=0.5);
+        }
+        case 13u:{return select(1.0-2.0*(1.0-a)*(1.0-b),2.0*a*b,b<0.5);}
+        case 14u:{return a+b-2.0*a*b;}
+        case 15u:{return select(0.0,1.0,a+b>=1.0);}
+        case 16u:{return select(a/max(2.0-2.0*b,1e-20),1.0-(1.0-a)/max(2.0*b,1e-20),b<=0.5);}
+        case 17u:{return a+2.0*b-1.0;}
+        case 18u:{return select(max(a,2.0*b-1.0),min(a,2.0*b),b<0.5);}
+        case 19u:{return a/max(b,1e-20);}
+        case 20u:{
+            let inverse=1.0-0.99;
+            let modified=a/inverse-inverse;
+            if b<=0.0 {return 1.0;}
+            return max(modified/b,modified-b);
+        }
+        default:{return a*b;}
+    }
 }
 fn source_pixel(slot:u32, offset:u32, pos:vec2<u32>)->vec4<f32>{
     if slot==0xfffffffeu {return vec4(1.0);}
@@ -88,14 +143,29 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
         var shape=0.0;
         if g.image.x!=0u {
             let p=vec2(dot(d,g.rot),dot(d,vec2(-g.rot.y,g.rot.x)));
-            shape=clamp(stamp(p),0.0,1.0);
+            shape=clamp(stamp(p,g.profile,g.image,g.mask_offset),0.0,1.0);
         } else {
             let u=max(0.0,length(d)-g.profile.x)/max(0.25,g.profile.y);
             shape=max(0.0,1.0-u*u/64.0);
         for(var k=0;k<6;k++){shape*=shape;}
         }
+        if g.dual_mode!=0u {shape=clamp(paired(shape,pos),0.0,1.0);}
+        if (g.mode&128u)!=0u {
+            let start=select(g.count,2u*g.count,smear);
+            shape=min(shape,bitcast<f32>(tiles[start+(idx>>2u)][idx&3u]));
+        }
         var grain=1.0;
-        if g.period.x>0u {
+        if (g.mode&64u)!=0u {
+            let q=vec2<f32>(pos)-g.tip_origin;
+            let f=g.phase;
+            let dims=vec2<f32>(g.period);
+            let a=vec2<u32>(floor(q)-floor(floor(q)/dims)*dims)%g.period;
+            let b=(a+vec2(1u))%g.period;
+            let u=mix(bitcast<f32>(paper[a.y*g.period.x+a.x]),bitcast<f32>(paper[a.y*g.period.x+b.x]),f.x);
+            let v=mix(bitcast<f32>(paper[b.y*g.period.x+a.x]),bitcast<f32>(paper[b.y*g.period.x+b.x]),f.x);
+            let tex=1.0-g.depth*mix(u,v,f.y);
+            if shape<1.0 {shape=select(0.0,max(0.0,1.0-(1.0-shape)/max(tex,1e-20)),tex>0.0);}
+        } else if g.period.x>0u {
             var at=pos & (g.period-vec2(1u));
             if g.power_of_two==0u {at=pos % g.period;}
             grain=1.0-g.depth*(1.0-bitcast<f32>(paper[at.y*g.period.x+at.x]));

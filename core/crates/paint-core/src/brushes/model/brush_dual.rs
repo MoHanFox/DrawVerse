@@ -439,6 +439,9 @@ pub(crate) struct CompiledDual {
     primary_size: Option<crate::brush_dynamics::CompiledPressureControl>,
 }
 impl CompiledDual {
+    pub(crate) fn is_darken(&self) -> bool {
+        self.mode == DualMode::Darken
+    }
     pub fn has_mask(&self) -> bool {
         self.program.has_mask()
     }
@@ -616,7 +619,10 @@ impl CompiledDual {
                 y: center.y,
                 radius,
                 geometry,
-                profile: self.program.round_profile(radius, geometry).map(round_support),
+                profile: self
+                    .program
+                    .round_profile(radius, geometry)
+                    .map(round_support),
                 mask,
                 texture: self.program.texture_dab(center, geometry),
                 texture_document_space: self
@@ -671,6 +677,53 @@ pub(crate) struct DualDab<'a> {
     dabs: Vec<SecondaryDab<'a>>,
 }
 impl DualDab<'_> {
+    pub(crate) fn paired_tip(&self) -> Option<paint_ops::PairedTip<'_>> {
+        let [d] = self.dabs.as_slice() else {
+            return None;
+        };
+        if d.radius <= 0. || d.texture.is_some() {
+            return None;
+        }
+        let (profile, image, mask) = if let Some(m) = &d.mask {
+            m.raster_image()?
+        } else {
+            let ((core, width), _) = d.profile?;
+            ([core as f32, width as f32], [0, 0], &[][..])
+        };
+        use DualMode::*;
+        let mode = match self.mode {
+            Multiply => 1,
+            Darken => 2,
+            Lighten => 3,
+            Subtract => 4,
+            Difference => 5,
+            Screen => 6,
+            ColorBurn => 7,
+            LinearBurn => 8,
+            ColorDodge => 9,
+            LinearDodge => 10,
+            Overlay => 11,
+            SoftLight => 12,
+            HardLight => 13,
+            Exclusion => 14,
+            HardMix => 15,
+            VividLight => 16,
+            LinearLight => 17,
+            PinLight => 18,
+            Divide => 19,
+            LinearHeight => 20,
+        };
+        Some(paint_ops::PairedTip {
+            center: [d.x as f32, d.y as f32],
+            profile,
+            image,
+            mask,
+            rotation: d.geometry.raster_axes().0,
+            flip: [d.flip_x, d.flip_y].map(|f| if f { -1. } else { 1. }),
+            flow: self.flow,
+            mode,
+        })
+    }
     pub fn scaled(mut self, factor: f32) -> Self {
         if factor != 1. {
             for dab in &mut self.dabs {

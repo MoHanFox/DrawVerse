@@ -168,7 +168,16 @@ pub struct StampTile {
     pub next: [u64; 2],
 }
 #[derive(Clone, Copy)]
+pub struct PairedTip<'a> {
+    pub center:[f32;2], pub profile:[f32;2], pub rotation:[f32;2],
+    pub image:[u32;2], pub mask:&'a [u8], pub flip:[f32;2],
+    pub flow:f32, pub mode:u32,
+}
+#[derive(Clone,Copy)]
 pub struct Stamp<'a> {
+    pub paired: Option<PairedTip<'a>>,
+    pub darken: Option<&'a (dyn Fn(u32,u32)->Option<Vec<f32>> + Sync)>,
+    pub tip_burn: Option<[f64;2]>,
     pub selection: &'a [Option<Arc<[f32]>>],
     pub white: [u32;2],
     pub lock_alpha: bool,

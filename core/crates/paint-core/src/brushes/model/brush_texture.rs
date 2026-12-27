@@ -565,6 +565,23 @@ impl CompiledTexture {
     }
 }
 impl TextureDab<'_> {
+    pub(crate) fn native_burn(&self) -> Option<([u32; 2], [f64; 2], &[u8])> {
+        (self.mode == TextureMode::ColorBurn
+            && self.invert
+            && self.mix == 0.
+            && self.brightness == 0.
+            && self.contrast == 0.
+            && self.period_x == self.lower.width as f64
+            && self.period_y == self.lower.height as f64
+            && self.sine == 0.
+            && self.cosine == 1.
+            && self.lower.bytes.len() <= 2048 * 2048)
+            .then_some((
+                [self.lower.width, self.lower.height],
+                [self.origin_x, self.origin_y],
+                self.lower.bytes,
+            ))
+    }
     pub(crate) fn paper_depth(&self) -> f32 {
         self.depth
     }

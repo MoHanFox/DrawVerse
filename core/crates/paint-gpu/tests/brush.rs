@@ -144,6 +144,10 @@ fn textured_soft_tool_timing() {
             pressure_strength: false,
         },
     ] {
+        if std::env::var_os("DV_SMUDGE_ONLY").is_some() && !matches!(mode, BrushMode::Smudge { .. })
+        {
+            continue;
+        }
         let gpu = Arc::new(paint_gpu::Accelerated::new("auto"));
         let mut baseline: Option<Vec<Pixel>> = None;
         let radius = if std::env::var_os("DV_TEST_5000").is_some() {
@@ -177,7 +181,7 @@ fn textured_soft_tool_timing() {
             if !reference {
                 doc.set_compute_executor(gpu.clone()).unwrap();
             }
-            let brush = BrushDefinition {
+            let mut brush = BrushDefinition {
                 brush: Brush {
                     mode,
                     radius,
@@ -225,23 +229,89 @@ fn textured_soft_tool_timing() {
                 .unwrap(),
                 ..Default::default()
             };
+            if let Some(dir) = std::env::var_os("DV_CHALK") {
+                let mask = |name: &str, w, h| {
+                    Arc::new(
+                        BrushMask::new(
+                            w,
+                            h,
+                            std::fs::read(std::path::Path::new(&dir).join(name)).unwrap(),
+                        )
+                        .unwrap(),
+                    )
+                };
+                brush.mask = Some(mask("ae303a.bin", 36, 25));
+                brush.tip.hardness = 1.;
+                brush.texture = BrushTexture::new(
+                    true,
+                    TextureSettings::new(TextureSpace::Tip, 1., 0., 1., true, 0., 0.)
+                        .unwrap()
+                        .with_mode(TextureMode::ColorBurn),
+                    Some(Arc::new(TextureResource::new(mask("ffec66.bin", 400, 400)))),
+                )
+                .unwrap();
+                brush.dual = DualBrush::new(
+                    true,
+                    DualMode::Darken,
+                    SecondaryTip::new(
+                        20.,
+                        brush.tip,
+                        Some(mask("6bcd9.bin", 40, 40)),
+                        Default::default(),
+                    )
+                    .unwrap()
+                    .with_spacing(0.3)
+                    .unwrap(),
+                )
+                .with_sizing(
+                    DualSizing::new_ratio(
+                        DualSizeMode::Relative,
+                        1.1111112,
+                        DualWidthRule::FollowPressure,
+                    )
+                    .unwrap(),
+                );
+            }
+            if std::env::var_os("DV_SOFT").is_some() {
+                brush.texture = Default::default();
+            }
             let start = Instant::now();
             doc.begin_brush_stroke(brush, InputPoint::new(4444., 3333., 1.))
                 .unwrap();
+            let advance = |doc: &mut Document, p| {
+                doc.begin_stroke_input(p).unwrap();
+                while doc.stroke_input_pending() {
+                    doc.continue_stroke_page(InputScheduleBudget::default())
+                        .unwrap();
+                }
+            };
             let down = start.elapsed();
-            doc.stroke_to(InputPoint::new(4444. + step_px, 3333., 1.))
-                .unwrap();
+            advance(&mut doc, InputPoint::new(4444. + step_px, 3333., 1.));
             let elapsed = start.elapsed();
-            let cont = Instant::now();
-            for step in 1..=4 {
-                doc.stroke_to(InputPoint::new(
-                    4444. + step_px * (1 + step) as f64,
-                    3333.,
-                    1.,
-                ))
-                .unwrap();
+            let mut times = Vec::new();
+            let steps = if std::env::var_os("DV_LONG").is_some() {
+                48
+            } else {
+                4
+            };
+            for step in 1..=steps {
+                let t = Instant::now();
+                let pos = 8 - ((step + 8) % 32 - 16i32).abs();
+                advance(
+                    &mut doc,
+                    InputPoint::new(4444. + step_px * (1 + pos) as f64, 3333., 1.),
+                );
+                times.push(t.elapsed());
             }
-            let avg = cont.elapsed() / 4;
+            times.sort();
+            let avg = times.iter().sum::<std::time::Duration>() / steps as u32;
+            eprintln!(
+                "{mode:?} cpu={reference} avg={avg:?} p95={:?} max={:?} cache={:?}",
+                times[(times.len() * 95).div_ceil(100) - 1],
+                times.last().unwrap(),
+                gpu.brush_stats()
+            );
+            assert!(doc.end_stroke().unwrap());
             let read = Instant::now();
             let samples: Vec<_> = (2000..4800)
                 .step_by(64)
@@ -249,7 +319,6 @@ fn textured_soft_tool_timing() {
                 .map(|(x, y)| doc.pixel(x, y))
                 .collect();
             let read_time = read.elapsed();
-            assert!(doc.end_stroke().unwrap());
             assert!(doc.undo().unwrap());
             assert!(doc.redo().unwrap());
             let restored: Vec<_> = (2000..4800)
@@ -271,6 +340,7 @@ fn textured_soft_tool_timing() {
                             .map(|(a, b)| (a - b).abs())
                     })
                     .fold(0f32, f32::max);
+                eprintln!("max deviation {error}");
                 assert!(error < 0.0001, "{mode:?} deviation {error}");
                 assert!(gpu.brush_stats().1 > 0);
             }
