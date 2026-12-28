@@ -31,6 +31,8 @@ impl TileCoord {
 }
 #[derive(Debug)]
 pub(crate) struct State {
+    // One flat background, never another Tile. Changing ink collapses the coat.
+    coat: Option<(Pixel, Arc<Vec<f32>>, Arc<Box<[Pixel]>>)>,
     // Separate Arc header from the boxed pixel allocation: Vec -> Arc<[Pixel]>
     // would allocate and copy an entire tile again on every brush dab.
     pub resident: Option<Arc<Box<[Pixel]>>>,
@@ -41,6 +43,8 @@ pub(crate) struct State {
 /// Pixels are immutable. Paging only changes storage representation.
 #[derive(Debug)]
 pub struct Tile {
+    // Bounded reconstruction log for the display atlas. Never holds old tiles.
+    replay: Vec<DisplayDab>,
     pub(crate) id: u64,
     pub(crate) state: Mutex<State>,
     empty: bool,
@@ -48,13 +52,30 @@ pub struct Tile {
     solid: std::sync::OnceLock<Option<Pixel>>,
     white: std::sync::OnceLock<bool>,
 }
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct DisplayDab {
+    pub parent: u64,
+    pub shape: [f32; 4],
+    pub ink: [f32; 4],
+    pub bounds: [f32; 4],
+}
 #[inline]
 fn ink_pixel(ink: Pixel, amount: f32, on_white: bool) -> Pixel {
     let pixel = ink.scaled(amount);
     if on_white { pixel.over(Pixel::WHITE) } else { pixel }
 }
 impl State {
+    pub(crate) fn is_resident(&self) -> bool {
+        self.resident.is_some() || self.compact.is_some() || self.coat.is_some()
+    }
     pub(crate) fn expand(&mut self) {
+        if let Some((ink, amounts, base)) = self.coat.take() {
+            let pixels = base.iter().zip(amounts.iter())
+                .map(|(&dst, &a)| ink.scaled(a).over(dst))
+                .collect::<Vec<_>>();
+            self.resident = Some(Arc::new(pixels.into_boxed_slice()));
+        }
         if let Some((ink, amounts, on_white)) = self.compact.take() {
             self.resident = Some(Arc::new(
                 amounts
@@ -70,6 +91,7 @@ impl Clone for Tile {
     fn clone(&self) -> Self {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         Self {
+            replay: self.replay.clone(),
             id: NEXT_TILE.fetch_add(1, Ordering::Relaxed),
             state: Mutex::new(State {
                 // Owned staging copies must not permanently pin another
@@ -79,6 +101,7 @@ impl Clone for Tile {
                     .as_ref()
                     .map(|pixels| Arc::new(pixels.as_ref().clone())),
                 compact: state.compact.clone(),
+                coat: state.coat.clone(),
                 backing: state.backing.clone(),
                 pool: Weak::new(),
             }),
@@ -100,6 +123,19 @@ impl Default for Tile {
     }
 }
 impl Tile {
+    pub fn display_dabs(&self) -> &[DisplayDab] {
+        &self.replay
+    }
+    pub fn display_version(&self) -> u64 {
+        self.id
+    }
+    pub(crate) fn record_display_dab(&mut self, old: Option<&Arc<Tile>>, dab: DisplayDab) {
+        let previous = old.map_or(&[][..], |t| t.display_dabs());
+        let mut log = Vec::with_capacity((previous.len() + 1).min(64));
+        log.extend_from_slice(&previous[previous.len().saturating_sub(63)..]);
+        log.push(dab);
+        self.replay = log;
+    }
     pub(crate) fn belongs_to(&self, pool: &Arc<PagePool>) -> bool {
         self.state
             .lock()
@@ -143,12 +179,14 @@ impl Tile {
             );
         }
         state.compact = None;
+        state.coat = None;
         let pixels = Arc::make_mut(state.resident.as_mut().expect("private pixels loaded"));
         for (offset, pixel) in updates {
             pixels[*offset] = *pixel;
         }
         // Private edits keep the allocation but invalidate device mirrors.
         unique.ink = None;
+        unique.replay.clear();
         unique.solid.take();
         unique.white.take();
         unique.id = NEXT_TILE.fetch_add(1, Ordering::Relaxed);
@@ -167,6 +205,7 @@ impl Tile {
     pub(crate) fn ink_tile(id: u64, ink: Pixel, amounts: Vec<f32>, on_white: bool) -> Self {
         let empty = !on_white && amounts.iter().all(|&a| a == 0.);
         Self {
+            replay: Vec::new(),
             id,
             empty,
             ink: (!on_white).then_some(ink),
@@ -176,6 +215,7 @@ impl Tile {
                 resident: None,
                 backing: None,
                 compact: Some((ink, Arc::new(amounts), on_white)),
+                coat: None,
                 pool: Weak::new(),
             }),
         }
@@ -183,6 +223,20 @@ impl Tile {
     /// Immutable scalar plane for reduced-resolution display during a stroke.
     pub fn ink_plane(&self) -> Option<(Pixel, Arc<Vec<f32>>, bool)> {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).compact.clone()
+    }
+    pub(crate) fn coated(id: u64, ink: Pixel, amounts: Vec<f32>, base: Arc<Box<[Pixel]>>) -> Self {
+        let mut tile = Self::ink_tile(id, ink, amounts, false);
+        let state = tile.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        let (_, values, _) = state.compact.take().unwrap();
+        tile.empty = tile.empty && base.iter().all(|p| p.alpha() == 0.);
+        tile.ink = None;
+        state.coat = Some((ink, values, base));
+        tile
+    }
+    pub(crate) fn coat_for(&self, color: Pixel) -> Option<(Arc<Vec<f32>>, Arc<Box<[Pixel]>>)> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (ink, values, base) = state.coat.as_ref()?;
+        (*ink == color).then(|| (values.clone(), base.clone()))
     }
     pub(crate) fn white_coat(&self, color: Pixel) -> Option<Arc<Vec<f32>>> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -241,10 +295,12 @@ impl Tile {
         }
         let empty = pixels.iter().all(|p| p.alpha() == 0.);
         Ok(Self {
+            replay: Vec::new(),
             id,
             state: Mutex::new(State {
                 resident: Some(Arc::new(pixels.into_boxed_slice())),
                 compact: None,
+                coat: None,
                 backing: None,
                 pool: Weak::new(),
             }),
@@ -260,7 +316,7 @@ impl Tile {
     pub(crate) fn verify_storage(&self) -> Result<()> {
         let backing = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.resident.is_some() || state.compact.is_some() {
+            if state.is_resident() {
                 return Ok(());
             }
             state
@@ -327,6 +383,12 @@ impl Tile {
         let end = start + output.len();
         {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((ink, values, base)) = &state.coat {
+                for ((p, &a), &dst) in output.iter_mut().zip(&values[start..end]).zip(&base[start..end]) {
+                    *p = ink.scaled(a).over(dst);
+                }
+                return Ok(());
+            }
             if let Some((ink, values, on_white)) = &state.compact {
                 for (p, &a) in output.iter_mut().zip(&values[start..end]) {
                     *p = ink_pixel(*ink, a, *on_white);

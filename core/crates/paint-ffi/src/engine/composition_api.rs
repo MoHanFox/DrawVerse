@@ -463,8 +463,19 @@ pub unsafe extern "C" fn paint_session_release_composition(
     })
 }
 
-/// Reduced display for one normal layer. Average coverage in linear light
-/// before applying the transfer function. No document pixels are modified.
+// Only the last reduced view is retained per display worker. Content IDs
+// identify immutable tile versions process-wide. No layer pixels are pinned.
+#[derive(Default)]
+struct InkCache {
+    shape: (u32, u32, u32, bool),
+    bytes: Vec<u8>,
+    keys: std::collections::HashMap<(u32,u32),Vec<(u64,u32)>>,
+}
+thread_local! {
+    static INK_CACHE: std::cell::RefCell<InkCache> = Default::default();
+}
+
+/// Average after linear composition, including coincident transparent strokes.
 /// # Safety
 /// The caller provides a valid lease key and writable RGBA buffer of len bytes.
 /// cbindgen:ignore
@@ -482,50 +493,209 @@ pub unsafe extern "C" fn dv_qt_ink_preview(
         let plan = &lease.plan;
         let (w,h) = plan.dimensions;
         let skip = || ApiError::new(PAINT_UNSUPPORTED, "full composition required");
-        if !matches!(block,4|8|16|32|64) || plan.nodes.len()!=1 || !plan.operations.is_empty() {
+        if !matches!(block,4|8|16|32|64) || !plan.operations.is_empty() {
             return Err(skip());
         }
         let width = w.div_ceil(block);
         let height = h.div_ceil(block);
-        let white = plan.nodes[0].white_extent;
-        if len>16*1024*1024 || len!=u64::from(width)*u64::from(height)*4
-            || (white!=(0,0) && white!=(w,h)) { return Err(skip()); }
-        let mut bytes=vec![if white==(0,0) {0u8} else {255};len as usize];
+        if len>16*1024*1024 || len!=u64::from(width)*u64::from(height)*4 {return Err(skip());}
+        let mut white=false;
+        let mut stacks=std::collections::HashMap::<(u32,u32),Vec<(usize,f32)>>::new();
+        for (index,node) in plan.nodes.iter().filter(|n|n.visible).enumerate() {
+            if node.kind!=NodeKind::Raster || node.mask.is_some() || node.clipped ||
+                node.filter.is_some() || node.blend!=paint_core::BlendMode::Normal ||
+                node.offset!=(0,0) || node.advanced!=[0;9] {return Err(skip());}
+            let opacity=node.opacity*node.fill;
+            if node.white_extent!=(0,0) {
+                if index!=0 || node.white_extent!=(w,h) || opacity!=1. {return Err(skip());}
+                white=true;
+            }
+            for i in node.first_tile..node.first_tile+node.tile_count {
+                let coord=plan.tiles[i].coord;
+                if coord.x>=w.div_ceil(64) || coord.y>=h.div_ceil(64) {continue;}
+                let stack=stacks.entry((coord.x,coord.y)).or_default();
+                // An explicit tile on the white layer replaces its implicit white,
+                // including any erased areas. Other tiles see white underneath.
+                if stack.is_empty() && white && index!=0 { stack.push((usize::MAX,1.)); }
+                stack.push((i,opacity));
+            }
+        }
         static LUT: std::sync::OnceLock<Vec<f32>>=std::sync::OnceLock::new();
         let lut=LUT.get_or_init(|| (0..=4096).map(|i|{
             let x=i as f32/4096.;
             255.*if x<=0.0031308 {12.92*x} else {1.055*x.powf(1./2.4)-0.055}
         }).collect());
-        for tile in &plan.tiles {
-            if cancel.is_cancelled() {return Err(ApiError::new(PAINT_CANCELLED,"preview superseded"));}
-            let (ink, values, opaque)=tile.ink_plane().ok_or_else(skip)?;
-            let (x,y)=(tile.coord.signed_x(),tile.coord.signed_y());
-            if x<0 || y<0 {return Err(skip());}
-            let (x,y)=(x as u32*64,y as u32*64);
-            let color=ink.components();
-            for dy in (0..64.min(h.saturating_sub(y))).step_by(block as usize) {
-                for dx in (0..64.min(w.saturating_sub(x))).step_by(block as usize) {
-                    let nx=block.min(w-x-dx);
-                    let ny=block.min(h-y-dy);
-                    let mut sum=0.;
-                    for row in dy..dy+ny {
-                        let i=(row*64+dx) as usize;
-                        sum+=values[i..i+nx as usize].iter().sum::<f32>();
-                    }
-                    let a=(sum/(nx*ny) as f32).clamp(0.,1.);
-                    let alpha=if opaque {1.} else {a*color[3]};
-                    let base=if opaque {1.-a*color[3]} else {0.};
-                    let i=(((y+dy)/block*width+(x+dx)/block)*4) as usize;
-                    for k in 0..3 {
-                        let linear=(base+a*color[k])/alpha.max(1e-12);
-                        bytes[i+k]=(lut[((linear*4096.+0.5) as usize).min(4096)]*alpha+0.5) as u8;
-                    }
-                    bytes[i+3]=(alpha*255.+0.5) as u8;
-                }
+        INK_CACHE.with(|cache| {
+            use paint_core::Pixel;
+            let mut cache=cache.borrow_mut();
+            let cache=&mut *cache;
+            let shape=(w,h,block,white);
+            if cache.shape!=shape || cache.keys.keys().any(|c|!stacks.contains_key(c)) {
+                cache.shape=shape;
+                cache.bytes=vec![if white {255} else {0};len as usize];
+                cache.keys.clear();
             }
-        }
-        service.publish_read(key,|| pointers::write_slice(output,&bytes))
+            let mut dirty=Vec::new();
+            for (coord,stack) in stacks {
+                let ids: Vec<_>=stack.iter().map(|&(i,o)| (if i==usize::MAX {0} else {plan.tiles[i].content_id},o.to_bits())).collect();
+                if cache.keys.get(&coord)!=Some(&ids) {dirty.push((coord,stack,ids));}
+            }
+            // Spread overlapping layers across workers. Publish only complete
+            // tiles, retaining unchanged rows of the previous preview.
+            let side=64/block;
+            let stride=(side*side*4) as usize;
+            let workers=std::thread::available_parallelism().map_or(1,usize::from).min(8);
+            let band=dirty.len().div_ceil(workers).max(96);
+            let mut reduced=vec![0u8;dirty.len()*stride];
+            let render=|start:usize,bytes:&mut [u8]| -> Result<(),ApiError> {
+                let mut scratch=Vec::<Pixel>::new();
+                for (offset,pixels) in bytes.chunks_exact_mut(stride).enumerate(){
+                if cancel.is_cancelled() {return Err(ApiError::new(PAINT_CANCELLED,"preview superseded"));}
+                let (coord,stack,_)=&dirty[start+offset];
+                let on_white=stack[0].0==usize::MAX;
+                let stack=&stack[usize::from(on_white)..];
+                let (x,y)=(coord.0*64,coord.1*64);
+                let single=if stack.len()==1 {plan.tiles[stack[0].0].ink_plane()} else {None};
+                if single.is_none() {
+                    scratch.clear();
+                    scratch.resize(4096,if on_white {Pixel::WHITE} else {Pixel::TRANSPARENT});
+                    for &(index,opacity) in stack {
+                        let tile=&plan.tiles[index];
+                        if let Some((ink,values,opaque))=tile.ink_plane(){
+                            for (dst,&a) in scratch.iter_mut().zip(values.iter()) {
+                                let src=ink.scaled(a);
+                                let src=if opaque {src.over(Pixel::WHITE)} else {src};
+                                *dst=src.scaled(opacity).over(*dst);
+                            }
+                        }else{
+                            let pixels=tile.pin_pixels(&cancel).map_err(composition::error)?;
+                            for (dst,&src) in scratch.iter_mut().zip(pixels.iter()){
+                                *dst=src.scaled(opacity).over(*dst);
+                            }
+                        }
+                    }
+                }
+                for dy in (0..64.min(h-y)).step_by(block as usize) {
+                    for dx in (0..64.min(w-x)).step_by(block as usize) {
+                        let nx=block.min(w-x-dx);
+                        let ny=block.min(h-y-dy);
+                        let weight=1./(nx*ny) as f32;
+                        let rgba=if let Some((ink,values,opaque))=&single {
+                            let mut sum=0.;
+                            for row in dy..dy+ny {
+                                let i=(row*64+dx) as usize;
+                                sum+=values[i..i+nx as usize].iter().sum::<f32>();
+                            }
+                            let src=ink.scaled(sum*weight);
+                            let src=if *opaque {src.over(Pixel::WHITE)} else {src};
+                            let src=src.scaled(stack[0].1);
+                            (if on_white {src.over(Pixel::WHITE)} else {src}).components()
+                        }else{
+                            let mut sum=[0f32;4];
+                            for row in dy..dy+ny {
+                                let i=(row*64+dx) as usize;
+                                for pixel in &scratch[i..i+nx as usize] {
+                                    let v=pixel.components();
+                                    for k in 0..4 {sum[k]+=v[k];}
+                                }
+                            }
+                            sum.map(|v|v*weight)
+                        };
+                        let alpha=rgba[3].clamp(0.,1.);
+                        let i=((dy/block*side+dx/block)*4) as usize;
+                        for k in 0..3 {
+                            let linear=rgba[k]/alpha.max(1e-12);
+                            pixels[i+k]=(lut[((linear*4096.+0.5) as usize).min(4096)]*alpha+0.5) as u8;
+                        }
+                        pixels[i+3]=(alpha*255.+0.5) as u8;
+                    }
+                }
+                }
+                Ok(())
+            };
+            std::thread::scope(|scope| -> Result<(),ApiError> {
+                let mut bands=reduced.chunks_mut(band*stride).enumerate();
+                let first=bands.next();
+                let mut jobs=Vec::new();
+                for (i,bytes) in bands {
+                    let f=&render;
+                    jobs.push(std::thread::Builder::new().spawn_scoped(scope,move || f(i*band,bytes)).map_err(|_|ApiError::internal())?);
+                }
+                if let Some((_,bytes))=first {render(0,bytes)?;}
+                for job in jobs {job.join().map_err(|_|ApiError::internal())??;}
+                Ok(())
+            })?;
+            for ((coord,_,ids),pixels) in dirty.into_iter().zip(reduced.chunks_exact(stride)) {
+                let x=coord.0*side;
+                let y=coord.1*side;
+                let n=(side.min(width-x)*4) as usize;
+                for row in 0..side.min(height-y) {
+                    let dst=(((y+row)*width+x)*4) as usize;
+                    let src=(row*side*4) as usize;
+                    cache.bytes[dst..dst+n].copy_from_slice(&pixels[src..src+n]);
+                }
+                cache.keys.insert(coord,ids);
+            }
+            service.publish_read(key,|| pointers::write_slice(output,&cache.bytes))
+        })
     })
+}
+
+/// # Safety
+/// The destination holds 64 aligned DisplayDab entries. The other outputs
+/// are separate writable slots, with five f32s for pigment and white flag.
+/// Release a non-null plane owner exactly once via dv_qt_release_plane.
+/// cbindgen:ignore
+#[cfg(target_endian = "little")]
+#[no_mangle]
+pub unsafe extern "C" fn dv_qt_tile_dabs(
+    core: *mut PaintCore, handle: *mut PaintSession, expected: *const PaintCompositionKey,
+    index: u32, dst: *mut paint_core::DisplayDab, count: *mut u32, version: *mut u64,
+    pigment: *mut f32, plane: *mut *const f32, owner: *mut *const std::ffi::c_void,
+) -> PaintStatus {
+    boundary(|| unsafe {
+        runtime::outside_callback()?;
+        pointers::write(count, 0)?;
+        pointers::write(version, 0)?;
+        pointers::write(plane, std::ptr::null())?;
+        pointers::write(owner, std::ptr::null())?;
+        pointers::valid_pointer(pigment)?;
+        pointers::valid_pointer(dst)?;
+        let key = key(expected)?;
+        let session = session(core, handle)?;
+        let service = session.composition();
+        let (lease, _) = service.get(key)?;
+        let tile = lease.plan.tiles.get(index as usize)
+            .ok_or_else(|| ApiError::invalid("tile index"))?;
+        let dabs = tile.display_dabs();
+        if dabs.len() > 64 { return Err(ApiError::internal()); }
+        let complete = dabs.first().is_some_and(|d| d.parent == 0 || d.parent == u64::MAX);
+        let compact = if complete { None } else { tile.ink_plane() };
+        service.publish_read(key, || {
+            std::ptr::copy_nonoverlapping(dabs.as_ptr(), dst, dabs.len());
+            *count = dabs.len() as u32;
+            *version = tile.display_version();
+            if let Some((ink, values, white)) = compact {
+                if values.len() != 4096 { return Err(ApiError::internal()); }
+                std::ptr::copy_nonoverlapping(ink.components().as_ptr(), pigment, 4);
+                *pigment.add(4) = if white { 1. } else { 0. };
+                *plane = values.as_ptr();
+                *owner = Arc::into_raw(values).cast();
+            }
+            Ok(())
+        })
+    })
+}
+
+/// # Safety
+/// Only pass a live owner returned by dv_qt_tile_dabs.
+/// cbindgen:ignore
+#[cfg(target_endian = "little")]
+#[no_mangle]
+pub unsafe extern "C" fn dv_qt_release_plane(owner: *const std::ffi::c_void) {
+    if !owner.is_null() {
+        unsafe { drop(Arc::from_raw(owner.cast::<Vec<f32>>())) };
+    }
 }
 
 // Private in-process Qt transport. The public copying ABI is unchanged.

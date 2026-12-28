@@ -178,8 +178,9 @@ public:
         budgetEdge=bestEdge;capacityPacket.reset();
         atlasCapacity=historyAtlasCapacity(packet);
         if(!reserveTargets(packet))return false;
-        atlas.reset(rhi->newTexture(QRhiTexture::RGBA32F,atlasSize(atlasCapacity)));
+        atlas.reset(rhi->newTexture(QRhiTexture::RGBA32F,atlasSize(atlasCapacity),1,QRhiTexture::RenderTarget));
         slotIds.resize(size_t(atlasCapacity));slotUse.resize(size_t(atlasCapacity));
+        slotVersions.resize(size_t(atlasCapacity));
         if(!atlas->create())return fail("CPU: composition atlas allocation");
         adjustmentLut.reset(rhi->newTexture(QRhiTexture::RGBA32F,{1024,5}));
         if(!adjustmentLut->create())return fail("CPU: adjustment LUT allocation");
@@ -406,7 +407,9 @@ private:
             if(shrink)atlasCapacity=needed;
             if(!reserveTargets(packet,needed))return false;
             passes.clear();completePasses=false;maps.clear();cache.clear();slotIds.assign(size_t(needed),0);slotUse.assign(size_t(needed),0);
-            atlas.reset(rhi->newTexture(QRhiTexture::RGBA32F,atlasSize(needed)));
+            inkTarget.reset();inkPass.reset();
+            versionSlots.clear();slotVersions.assign(size_t(needed),0);
+            atlas.reset(rhi->newTexture(QRhiTexture::RGBA32F,atlasSize(needed),1,QRhiTexture::RenderTarget));
             if(!atlas->create())return fail("CPU: composition atlas growth allocation");
             atlasCapacity=needed;
             // The display texture survives atlas growth. Paged workspaces
@@ -767,6 +770,58 @@ private:
         }
         return true;
     }
+    struct InkInstance {float rect[4],shape[4],pigment[4],bounds[4];};
+    static constexpr int inkChunk=16384;
+    bool initInk(){
+        if(!inkTarget){
+            inkTarget.reset(rhi->newTextureRenderTarget(QRhiTextureRenderTargetDescription(QRhiColorAttachment(atlas.get()))));
+            inkTarget->setFlags(QRhiTextureRenderTarget::PreserveColorContents);
+            inkPass.reset(inkTarget->newCompatibleRenderPassDescriptor());
+            inkTarget->setRenderPassDescriptor(inkPass.get());
+            if(!inkTarget->create())return false;
+        }
+        if(inkPipelines[1])return true;
+        QFile vs(":/composition/ink.vert.qsb"),fs(":/composition/ink.frag.qsb");
+        if(!vs.open(QIODevice::ReadOnly)||!fs.open(QIODevice::ReadOnly))return false;
+        const auto v=QShader::fromSerialized(vs.readAll()),f=QShader::fromSerialized(fs.readAll());
+        if(!v.isValid()||!f.isValid())return false;
+        inkCoverage.reset(rhi->newTexture(QRhiTexture::R32F,{512,512}));
+        if(!inkCoverage->create())return false;
+        inkBindings.reset(rhi->newShaderResourceBindings());
+        inkBindings->setBindings({QRhiShaderResourceBinding::sampledTexture(0,QRhiShaderResourceBinding::FragmentStage,inkCoverage.get(),sampler.get())});
+        inkVertices.reset(rhi->newBuffer(QRhiBuffer::Static,QRhiBuffer::VertexBuffer,inkChunk*sizeof(InkInstance)));
+        if(!inkBindings->create()||!inkVertices->create())return false;
+        QRhiVertexInputLayout layout;
+        layout.setBindings({QRhiVertexInputBinding(sizeof(InkInstance),QRhiVertexInputBinding::PerInstance)});
+        using A=QRhiVertexInputAttribute;
+        layout.setAttributes({A(0,0,A::Float4,0),A(0,1,A::Float4,16),A(0,2,A::Float4,32),A(0,3,A::Float4,48)});
+        for(int i=0;i<2;++i){
+            auto &p=inkPipelines[i];p.reset(rhi->newGraphicsPipeline());
+            p->setShaderStages({{QRhiShaderStage::Vertex,v},{QRhiShaderStage::Fragment,f}});
+            QRhiGraphicsPipeline::TargetBlend blend;blend.enable=i!=0;
+            p->setTargetBlends({blend});
+            p->setVertexInputLayout(layout);p->setShaderResourceBindings(inkBindings.get());
+            p->setRenderPassDescriptor(inkPass.get());
+            if(!p->create())return false;
+        }
+        return true;
+    }
+    void drawInk(QRhiCommandBuffer *cb,const std::vector<InkInstance> &instances,int mode){
+        for(size_t i=0;i<instances.size();i+=inkChunk){
+            const auto n=std::min<size_t>(inkChunk,instances.size()-i);
+            auto *updates=rhi->nextResourceUpdateBatch();
+            updates->uploadStaticBuffer(inkVertices.get(),0,int(n*sizeof(InkInstance)),instances.data()+i);
+            cb->beginPass(inkTarget.get(),Qt::transparent,{1,0},updates);
+            cb->setGraphicsPipeline(inkPipelines[mode].get());
+            const auto size=atlas->pixelSize();
+            cb->setViewport({0,0,float(size.width()),float(size.height())});
+            cb->setShaderResources(inkBindings.get());
+            const QRhiCommandBuffer::VertexInput input(inkVertices.get(),0);
+            cb->setVertexInput(0,1,&input);
+            cb->draw(6,quint32(n));
+            cb->endPass();
+        }
+    }
     bool prepare(QRhiResourceUpdateBatch *&batch,QRhiCommandBuffer *cb){
         InteractionTrace::Scope trace("composition.prepare");
         if(!prepareTargets() || !prepareFilters(batch))return false;
@@ -840,22 +895,96 @@ private:
             std::sort(candidates.begin(),candidates.end(),[&](int a,int b){return slotUse[size_t(a)]<slotUse[size_t(b)];});
         }
         size_t candidate=0;quint64 bytes=0,uploads=0;
+        std::vector<InkInstance> clears,stamps;
+        std::vector<std::pair<int,int>> planes;
+        const auto extent=atlas->pixelSize();
+        const int columns=extent.width()/64;
         const int frame=rhi->currentFrameSlot();
         if(frame<0 || frame>=staging.size())return fail("CPU: composition frame slot");
         if(!pageSourcesReady)staging[frame].clear();
         for(int i:needed){
             const auto id=packet->tiles[i].content_id;if(cache.contains(id))continue;
-            if(candidate>=candidates.size())return fail("CPU: composition cache full");
-            const int next=candidates[candidate++];slotUse[size_t(next)]=useClock;
+            const auto &log=packet->data[i]->dabs;
+            int next=-1,begin=-1;
+            // Never overwrite a version used by another layer or page in this pass.
+            for(int j=int(log.size())-1;j>=0;--j){
+                const int slot=versionSlots.value(log[j].parent,-1);
+                if(slot>=0 && slotUse[size_t(slot)]!=useClock){next=slot;begin=j;break;}
+            }
+            const bool continued=next>=0;
+            if(!continued){
+                while(candidate<candidates.size() && slotUse[size_t(candidates[candidate])]==useClock)++candidate;
+                if(candidate>=candidates.size())return fail("CPU: composition cache full");
+                next=candidates[candidate++];
+                if(!log.isEmpty() && (!log.front().parent || log.front().parent==~quint64(0)))begin=0;
+            }
+            slotUse[size_t(next)]=useClock;
             const auto previous=slotIds[size_t(next)];if(previous)cache.remove(previous);
             cache.insert(id,next);slotIds[size_t(next)]=id;
+            auto &version=slotVersions[size_t(next)];
+            if(version && versionSlots.value(version,-1)==next)versionSlots.remove(version);
+            version=packet->data[i]->displayVersion;
+            if(version)versionSlots.insert(version,next);
+            if(begin>=0){
+                const float dx=128.f/extent.width(),dy=-128.f/extent.height();
+                InkInstance inst{{-1.f+dx*(next%columns),1.f+dy*(next/columns),dx,dy},
+                    {0,0,0,1},{0,0,0,0},{0,0,64,64}};
+                if(!continued){
+                    if(log.front().parent)std::fill_n(inst.pigment,4,1.f);
+                    clears.push_back(inst);
+                }else ++counters->continuedTiles;
+                for(int j=begin;j<log.size();++j){
+                    std::copy_n(log[j].shape,4,inst.shape);
+                    std::copy_n(log[j].ink,4,inst.pigment);
+                    std::copy_n(log[j].bounds,4,inst.bounds);
+                    stamps.push_back(inst);
+                }
+                ++counters->replayTiles;
+                continue;
+            }
+            if(packet->data[i]->plane){
+                planes.emplace_back(i,next);
+                staging[frame].append(packet->data[i]);
+                continue;
+            }
+            if(packet->data[i]->bytes.size()!=65536)return fail("CPU: missing brush tile recovery data");
             QRhiTextureSubresourceUploadDescription upload(packet->data[i]->bytes);upload.setDestinationTopLeft({(next%(atlas->pixelSize().width()/64))*64,(next/(atlas->pixelSize().width()/64))*64});upload.setSourceSize({64,64});
             batch->uploadTexture(atlas.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,upload)}));
             staging[frame].append(packet->data[i]);++uploads;bytes+=65536;
             // Bound each driver upload submission, including the first dense frame.
             if(uploads%128==0){cb->resourceUpdate(batch);batch=rhi->nextResourceUpdateBatch();}
         }
-        if(uploads)counters->lastUploadNs=InteractionTrace::now();
+        if(!stamps.empty() || !planes.empty()){
+            if(!initInk())return fail("CPU: brush atlas pipeline");
+            cb->resourceUpdate(batch);batch=rhi->nextResourceUpdateBatch();
+            drawInk(cb,clears,0);drawInk(cb,stamps,1);
+            std::vector<InkInstance> quads;
+            for(size_t start=0;start<planes.size();start+=64){
+                auto *updates=rhi->nextResourceUpdateBatch();
+                quads.clear();
+                for(size_t j=start;j<std::min(planes.size(),start+64);++j){
+                    const auto [index,slot]=planes[j];
+                    const auto &src=*packet->data[index];
+                    const int x=int(j%8)*64,y=int(j%64/8)*64;
+                    auto bytesView=QByteArray::fromRawData(reinterpret_cast<const char*>(src.plane),16384);
+                    QRhiTextureSubresourceUploadDescription upload(bytesView);
+                    upload.setDestinationTopLeft({x,y});upload.setSourceSize({64,64});
+                    updates->uploadTexture(inkCoverage.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,upload)}));
+                    const float dx=128.f/extent.width(),dy=-128.f/extent.height();
+                    InkInstance q{{-1.f+dx*(slot%columns),1.f+dy*(slot/columns),dx,dy},
+                        {float(x),float(y),-1.f,src.pigment[4]},{},{0,0,64,64}};
+                    std::copy_n(src.pigment,4,q.pigment);
+                    quads.push_back(q);
+                }
+                cb->resourceUpdate(updates);
+                drawInk(cb,quads,0);
+            }
+            counters->planeTiles.fetch_add(planes.size());
+            bytes+=planes.size()*(16384+sizeof(InkInstance));
+            counters->replayDabs.fetch_add(stamps.size());
+            bytes+=(clears.size()+stamps.size())*sizeof(InkInstance);
+        }
+        if(bytes)counters->lastUploadNs=InteractionTrace::now();
         counters->uploads.fetch_add(uploads);counters->uploadBytes.fetch_add(bytes);
         maps.resize(size_t(packet->nodes.size()));
         QSet<int> referenced;
@@ -1187,6 +1316,12 @@ private:
     std::array<std::vector<std::vector<PageMap>>,8> retiredMaps;
     std::unique_ptr<QRhiSampler> sampler;
     std::unique_ptr<QRhiTexture> atlas,axisX,axisY,adjustmentLut,selectionTexture;
+    std::unique_ptr<QRhiRenderPassDescriptor> inkPass;
+    std::unique_ptr<QRhiTextureRenderTarget> inkTarget;
+    std::unique_ptr<QRhiTexture> inkCoverage;
+    std::unique_ptr<QRhiShaderResourceBindings> inkBindings;
+    std::unique_ptr<QRhiBuffer> inkVertices;
+    std::array<std::unique_ptr<QRhiGraphicsPipeline>,2> inkPipelines;
     QByteArray uploadedSelection;
     std::array<Target,2> linear;
     std::vector<Target> groupTargets;
@@ -1201,6 +1336,9 @@ private:
     std::array<std::unique_ptr<QRhiRenderPassDescriptor>,2> pipelinePasses;
     std::array<std::unique_ptr<QRhiGraphicsPipeline>,4> pipelines;
     QHash<quint64,int> cache;
+    // The engine's immutable tile IDs and the display plan's lease IDs are independent.
+    QHash<quint64,int> versionSlots;
+    std::vector<quint64> slotVersions;
     int atlasCapacity=32;
     mutable CompositionPacketPtr capacityPacket;
     mutable int capacityValue=32,capacityTotal=0;

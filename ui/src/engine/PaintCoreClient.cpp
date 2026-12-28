@@ -1961,6 +1961,30 @@ static QRectF partBounds(const CompositionPacket &packet,int index){
         const auto &tile=packet.tiles[i];
         const QRect rect(tile.tile_x*64,tile.tile_y*64,64,64);
         if(bounds.contains(rect))continue;
+        if(packet.data[i]->bytes.isEmpty()){
+            if(const auto *a=packet.data[i]->plane){
+                if(packet.data[i]->pigment[4]>0)bounds|=rect;
+                else for(int j=0;j<4096;++j)if(a[j]*packet.data[i]->pigment[3]>0)
+                    bounds|=QRect(rect.x()+j%64,rect.y()+j/64,1,1);
+                continue;
+            }
+            const auto &dabs=packet.data[i]->dabs;
+            if(dabs.first().parent==~quint64(0)){bounds|=rect;continue;}
+            // An opaque source-over dab can add coverage but never remove it.
+            for(const auto &d:dabs){
+                if(d.shape[3]<=0)continue;
+                for(int y=int(d.bounds[1]);y<int(d.bounds[3]);++y){
+                    for(int x=int(d.bounds[0]);x<int(d.bounds[2]);++x){
+                        const float dx=x+.5f-d.shape[0],dy=y+.5f-d.shape[1];
+                        float g=1.f-(dx*dx+dy*dy)*d.shape[2];
+                        for(int k=0;k<6;++k)g*=g;
+                        if(g*d.shape[3]>0)bounds|=QRect(rect.x()+x,rect.y()+y,1,1);
+                    }
+                }
+                if(bounds.contains(rect))break;
+            }
+            continue;
+        }
         const auto *pixels=reinterpret_cast<const float*>(packet.data[i]->bytes.constData());
         for(int j=0;j<4096;++j)if(pixels[4*j+3]>0)
             bounds|=QRect(rect.x()+j%64,rect.y()+j/64,1,1);
@@ -2679,7 +2703,8 @@ bool PaintCoreClient::beginStroke(const InputSample &s) {
     m_strokeSecondImageEligible=!m_eraser && (!m_smudgeTool || m_smudgeFingerPainting) && s.tool!=PAINT_TOOL_ERASER && capturedDual.value("enabled").toBool();
     m_strokeColor = m_smudgeTool && !m_smudgeFingerPainting ? QColor() : m_color;
     const auto air= m_brushLibrary->airbrush();
-    m_airbrushEnabled=air.value("enabled").toBool() && !m_smudgeTool;
+    m_airbrushEnabled=air.value("enabled").toBool() && !m_smudgeTool
+        && !m_brushLibrary->wetMix().value("enabled").toBool();
     m_airbrushIntervalNs=quint64(qMax(1,qRound(air.value("intervalMs",50).toDouble()*1000000.)));
     m_airbrushSample=s;m_airbrushTimestamp=s.timestamp;
     if(m_airbrushEnabled){m_airbrushTimer->setInterval(qMax(1,qRound(air.value("intervalMs",50).toDouble())));m_airbrushTimer->start();}else m_airbrushTimer->stop();
@@ -2696,7 +2721,8 @@ void PaintCoreClient::strokeTo(const InputSample &s) {
 void PaintCoreClient::airbrushTick() {
     if(!m_drawing || m_dropStroke || m_liquifyActive || !m_airbrushEnabled)return;
     InputSample sample=m_airbrushSample;
-    const quint64 next=m_airbrushTimestamp+m_airbrushIntervalNs;
+    // A delayed timer can fire after a newer movement sample.
+    const quint64 next=std::max<quint64>(sample.timestamp,m_airbrushTimestamp+m_airbrushIntervalNs);
     sample.timestamp=next;
     if(submit(AirbrushTick,sample))m_airbrushTimestamp=next;else m_dropStroke=true;
 }

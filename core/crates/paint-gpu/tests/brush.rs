@@ -1,6 +1,78 @@
 use paint_core::*;
 use paint_gpu::Gpu;
 use std::sync::Arc;
+
+#[test]
+fn mixed_soft_airbrush_tiles() {
+    if paint_gpu::hardware().is_empty() {
+        return;
+    }
+    let gpu = Arc::new(Gpu::open("auto").unwrap());
+    for white in [false, true] {
+        let mut reference = Vec::new();
+        for (accelerated, limit) in [(false, 4096), (true, 4096), (true, 8192)] {
+            let mut doc = Document::with_options(2049, 257, DocumentOptions {
+                max_resident_tiles: limit,
+                ..Default::default()
+            }).unwrap();
+            if white {
+                doc.initialize_white_background().unwrap();
+            }
+            if accelerated {
+                doc.set_compute_executor(gpu.clone()).unwrap();
+            }
+            for (x, rgb) in [
+                (200., [0.8, 0.2, 0.1, 1.]),
+                (1210., [0.1, 0.4, 0.9, 1.]),
+                (700., [0.2, 0.9, 0.3, 1.]),
+            ] {
+                let mut pt = InputPoint::new(x, 120., 1.);
+                doc.begin_brush_stroke(
+                    BrushDefinition {
+                        brush: Brush {
+                            radius: 1000.,
+                            color: Pixel::from_straight(rgb).unwrap(),
+                            ..Default::default()
+                        },
+                        tip: BrushTip {
+                            pressure_size: false,
+                            pressure_flow: false,
+                            hardness: 0.,
+                            ..Default::default()
+                        },
+                        airbrush: Airbrush::new(true, 50.).unwrap(),
+                        ..Default::default()
+                    },
+                    pt,
+                ).unwrap();
+                pt.timestamp_ns = 60_000_000;
+                doc.airbrush_tick(pt).unwrap();
+                pt.timestamp_ns += 60_000_000;
+                doc.airbrush_tick(pt).unwrap();
+                pt.x += 610.;
+                pt.timestamp_ns += 60_000_000;
+                doc.stroke_to(pt).unwrap();
+                pt.timestamp_ns += 60_000_000;
+                doc.airbrush_tick(pt).unwrap();
+                doc.end_stroke().unwrap();
+            }
+            let sample = |d: &Document| (0..2049)
+                .flat_map(|x| d.pixel(x, x % 257).components()).collect::<Vec<_>>();
+            let result = sample(&doc);
+            assert!(doc.undo().unwrap());
+            assert_ne!(sample(&doc), result);
+            assert!(doc.redo().unwrap());
+            assert_eq!(sample(&doc), result);
+            if accelerated {
+                for (a, b) in result.iter().zip(&reference) {
+                    assert!((a - b).abs() < 0.0001, "{a} vs {b}");
+                }
+            } else {
+                reference = result;
+            }
+        }
+    }
+}
 #[test]
 fn raster_tools() {
     if paint_gpu::hardware().is_empty() {
@@ -319,6 +391,7 @@ fn textured_soft_tool_timing() {
             advance(&mut doc, InputPoint::new(4444. + step_px, 3333., 1.));
             let elapsed = start.elapsed();
             let initial_uploads = gpu.material_uploads();
+            let warm_batches = gpu.brush_stats().0;
             let mut times = Vec::new();
             let steps = if std::env::var_os("DV_LONG").is_some() {
                 48
@@ -382,7 +455,18 @@ fn textured_soft_tool_timing() {
                     .fold(0f32, f32::max);
                 eprintln!("max deviation {error}");
                 assert!(error < 0.0001, "{mode:?} deviation {error}");
-                if !wet { assert!(gpu.brush_stats().1 > 0); }
+                if !wet {
+                    let (batches, reused) = gpu.brush_stats();
+                    if mode == BrushMode::Paint && std::env::var_os("DV_SOFT").is_some()
+                        && std::env::var_os("DV_TEST_IMAGE_TIP").is_none() && std::env::var_os("DV_CHALK").is_none() && radius == 1000. && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+                    {
+                        // Plain soft strokes start on resident scalar planes.
+                        assert_eq!(warm_batches, 0);
+                        assert_eq!(batches, warm_batches);
+                    } else {
+                        assert!(reused > 0);
+                    }
+                }
             }
             eprintln!("{mode:?} cpu={reference} down={down:?} elapsed={elapsed:?} avg={avg:?} read={read_time:?} cache={:?}",gpu.brush_stats());
         }

@@ -398,6 +398,12 @@ impl Session {
                     service_after_batch = true;
                     let moving = matches!(command.operation, Operation::Move(..));
                     engine.receive(command);
+                    // Give an incoming sample one page of processing immediately.
+                    // Otherwise a nonempty mailbox can defer every Move until
+                    // the service tick, even while the worker has time to draw.
+                    if moving && engine.active_input.is_some_and(|a| !a.finish) {
+                        engine.resume_input();
+                    }
                     // Expensive dabs can keep the FIFO nonempty for an entire
                     // stroke. Publish complete pages even during a burst.
                     if moving && engine.dirty && Instant::now() >= engine.next_service {

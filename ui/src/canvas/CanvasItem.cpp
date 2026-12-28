@@ -21,6 +21,7 @@
 #include <cmath>
 #ifdef Q_OS_WIN
 #include <QtCore/qt_windows.h>
+#include "RawMouseQueue.h"
 #endif
 
 namespace {
@@ -60,6 +61,9 @@ Qt::KeyboardModifiers shortcutModifiersFromSystem() {
 }
 
 CanvasItem::CanvasItem(QQuickItem *parent) : QQuickItem(parent) {
+#ifdef Q_OS_WIN
+    if(qEnvironmentVariableIntValue("DV_RAW_MOUSE")==1)RawMouseQueue::instance();
+#endif
     connect(CompositionNode::budgetNotifier(),&CompositionBudgetNotifier::resourcesReleased,this,[this]{
         if(m_compositionFailed && m_compositionFailureReason.contains("process/in-flight"))refresh();
     });
@@ -80,6 +84,11 @@ CanvasItem::CanvasItem(QQuickItem *parent) : QQuickItem(parent) {
     m_pickRetry.setInterval(2);
     m_pickRetry.setTimerType(Qt::PreciseTimer);
     connect(&m_pickRetry,&QTimer::timeout,this,&CanvasItem::refreshPendingSample);
+    m_mousePoseDeadline.setSingleShot(true);
+    m_mousePoseDeadline.setInterval(16);
+    connect(&m_mousePoseDeadline,&QTimer::timeout,this,[this]{
+        if(m_mousePosePending)refreshBrushCursor();
+    });
     m_poseRetry.setInterval(16);connect(&m_poseRetry,&QTimer::timeout,this,&CanvasItem::refreshBrushCursor);
     m_shortcutStateTimer.setInterval(16);
     connect(&m_shortcutStateTimer,&QTimer::timeout,this,&CanvasItem::refreshShortcutCursor);
@@ -95,9 +104,15 @@ CanvasItem::CanvasItem(QQuickItem *parent) : QQuickItem(parent) {
         cancelLayerMove("move.cancel.windowChanged");stopNavigation();
         setTabletWindowCursor(false);
         if (m_observedWindow) { m_observedWindow->removeEventFilter(this); disconnect(m_observedWindow, nullptr, this, nullptr); }
+        m_mousePosePending=false;
         m_observedWindow = window;
         resetCompositionDevice();
         if (window) {
+            // GUI thread, before scene graph sync. Keep every paint sample
+            // but evaluate the cursor and its QML bindings once per frame.
+            connect(window,&QQuickWindow::afterAnimating,this,[this]{
+                if(m_mousePosePending)refreshBrushCursor();
+            });
             connect(window, &QQuickWindow::screenChanged, this, &CanvasItem::observeScreen);
             connect(window,&QQuickWindow::sceneGraphInitialized,this,[this]{emit gpuDisplayChanged();refresh();},Qt::QueuedConnection);
             connect(window,&QQuickWindow::sceneGraphInvalidated,this,[this]{
@@ -290,6 +305,8 @@ InputSample CanvasItem::tabletSample(QTabletEvent *e,QPointF local) const {
     const auto cap=e->pointingDevice()->capabilities();if(cap.testFlag(QInputDevice::Capability::Pressure))s.capabilities|=1;else s.pressure=1;if(cap.testFlag(QInputDevice::Capability::XTilt)||cap.testFlag(QInputDevice::Capability::YTilt))s.capabilities|=2;if(cap.testFlag(QInputDevice::Capability::Rotation))s.capabilities|=4;if(cap.testFlag(QInputDevice::Capability::TangentialPressure))s.capabilities|=8;return s;
 }
 void CanvasItem::refreshBrushCursor() {
+    m_mousePosePending=false;
+    m_mousePoseDeadline.stop();
 #ifdef Q_OS_WIN
     // Also resync after a change made in a popup or another window.
     m_capsLock=(GetKeyState(VK_CAPITAL)&1)!=0;
@@ -538,6 +555,7 @@ bool CanvasItem::gpuDisplay() const {
 QVariantMap CanvasItem::compositionStatistics()const{
     const auto &c=*m_compositionCounters;
     return {{"currentEpoch",m_compositionEpoch},{"retries",m_compositionRetries},{"failed",m_compositionFailed},{"adjustmentUpdates",c.adjustmentUpdates.load()},{"uploads",c.uploads.load()},{"uploadBytes",c.uploadBytes.load()},{"passes",c.passes.load()},
+        {"replayTiles",c.replayTiles.load()},{"continuedTiles",c.continuedTiles.load()},{"replayDabs",c.replayDabs.load()},{"planeTiles",c.planeTiles.load()},
         {"adoptions",c.adoptions.load()},{"revision",c.revision.load()},{"epoch",c.epoch.load()},
         {"request",c.request.load()},{"textureBytes",c.textureBytes.load()},{"failures",c.failures.load()},
         {"processReservedPayloadBytes",CompositionNode::reservedPayloadBytes()},
@@ -972,6 +990,26 @@ void CanvasItem::finishGuided() {
     m_snapping = false;
 }
 
+#ifdef Q_OS_WIN
+void CanvasItem::drainMouse(bool finish){
+    if(!m_rawId)return;
+    auto batch=RawMouseQueue::instance().take(m_rawId,finish);
+    if(finish || batch.lost)m_rawId=0;
+    if(!m_client || !m_client->drawing() || !window() || m_tablet || !m_stroke){
+        m_rawId=0;return;
+    }
+    m_rawReports+=batch.reports;
+    if(batch.points.empty())return;
+    batch.simplify();
+    POINT origin{};
+    if(!ClientToScreen(reinterpret_cast<HWND>(window()->winId()),&origin)){m_rawId=0;return;}
+    for(const auto &pt:batch.points){
+        const auto local=mapFromScene(QPointF(pt.x()-origin.x,pt.y()-origin.y)/window()->devicePixelRatio());
+        moveGuided(mouseSample(local,Qt::LeftButton));
+        ++m_rawPoints;
+    }
+}
+#endif
 void CanvasItem::mousePressEvent(QMouseEvent *e) {
     if (!m_interactive || !m_client || e->source() != Qt::MouseEventNotSynthesized) { e->ignore(); return; }
     syncShortcutModifiers(e->modifiers()|shortcutModifiersFromSystem(),false);
@@ -1003,6 +1041,14 @@ void CanvasItem::mousePressEvent(QMouseEvent *e) {
         if(!m_stroke || !m_client->drawing()) {
             if(m_client->drawing())m_client->endStroke();
             m_stroke=beginGuided(mouseSample(e->position(),e->buttons()),e->modifiers().testFlag(Qt::ControlModifier));
+#ifdef Q_OS_WIN
+            m_rawId=0;m_rawReports=m_rawPoints=0;
+            if(m_stroke && !m_snapping && !m_client->liquifyActive() && qEnvironmentVariableIntValue("DV_RAW_MOUSE")==1){
+                QPointer<CanvasItem> self=this;
+                m_rawId=RawMouseQueue::instance().claim(quint32(e->timestamp()),[self]{if(self)self->drainMouse(false);});
+                drainMouse(false);
+            }
+#endif
         }
     }
     e->setAccepted(m_stroke || m_client->drawing());
@@ -1013,7 +1059,25 @@ void CanvasItem::mouseDoubleClickEvent(QMouseEvent *e) {
 }
 void CanvasItem::mouseMoveEvent(QMouseEvent *e) {
     if(m_tablet){e->accept();return;}
-    m_cursorInside=contains(e->position());m_cursorPosition=e->position();setCursorSample(mouseSample(e->position(),e->buttons()),e->pointingDevice(),e->type()==QEvent::MouseButtonPress);refreshBrushCursor();
+    const auto sample=mouseSample(e->position(),e->buttons());
+    m_cursorInside=contains(e->position());
+    m_cursorPosition=e->position();
+    if(m_client && m_client->drawing() && !m_panning && !m_moving && !m_picking && !m_selecting){
+        m_stroke=true;
+#ifdef Q_OS_WIN
+        if(!m_rawId)
+#endif
+        moveGuided(sample);
+        setCursorSample(sample,e->pointingDevice());
+        if(window()){
+            // Piggyback on paint frames; avoid a swap request per mouse move.
+            if(!m_mousePosePending){m_mousePosePending=true;m_mousePoseDeadline.start();}
+        }else refreshBrushCursor();
+        e->accept();
+        return;
+    }
+    setCursorSample(sample,e->pointingDevice());
+    refreshBrushCursor();
     if (m_panning) { movePan(e->position()); }
     else if(m_moving)updateLayerMove(e->position());
     else if(m_picking && !m_tablet) updatePicking(e->position());
@@ -1022,6 +1086,9 @@ void CanvasItem::mouseMoveEvent(QMouseEvent *e) {
     e->accept();
 }
 void CanvasItem::mouseReleaseEvent(QMouseEvent *e) {
+#ifdef Q_OS_WIN
+    drainMouse(true);
+#endif
     if(!m_tablet){m_cursorPosition=e->position();setCursorSample(mouseSample(e->position(),e->buttons()),e->pointingDevice());}
     if(m_picking && !m_tablet && e->button()==Qt::LeftButton){updatePicking(e->position());endPicking(false);e->accept();return;}
     if(!m_panning && m_selecting && !m_tablet) finishSelection(e->position(),e->modifiers());
@@ -1030,6 +1097,9 @@ void CanvasItem::mouseReleaseEvent(QMouseEvent *e) {
     if(m_panning)endPan();refreshBrushCursor(); e->accept();
 }
 void CanvasItem::mouseUngrabEvent() {
+#ifdef Q_OS_WIN
+    m_rawId=0;
+#endif
     cancelLayerMove("move.cancel.Ungrab");
     if(m_panning || m_stroke)stopNavigation();
     endPicking();

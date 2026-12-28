@@ -120,7 +120,7 @@ if(Qt6_VERSION VERSION_GREATER_EQUAL 6.6)
     target_compile_definitions(drawverse_ui PRIVATE DRAWVERSE_HAS_COMPOSITION_RHI)
     target_link_libraries(drawverse_ui PRIVATE Qt6::GuiPrivate)
     qt_add_shaders(drawverse_ui composition_shaders PREFIX "/composition" BASE "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-        ${_drawverse_move_shader_options} GLSL "300es,330" FILES shaders/composition.vert shaders/composition.frag shaders/composition_transform.vert)
+        ${_drawverse_move_shader_options} GLSL "300es,330" FILES shaders/composition.vert shaders/composition.frag shaders/composition_transform.vert shaders/ink.vert shaders/ink.frag)
     qt_add_shaders(drawverse_ui composition_precise_shaders PREFIX "/composition" BASE "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
         ${_drawverse_move_shader_options} NOGLSL NOMSL HLSL "50" FILES shaders/composition_precise.frag shaders/composition_warp.frag)
     if(WIN32 AND DRAWVERSE_PRECOMPILE_MOVE_SHADERS)

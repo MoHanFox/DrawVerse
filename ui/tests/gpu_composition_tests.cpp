@@ -1,4 +1,5 @@
 #include "platform/UiResources.h"
+#include "brushes/BrushLibrary.h"
 #include "canvas/CanvasItem.h"
 #include "canvas/CanvasPresentationObservation.h"
 #include "canvas/CompositionNode.h"
@@ -97,6 +98,56 @@ class GpuCompositionTests final : public QObject {
     Q_OBJECT
 private slots:
     void initTestCase(){initializeDrawVerseUiResources();qputenv("DRAWVERSE_GPU_COMPOSITION","1");qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");}
+    void residentInk_data(){
+        QTest::addColumn<bool>("white");
+        QTest::newRow("white")<<true;
+        QTest::newRow("transparent")<<false;
+    }
+    void residentInk(){
+        QFETCH(bool,white);
+        qunsetenv("DRAWVERSE_CPU_DISPLAY_REFERENCE");
+        qputenv("DV_VERIFY_GPU_INK","1");
+        auto restore=qScopeGuard([]{qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");qunsetenv("DV_VERIFY_GPU_INK");});
+        QTemporaryDir temp;PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        if(white)client.newDocument(384,256);else client.newTransparentDocument(384,256);
+        QTRY_VERIFY(client.documentWidth()==384 && !client.layerEditBusy());
+        QQuickWindow window;window.resize(512,384);
+        auto *canvas=new CanvasItem(window.contentItem());canvas->setSize({512,384});
+        const auto readback=std::make_shared<CompositionReadback>();canvas->observeCompositionReadback(readback);
+        canvas->setClient(&client);window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));
+        canvas->actualSize();
+        client.setBrushRadius(1000);client.setBrushSpacing(.14);client.brushLibrary()->setHardness(0);
+        client.inspectCompute();
+        QTRY_VERIFY_WITH_TIMEOUT(!client.computeDevice().isEmpty() && !client.computeBusy(),10000);
+        QTRY_VERIFY(client.compositionPacket());
+        for(auto color:{QColor("#1976bc"),QColor("#eb7930")}){
+            client.setBrushColor(color);
+            const auto depth=client.undoDepth();
+            InputSample point;point.position={20,83};point.pressure=1;point.tool=PAINT_TOOL_MOUSE;
+            QVERIFY(client.beginStroke(point));
+            point.position={360,128};point.timestamp=80000000;
+            client.strokeTo(point);client.endStroke();
+            QTRY_COMPARE(client.undoDepth(),depth+1);
+            QTRY_VERIFY_WITH_TIMEOUT(client.compositionPacket() && client.compositionPacket()->info.key.revision==client.revision() &&
+                canvas->compositionStatistics()["nodeRevision"].toULongLong()==client.revision(),10000);
+        }
+        const auto packet=client.compositionPacket();
+        for(auto &tile:packet->data)QCOMPARE(tile->bytes.size(),65536);
+        QVERIFY(!packet->data.empty());
+        QVERIFY(!packet->data.front()->dabs.empty());
+        QVERIFY(canvas->compositionStatistics()["replayTiles"].toULongLong()>0);
+        QVERIFY(canvas->compositionStatistics()["continuedTiles"].toULongLong()>0);
+        readback->request(*packet);window.update();
+        QTRY_VERIFY_WITH_TIMEOUT((window.update(),readback->completed.load()==2),10000);
+        std::lock_guard lock(readback->mutex);
+        QCOMPARE(readback->linear.size(),384*256*16);
+        for(int y=0;y<256;++y)for(int x=0;x<384;++x){
+            Pixel actual{};std::memcpy(actual.data(),readback->linear.constData()+(y*384+x)*16,16);
+            auto expected=reference(*packet,x,y);
+            for(int c=0;c<4;++c)QVERIFY(std::abs(actual[c]-expected[c])<2e-5);
+        }
+    }
     void documentPixels_data(){
         QTest::addColumn<bool>("white");QTest::addColumn<bool>("mask");QTest::addColumn<double>("zoom");QTest::addColumn<int>("lod");QTest::addColumn<int>("side");
         QTest::newRow("transparent-normal")<<false<<false<<1.<<0<<130;

@@ -188,6 +188,8 @@ include!("tests/mod_cases.rs");
 
 #[derive(Debug)]
 struct Stroke {
+    // Reuse full-colour output allocations only within this stroke.
+    rgba_scratch: std::sync::Mutex<Vec<Vec<Pixel>>>,
     tip_direction_anchor: InputPoint,
     tip_direction: Option<f64>,
     initial_direction: Option<f64>,
@@ -1201,6 +1203,7 @@ impl Document {
         let initial_shape = program.shape_jitter.sample(random_serial, 0, 0);
         let primary_step = program.step(brush);
         let mut stroke = Stroke {
+            rgba_scratch: Default::default(),
             layer: self.active_layer,
             brush,
             program,
@@ -2913,6 +2916,7 @@ impl Document {
                         wet_color.map_or(ink, |transform| transform.apply(ink))
                     };
                     let changed = self.paint_round_tiles(
+                        &mut stroke.rgba_scratch,
                         &mut stroke.before, &mut stroke.coverage, index, (x0, y0, x1, y1),
                         stroke.color_sample, erase, false, flow,
                         (!wet_smudge).then_some((pressure, stroke.brush.opacity)),
@@ -2995,6 +2999,7 @@ impl Document {
                 } else {
                     stroke.first_dab = false;
                     return self.paint_round_tiles(
+                        &mut stroke.rgba_scratch,
                         &mut stroke.before,
                         &mut stroke.coverage,
                         index,

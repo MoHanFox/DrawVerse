@@ -1,6 +1,8 @@
 #include "CompositionPacket.h"
 #include <QElapsedTimer>
 #if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+extern "C" PaintStatus dv_qt_tile_dabs(PaintCore*,PaintSession*,const PaintCompositionKey*,uint32_t,DisplayDab*,uint32_t*,quint64*,float*,const float**,const void**);
+extern "C" void dv_qt_release_plane(const void*);
 extern "C" PaintStatus dv_qt_ink_preview(PaintCore*,PaintSession*,const PaintCompositionKey*,uint32_t,uint8_t*,uint64_t);
 extern "C" PaintStatus dv_qt_pin_tile(PaintCore*,PaintSession*,const PaintCompositionKey*,uint32_t,const uint8_t**,const void**);
 extern "C" void dv_qt_release_tile(const void*);
@@ -27,6 +29,7 @@ std::shared_ptr<CompositionTransform> CompositionTransform::allocate(){
 CompositionTileData::~CompositionTileData(){
 #if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
     if(pixelOwner)dv_qt_release_tile(pixelOwner);
+    if(planeOwner)dv_qt_release_plane(planeOwner);
 #endif
     sourceBytes.fetch_sub(65536);
 }
@@ -174,14 +177,13 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         if(m_cache.size()>std::max<qsizetype>(2048,qsizetype(info.tile_count)*3)){
             for(auto it=m_cache.begin();it!=m_cache.end();)if(it.value().expired())it=m_cache.erase(it);else ++it;
         }
-        if((state.stroke_active || m_reduced) && m_packet->lod>=2 && info.node_count==1 && info.tile_count &&
+        if(qEnvironmentVariableIsSet("DV_CPU_INK_PREVIEW") && (state.stroke_active || m_reduced) && m_packet->lod>=2 && info.node_count && info.tile_count &&
            !qEnvironmentVariableIsSet("DRAWVERSE_CPU_DISPLAY_REFERENCE") &&
            !(info.required_features & PAINT_COMPOSITION_ADVANCED)){
-            const auto &n=m_packet->nodes.first();
             const int block=1<<m_packet->lod;
             const int w=(info.document_width+block-1)/block,h=(info.document_height+block-1)/block;
-            if(n.kind==PAINT_COMPOSITION_RASTER && n.visible && !n.reserved && n.opacity==1 && n.fill==1 &&
-               n.mask_index==UINT32_MAX && !n.offset_x && !n.offset_y && quint64(w)*h<=4194304){
+            // The Rust preview validates the entire immutable stack before compositing.
+            if(quint64(w)*h<=4194304){
                 QImage image(w,h,QImage::Format_RGBA8888_Premultiplied);
                 if(!image.isNull() && dv_qt_ink_preview(core,session,&info.key,block,image.bits(),image.sizeInBytes())==PAINT_OK){
                     m_ink={std::move(image),info.key.document_generation,info.key.revision,block};
@@ -207,6 +209,11 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         if(!m_ink.image.isNull()){fallback.clear();return {};}
     }
     QElapsedTimer elapsed;elapsed.start();int reads=0;
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+    const bool replay=!qEnvironmentVariableIsSet("DV_CPU_INK_PREVIEW") &&
+        !qEnvironmentVariableIsSet("DRAWVERSE_CPU_DISPLAY_REFERENCE");
+    const bool verify=qEnvironmentVariableIsSet("DV_VERIFY_GPU_INK");
+#endif
     while(m_packet->data.size()<m_packet->tiles.size()){
         const auto index=m_packet->data.size();const auto identity=m_packet->tiles[index].content_id;
         const auto &tile=m_packet->tiles.at(index);
@@ -219,11 +226,22 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
             if(!mutableData){m_recent.clear();mutableData=CompositionTileData::allocate();}
             if(!mutableData)return abandon(PAINT_LIMIT_EXCEEDED);
 #if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
-            const uint8_t *pixels=nullptr;
-            const auto status=dv_qt_pin_tile(core,session,&m_packet->info.key,quint32(index),&pixels,&mutableData->pixelOwner);
-            if(status!=PAINT_OK)return abandon(status);
-            // CompositionNode retains the owning tile in its per-frame staging list.
-            mutableData->bytes=QByteArray::fromRawData(reinterpret_cast<const char*>(pixels),65536);
+            if(replay){
+                DisplayDab log[64];uint32_t count=0;
+                const auto result=dv_qt_tile_dabs(core,session,&m_packet->info.key,quint32(index),log,&count,
+                    &mutableData->displayVersion,mutableData->pigment,&mutableData->plane,&mutableData->planeOwner);
+                if(result!=PAINT_OK)return abandon(result);
+                if(count)mutableData->dabs=QVector<DisplayDab>(log,log+count);
+            }
+            const auto &log=mutableData->dabs;
+            // A complete log can rebuild an evicted slot without mapping RGBA.
+            const bool complete=!log.isEmpty() && (!log.first().parent || log.first().parent==~quint64(0));
+            if(verify || (!complete && !mutableData->plane)){
+                const uint8_t *pixels=nullptr;
+                const auto status=dv_qt_pin_tile(core,session,&m_packet->info.key,quint32(index),&pixels,&mutableData->pixelOwner);
+                if(status!=PAINT_OK)return abandon(status);
+                mutableData->bytes=QByteArray::fromRawData(reinterpret_cast<const char*>(pixels),65536);
+            }
 #else
             uint64_t required=0;
             const auto status=paint_session_read_composition_tile(core,session,&m_packet->info.key,quint32(index),
@@ -231,11 +249,11 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
             if(status!=PAINT_OK)return abandon(status);
             if(required!=65536)return abandon(PAINT_INTERNAL_ERROR);
 #endif
-            ++m_packet->transportReadTiles;
+            if(!mutableData->bytes.isEmpty()){++m_packet->transportReadTiles;++reads;}
             data=std::move(mutableData);
             // Keep weak identities for both bounded plans while reading a replacement.
             if(m_cache.size()>=CompositionBudget::maxTiles*2)m_cache.erase(m_cache.begin());
-            m_cache.insert(identity,data);++reads;
+            m_cache.insert(identity,data);
         }
         m_packet->data.append(std::move(data));
         if((!state.stroke_active && reads>=128) || elapsed.elapsed()>=4)return {};

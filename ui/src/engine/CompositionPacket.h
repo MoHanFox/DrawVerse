@@ -41,7 +41,17 @@ inline bool compositionDisplayRequested(){
 }
 
 // Immutable CPU transport only. No QObject, document mutation, or GPU handle.
+struct DisplayDab {
+    quint64 parent;
+    float shape[4],ink[4],bounds[4];
+};
+static_assert(sizeof(DisplayDab)==56);
 struct CompositionTileData {
+    quint64 displayVersion=0;
+    QVector<DisplayDab> dabs;
+    float pigment[5]{};
+    const float *plane=nullptr;
+    const void *planeOwner=nullptr;
     QByteArray bytes;
     const void *pixelOwner=nullptr;
     CompositionTileData()=default;
@@ -148,6 +158,7 @@ private:
     int received=0;
 };
 struct CompositionCounters {
+    std::atomic<quint64> replayTiles{0},continuedTiles{0},replayDabs{0},planeTiles{0};
     std::atomic<quint64> uploads{0},uploadBytes{0},passes{0},adoptions{0},revision{0},epoch{0},request{0},textureBytes{0};
     std::atomic<int> failures{0};
     std::atomic<int> testReadbacks{0};

@@ -23,6 +23,7 @@ pub(crate) fn round_coverage(dx: f64, dy: f64, (core, width): (f64, f64)) -> f32
 }
 
 struct RenderedTile {
+    base: Option<Arc<Box<[Pixel]>>>,
     on_white: bool,
     ids: Option<[u64; 2]>,
     alpha: Option<Vec<f32>>,
@@ -38,6 +39,7 @@ impl Document {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn paint_round_tiles(
         &mut self,
+        scratch: &mut std::sync::Mutex<Vec<Vec<Pixel>>>,
         before: &mut BTreeMap<TileCoord, Option<Arc<Tile>>>,
         coverage: &mut BTreeMap<TileCoord, Arc<Tile>>,
         index: usize,
@@ -58,10 +60,23 @@ impl Document {
             .map_or(1, usize::from)
             .min(16);
         let mut tile_count = self.tile_count();
+        // A plain Gaussian can blend directly into resident scalar planes.
+        // Keep the GPU for textured tips and pressure ledgers.
+        let local = device_stamp.as_ref().is_some_and(|s| !erase && cap.is_none() && color.alpha() == 1. && wet_ink.is_none()
+            && s.profile[0] == 0. && s.profile[1] >= 128. && s.image[0] == 0
+            && s.period[0] == 0 && s.darken.is_none() && s.paired.is_none()
+            && s.tip_burn.is_none() && workers >= 4);
         let mut coords = (y0.div_euclid(64)..=(y1 - 1).div_euclid(64))
             .flat_map(|ty| (x0.div_euclid(64)..=(x1 - 1).div_euclid(64)).map(move |tx| (tx, ty)));
+        // Boundary tiles can contain both implicit white and transparent pixels.
+        // Isolate them so a single partial row cannot invalidate a whole page.
+        let white = self.layers[index].white;
+        let mut edges = Vec::new();
+        // At most 64 MiB, or one eighth of a small document's tile budget.
+        let reuse_limit = (self.options.max_resident_tiles / 8).min(1024);
+        let mut page_size = if local { (workers * 256).min(4096) } else { 512 };
         loop {
-            let page: Vec<_> = coords
+            let mut page: Vec<_> = coords
                 .by_ref()
                 .filter(|&(tx, ty)| {
                     if !permanent_erase || self.layers[index].white != (0, 0) {
@@ -71,10 +86,24 @@ impl Document {
                     self.layers[index].tiles.contains_key(&coord)
                         || (cap.is_some() && before.get(&coord).is_some_and(Option::is_some))
                 })
-                .take(512)
+                .take(page_size)
                 .collect();
-            if page.is_empty() {
-                break;
+            if device_stamp.is_some() && white != (0, 0) {
+                page.retain(|&(x, y)| {
+                    let partial = x * 64 < i64::from(white.0) && y * 64 < i64::from(white.1)
+                        && ((x + 1) * 64 > i64::from(white.0) || (y + 1) * 64 > i64::from(white.1));
+                    if partial {
+                        edges.push((x, y));
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+            let boundary = page.is_empty();
+            if boundary {
+                if edges.is_empty() { break; }
+                page = edges.split_off(edges.len().saturating_sub(512));
             }
             let layer = &self.layers[index];
             let render = |chunk: &[(i64, i64)]| -> Result<Vec<RenderedTile>> {
@@ -83,6 +112,72 @@ impl Document {
                     let coord = TileCoord::from_signed(tx as i32, ty as i32);
                     let (ox, oy) = (tx * 64, ty * 64);
                     let current = layer.tiles.get(&coord);
+                    // Select storage per tile. Only a tile containing other ink
+                    // needs four channels, even when it shares a page with blank tiles.
+                    if local && !boundary {
+                        let stamp = device_stamp.as_ref().unwrap();
+                        let on_white = ox < i64::from(white.0) && oy < i64::from(white.1);
+                        let plane = current.and_then(|t| t.ink_plane());
+                        let scalar = current.is_none() || plane.as_ref()
+                            .is_some_and(|(ink, _, white)| *ink == color && *white == on_white);
+                        // Accumulate source-over opacity while the ink stays constant.
+                        // Under a small paging budget avoid pinning additional bases.
+                        let defer = !scalar && reuse_limit == 1024;
+                        let (mut alpha, base) = if defer {
+                            let tile = current.unwrap();
+                            if let Some((a, base)) = tile.coat_for(color) {
+                                (Some(a.as_ref().clone()), Some(base))
+                            } else {
+                                (Some(vec![0.;4096]), Some(tile.try_pixels()?))
+                            }
+                        } else {
+                            (scalar.then(|| plane.as_ref()
+                                .map_or_else(|| vec![0.;4096], |(_, a, _)| a.as_ref().clone())), None)
+                        };
+                        let src = if alpha.is_some() { None } else { Some(current.unwrap().try_pixels()?) };
+                        let full = ox >= x0 && ox + 64 <= x1 && oy >= y0 && oy + 64 <= y1;
+                        let mut pixels = src.as_ref().map(|p| {
+                            let recycled = scratch.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                            let mut out = recycled.unwrap_or_else(|| vec![Pixel::TRANSPARENT; 4096]);
+                            if !full { out.copy_from_slice(p); }
+                            out
+                        });
+                        let width = stamp.profile[1];
+                        let inv = 1. / (64. * width * width);
+                        let left = (x0 - ox).max(0) as usize;
+                        let right = (x1 - ox).min(64) as usize;
+                        let ink = color.components();
+                        let mut weights = [0f32; 64];
+                        for row in (y0 - oy).max(0)..(y1 - oy).min(64) {
+                            let dy = (oy + row) as f32 + 0.5 - stamp.center[1];
+                            for (i, a) in weights[left..right].iter_mut().enumerate() {
+                                let dx = (ox as usize + left + i) as f32 + 0.5 - stamp.center[0];
+                                let mut g = 1. - (dx * dx + dy * dy) * inv;
+                                for _ in 0..6 { g *= g; }
+                                *a = g * stamp.flow;
+                            }
+                            let start = row as usize * 64;
+                            let range = start + left..start + right;
+                            if let Some(values) = alpha.as_mut() {
+                                for (v, &a) in values[range].iter_mut().zip(&weights[left..right]) {
+                                    *v = a + *v * (1. - a);
+                                }
+                            } else if let (Some(values), Some(base)) = (pixels.as_mut(), &src) {
+                                for ((v, old), &a) in values[range.clone()].iter_mut()
+                                    .zip(&base[range]).zip(&weights[left..right]) {
+                                    let old = old.components();
+                                    *v = Pixel::from_device(std::array::from_fn(|k|
+                                        ink[k] * a + old[k] * (1. - a)));
+                                }
+                            }
+                        }
+                        if let (Some(old), Some(new)) = (&plane, &alpha) {
+                            if scalar && old.1.as_ref() == new { continue; }
+                        }
+                        out.push(RenderedTile { coord, on_white, alpha, pixels, base,
+                            ids: None, amounts: None, ledger: None });
+                        continue;
+                    }
                     let original = if cap.is_some() {
                         before.get(&coord).map_or(current, Option::as_ref)
                     } else {
@@ -150,6 +245,7 @@ impl Document {
                                 }
                             }
                             out.push(RenderedTile {
+                                base: None,
                                 on_white: false,
                                 ids: None,
                                 alpha: None,
@@ -236,6 +332,7 @@ impl Document {
                         }
                     }
                     out.push(RenderedTile {
+                        base: None,
                         on_white: false,
                         ids: None,
                         alpha: None,
@@ -247,15 +344,21 @@ impl Document {
                 }
                 Ok(out)
             };
-            let device = device_stamp.as_ref().and_then(|stamp| {
+            let device = device_stamp.as_ref().filter(|_| !local).and_then(|stamp| {
                 let mut sources = Vec::with_capacity(page.len());
                 let mut tiles = Vec::with_capacity(page.len());
                 let mut implicit_white = false;
                 for &(tx, ty) in &page {
                     let coord = TileCoord::from_signed(tx as i32, ty as i32);
                     let now = layer.tiles.get(&coord);
-                    let base = before.get(&coord).map_or(now, Option::as_ref);
-                    let src = [now, base, coverage.get(&coord)];
+                    // Uncapped strokes accumulate directly over current ink. Neither
+                    // history nor pressure ledger participates in this dispatch.
+                    let (base, ledger) = if cap.is_some() {
+                        (before.get(&coord).map_or(now, Option::as_ref), coverage.get(&coord))
+                    } else {
+                        (now, None)
+                    };
+                    let src = [now, base, ledger];
                     let mut versions = src.map(|t| t.map_or(0, |a| a.id));
                     if (now.is_none() || base.is_none())
                         && tx * 64 < i64::from(layer.white.0)
@@ -278,12 +381,15 @@ impl Document {
                 let mut stamp = *stamp;
                 // A uniform white base needs only the ink contribution. Pin the
                 // scalar planes until any GPU cache misses have been resolved.
-                let coats = if implicit_white && !erase && color.alpha() == 1.
+                // After the first pass every tile can be explicit. Reuse the
+                // coat even across strokes of the same colour in that case.
+                let coats = if !erase && color.alpha() == 1.
+                    && layer.white != (0, 0)
                     && page.iter().all(|&(x, y)| (x + 1) * 64 <= i64::from(layer.white.0)
                         && (y + 1) * 64 <= i64::from(layer.white.1))
                 {
                     sources.iter().map(|src| {
-                        if src[1].is_some() { return None; }
+                        if cap.is_some() && src[1].is_some() { return None; }
                         match src[0] {
                             Some(tile) => tile.white_coat(color).map(Some),
                             None => Some(None),
@@ -320,21 +426,34 @@ impl Document {
                         }
                     }
                 }
-                let output = self.compute.stamp(&stamp, &tiles, &|i, k| {
+                let fetch = |i:usize, k:usize| {
                     if k == 0 {
                         if let Some(values) = coats.as_ref().and_then(|v| v[i].as_ref()) {
                             return Some(values.iter().map(|&a| [0., 0., 0., a]).collect());
                         }
                     }
+                    // Cache misses in scalar slots need alpha only. Expanding
+                    // the tile here would also discard the live preview plane.
+                    if stamp.compact {
+                        if let Some((ink, values, false)) = sources[i][k]?.ink_plane() {
+                            let alpha = ink.alpha();
+                            return Some(values.iter().map(|&a| [0., 0., 0., alpha * a]).collect());
+                        }
+                    }
                     let pin = sources[i][k]?.try_pixels().ok()?;
                     Some(pin.iter().map(|v| v.components()).collect())
-                })?;
+                };
+                let mut output = Vec::with_capacity(tiles.len());
+                for (n,chunk) in tiles.chunks(512).enumerate() {
+                    output.extend(self.compute.stamp(&stamp,chunk,&|i,k|fetch(n*512+i,k))?);
+                }
                 if output.len() != tiles.len() {
                     return None;
                 }
                 let mut rendered = Vec::with_capacity(page.len());
                 for (t, r) in tiles.into_iter().zip(output) {
                     rendered.push(RenderedTile {
+                        base: None,
                         on_white,
                         ids: Some(t.next),
                         coord: TileCoord::from_signed(t.xy[0] as i32, t.xy[1] as i32),
@@ -376,6 +495,7 @@ impl Document {
                 })?
             };
             for RenderedTile {
+                base,
                 on_white,
                 ids,
                 coord,
@@ -413,14 +533,44 @@ impl Document {
                     tile_count += usize::from(current.is_none());
                     before.entry(coord).or_insert_with(|| current.cloned());
                     let id = ids.map_or_else(Tile::reserve_id, |v| v[0]);
-                    let tile = Arc::new(match alpha {
+                    let rgba = alpha.is_none();
+                    let mut tile = match alpha {
+                        Some(values) if base.is_some() => Tile::coated(id, color, values, base.unwrap()),
                         Some(values) => {
                             Tile::ink_tile(id, if erase { Pixel::WHITE } else { color }, values, on_white)
                         }
                         None => Tile::with_id(pixels.expect("pixels"), id)?,
-                    });
+                    };
+                    if local && !boundary {
+                        let s = device_stamp.as_ref().unwrap();
+                        let x = coord.x * 64;
+                        let y = coord.y * 64;
+                        let implicit = if on_white { u64::MAX } else { 0 };
+                        tile.record_display_dab(current, crate::DisplayDab {
+                            parent: current.map_or(implicit, |t| t.id),
+                            shape: [s.center[0] - x as f32, s.center[1] - y as f32,
+                                1. / (64. * s.profile[1] * s.profile[1]), s.flow],
+                            ink: color.components(),
+                            bounds: [s.bounds[0].saturating_sub(x) as f32,
+                                s.bounds[1].saturating_sub(y) as f32,
+                                (s.bounds[2]-x).min(64) as f32, (s.bounds[3]-y).min(64) as f32],
+                        });
+                    }
+                    let tile = Arc::new(tile);
                     self.pool.attach(&tile)?;
-                    self.layers[index].tiles.insert(coord, tile);
+                    let previous = self.layers[index].tiles.insert(coord, tile);
+                    if local && !boundary && rgba && reuse_limit > 0 {
+                        page_size = reuse_limit.max(256);
+                        // History and display snapshots retain their own references.
+                        // Only reclaim when both the tile and its pixels are exclusive.
+                        if let Some(mut old) = previous.and_then(|t| Arc::try_unwrap(t).ok()) {
+                            let state = old.state.get_mut().unwrap_or_else(|e| e.into_inner());
+                            if let Some(data) = state.resident.take().and_then(|p| Arc::try_unwrap(p).ok()) {
+                                let buffers = scratch.get_mut().unwrap_or_else(|e| e.into_inner());
+                                if buffers.len() < reuse_limit { buffers.push(data.into_vec()); }
+                            }
+                        }
+                    }
                     self.dirty_tile(coord);
                     changed = true;
                 }

@@ -116,7 +116,7 @@ impl PagePool {
                 state.backing = None;
             }
             state.pool = Arc::downgrade(self);
-            state.resident.is_some() || state.compact.is_some()
+            state.is_resident()
         };
         {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());

@@ -120,8 +120,8 @@ ColumnLayout {
     readonly property var dynamicsSources:["all","speed","tangent","distance","tilt","rotation","direction"]
     function dynamicsSourceIndex(value){const index=root.dynamicsSources.indexOf(value);return index<0?0:index}
     function setDynamicsSource(target,index){return root.library.setDynamicsSource(target,root.dynamicsSources[index])}
-    readonly property var categories: ["笔尖形状","形状动态","散布","纹理","双重笔刷","颜色动态","传递","光标与预览","来源与兼容","平滑","湿混与载色","起收笔","整笔描边"]
-    readonly property var categoryIcons: ["brush","pressure","scatter","texture","layers","color","settings","eye","page","liquify","smudge","taper","strokeOutline"]
+    readonly property var categories: ["笔尖形状","形状动态","散布","纹理","双重笔刷","颜色动态","传递","光标与预览","来源与兼容","平滑","湿混与载色","起收笔","整笔描边","喷枪"]
+    readonly property var categoryIcons: ["brush","pressure","scatter","texture","layers","color","settings","eye","page","liquify","smudge","taper","strokeOutline","airbrush"]
     readonly property bool compact: width < 258
     readonly property bool railVisible: width >= 162
     property var scrollOffsets: ({})
@@ -537,11 +537,22 @@ CompactComboBox {objectName:"settingsDualMode";Layout.fillWidth:true;readonly pr
                     SpeedCurveEditor {library:root.library;target:"size";prefix:"fadeSize";caption:"尺寸渐隐曲线";curveHelp:"横轴为渐隐进度，纵轴为尺寸比例；Ctrl点击节点切换直线/曲线。";minimumHelp:"最低尺寸比例。";nodeModes:root.library.fadeDynamics.size.nodeModes || [];smooth:root.library.fadeDynamics.size.interpolation==="smooth-pchip-v1";curve:root.library.fadeSizeCurve;minimum:root.library.fadeSizeMinimum;setControl:function(points,minimum,modes){return root.setFadeControl("size",points,minimum,modes)};resetControl:function(){return root.resetFadeControl("size")}}
                     SpeedCurveEditor {library:root.library;target:"flow";prefix:"fadeFlow";caption:"流量渐隐曲线";curveHelp:"横轴为渐隐进度，纵轴为流量比例；Ctrl点击节点切换直线/曲线。";minimumHelp:"最低流量比例。";nodeModes:root.library.fadeDynamics.flow.nodeModes || [];smooth:root.library.fadeDynamics.flow.interpolation==="smooth-pchip-v1";curve:root.library.fadeFlowCurve;minimum:root.library.fadeFlowMinimum;setControl:function(points,minimum,modes){return root.setFadeControl("flow",points,minimum,modes)};resetControl:function(){return root.resetFadeControl("flow")}}
                     SpeedCurveEditor {library:root.library;target:"opacity";prefix:"fadeOpacity";caption:"不透明度渐隐曲线";curveHelp:"横轴为渐隐进度，纵轴为整笔不透明度比例；Ctrl点击节点切换直线/曲线。";minimumHelp:"最低不透明度比例。";nodeModes:root.library.fadeDynamics.opacity.nodeModes || [];smooth:root.library.fadeDynamics.opacity.interpolation==="smooth-pchip-v1";curve:root.library.fadeOpacityCurve;minimum:root.library.fadeOpacityMinimum;setControl:function(points,minimum,modes){return root.setFadeControl("opacity",points,minimum,modes)};resetControl:function(){return root.resetFadeControl("opacity")}}
-                    CompactCheckBox {objectName:"settingsAirbrushEnabled";text:"喷枪";checked:root.library.airbrush.enabled;font.pixelSize:10;onToggled:root.setAirbrushField("enabled",checked);tooltip:"按住不动时按固定时间间隔持续沉积颜色；用于画笔和橡皮，涂抹与湿混不启用。"}
+                }
+                }
+                Loader {objectName:"brushSettingsCategory:13";Layout.fillWidth:true;Layout.minimumWidth:0;active:root.category===13;visible:active
+                    sourceComponent:ColumnLayout {
+                    spacing:10
+                    CompactCheckBox {objectName:"settingsAirbrushEnabled";text:"启用喷枪";checked:root.library.airbrush.enabled;font.pixelSize:10;onToggled:root.setAirbrushField("enabled",checked);tooltip:"按住不动时按固定时间间隔持续沉积颜色；用于画笔和橡皮，涂抹与湿混不启用。"}
                     RowLayout {Layout.fillWidth:true;visible:root.library.airbrush.enabled
-                        Label {id:intervalCaption; text:"间隔";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
+                        Label {id:intervalCaption; text:"喷涂间隔";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
                         CompactSpinBox {scrubLabel: intervalCaption; objectName:"settingsAirbrushInterval";from:1;to:1000;editable:true;implicitWidth:70;implicitHeight:20;value:Math.round(root.library.airbrush.intervalMs);onValueModified:root.setAirbrushField("intervalMs",value);tooltip:"同一位置两次自动沉积之间的时间，单位毫秒。"}
                         Label {text:"ms";color:Theme.muted;font.pixelSize:9}
+                    }
+                    Label {
+                        Layout.fillWidth:true
+                        wrapMode:Text.Wrap
+                        color:Theme.muted
+                        text:root.library.wetMix.enabled ? "湿混合开启时，喷枪暂停生效。" : "按住不动时持续喷涂。间隔越短，颜色累积越快。适用于画笔和橡皮。"
                     }
                 }
                 }

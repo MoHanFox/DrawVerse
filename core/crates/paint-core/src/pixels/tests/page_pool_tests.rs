@@ -10,6 +10,25 @@ fn tile(value: f32) -> Arc<Tile> {
     )
 }
 #[test]
+fn mixed_coat_survives_eviction_and_reload() {
+    let pool = PagePool::new(1, 65552 * 4);
+    let background = tile(0.3);
+    pool.attach(&background).unwrap();
+    let ink = Pixel::from_straight([0.2, 0.9, 0.7, 1.]).unwrap();
+    let coat = Arc::new(Tile::coated(
+        Tile::reserve_id(), ink, vec![0.4; 4096], background.try_pixels().unwrap(),
+    ));
+    let expected = ink.scaled(0.4).over(background.pixel(0, 0));
+    assert_eq!(coat.pixel(12, 53), expected);
+    pool.attach(&coat).unwrap();
+    let other = tile(0.6);
+    pool.attach(&other).unwrap();
+    pool.trim().unwrap();
+    assert!(coat.state.lock().unwrap().backing.is_some());
+    assert_eq!(coat.try_pixels().unwrap()[53 * 64 + 12], expected);
+    assert_eq!(background.pixel(0, 0).components()[0], 0.3);
+}
+#[test]
 fn pins_are_not_evicted_and_scratch_lives_until_last_snapshot_tile() {
     let pool = PagePool::new(1, 65552);
     let a = tile(0.3);

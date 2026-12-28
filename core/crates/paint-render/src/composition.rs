@@ -185,6 +185,12 @@ pub struct SourceTile {
     tile: Arc<Tile>,
 }
 impl SourceTile {
+    pub fn display_version(&self) -> u64 {
+        self.tile.display_version()
+    }
+    pub fn display_dabs(&self) -> &[paint_core::DisplayDab] {
+        self.tile.display_dabs()
+    }
     pub fn ink_plane(&self) -> Option<(paint_core::Pixel, Arc<Vec<f32>>, bool)> {
         self.tile.ink_plane()
     }
