@@ -14,16 +14,16 @@ ColumnLayout {
     property int panelInset: 0
     component FilterMenu: GlassMenu {
         id:menu
-        title:"创建滤镜图层"
+        title:Theme.t("创建滤镜图层")
         property bool clipToTarget:false
         function create(kind){
             PaintClient.filterEditorRequested(kind,clipToTarget?root.control.id:0,0,{})
         }
-        GlassMenuItem {text:"曲线";onTriggered:menu.create(0)}
-        GlassMenuItem {text:"色阶";onTriggered:menu.create(1)}
+        GlassMenuItem {text:Theme.t("曲线");onTriggered:menu.create(0)}
+        GlassMenuItem {text:Theme.t("色阶");onTriggered:menu.create(1)}
         GlassMenuItem {text:"色相 / 饱和度 / 明度";onTriggered:menu.create(2)}
-        GlassMenuItem {text:"色彩平衡";onTriggered:menu.create(11)}
-        GlassMenuItem {text:"黑白";onTriggered:menu.create(12)}
+        GlassMenuItem {text:Theme.t("色彩平衡");onTriggered:menu.create(11)}
+        GlassMenuItem {text:Theme.t("黑白");onTriggered:menu.create(12)}
     }
     component PanelRule: Rectangle {
         Layout.fillWidth: true
@@ -142,7 +142,7 @@ ColumnLayout {
         id: search
         objectName: "layerSearch"
         Layout.fillWidth: true
-        placeholderText: "搜索图层名称"
+        placeholderText: Theme.t("搜索图层名称")
         rowCount: layerRows.count
         onAccepted: root.finishSearch(false)
         Keys.onEscapePressed: event=>{root.finishSearch(true);event.accepted=true}
@@ -155,15 +155,15 @@ ColumnLayout {
             Layout.fillWidth: true; Layout.minimumWidth: 48; implicitHeight: 20
             enabled: root.unlocked
             readonly property var regularModes: blending.regularModes
-            model:root.control.group?["穿透"].concat(regularModes):regularModes
+            model:root.control.group?[Theme.t("穿透")].concat(regularModes):regularModes
             currentIndex: root.control.group?(root.control.blendMode===27?0:root.control.blendMode+1):root.control.blendMode
             function modeAt(index) {return root.control.group?(index===0?27:index-1):index}
             onOptionHovered:index=>{if(index>=0)PaintClient.previewLayerBlend(root.control.id,modeAt(index));else PaintClient.clearLayerBlendPreview()}
             onMenuClosed:PaintClient.clearLayerBlendPreview()
             onActivated:index=>{PaintClient.clearLayerBlendPreview();PaintClient.setLayerBlend(root.control.id,modeAt(index))}
-            ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: root.control.group?"组设为穿透时，组内混合模式可以影响组外下方图层；其他模式隔离合成。":"图层混合模式"
+            ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: root.control.group?"组设为穿透时，组内混合模式可以影响组外下方图层；其他模式隔离合成。":Theme.t("图层混合模式")
         }
-        Label { text: "不透明度"; color: Theme.muted; font.pixelSize:Theme.controlSize }
+        Label { text: Theme.t("不透明度"); color: Theme.muted; font.pixelSize:Theme.controlSize }
         LayerPercent {
             objectName: "layerOpacity"; Layout.preferredWidth: 58
             fraction: root.control.opacity; enabled: root.unlocked
@@ -172,17 +172,17 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth: true; spacing: 3
-        Label { text: "锁定："; color: Theme.muted; font.pixelSize:Theme.controlSize }
+        Label { text: Theme.t("锁定："); color: Theme.muted; font.pixelSize:Theme.controlSize }
         LayerLock { objectName: "lockTransparency"; kind: 1; selected: (root.control.locks & 1)!==0; enabled: root.editable && !root.parentLocked && !root.control.group; onClicked: PaintClient.setLayerLocks(root.control.id,root.control.locks ^ 1) }
         LayerLock { objectName: "lockPosition"; kind: 2; selected: (root.control.locks & 2)!==0; enabled: root.editable && !root.parentLocked; onClicked: PaintClient.setLayerLocks(root.control.id,root.control.locks ^ 2) }
         LayerLock { objectName: "lockAll"; kind: 4; selected: (root.control.locks & 4)!==0; enabled: root.editable && !root.parentLocked; onClicked: PaintClient.setLayerLocks(root.control.id,root.control.locks ^ 4) }
         Item { Layout.fillWidth: true }
-        Label { text: "填充"; color: Theme.muted; font.pixelSize:Theme.controlSize }
+        Label { text: Theme.t("填充"); color: Theme.muted; font.pixelSize:Theme.controlSize }
         LayerPercent { objectName: "layerFill"; Layout.preferredWidth: 58; enabled: root.unlocked; fraction: root.control.fill; onCommitted: fraction => PaintClient.setLayerFill(root.control.id,fraction) }
     }
     RowLayout {
         visible:root.selected.mask;Layout.fillWidth:true
-        Label {text:"密度";color:Theme.muted;font.pixelSize:10}
+        Label {text:Theme.t("密度");color:Theme.muted;font.pixelSize:10}
         LayerPercent {objectName:"maskDensity";Layout.preferredWidth:73;fraction:root.selected.opacity;enabled:root.unlocked;onCommitted:fraction=>PaintClient.setLayerProperties(root.selected.id,root.selected.visible,fraction)}
     }
     PanelRule { Layout.topMargin: 2 }
@@ -244,7 +244,7 @@ ColumnLayout {
             enabled:root.draggingLayer
             onWheel:function(event){const step=event.pixelDelta.y!==0?event.pixelDelta.y:event.angleDelta.y*.5;layerList.contentY=Math.max(0,Math.min(Math.max(0,layerList.contentHeight-layerList.height),layerList.contentY-step));event.accepted=true}
         }
-        Label {objectName:"layerSearchEmpty";anchors.centerIn:parent;visible:search.text.trim().length>0 && layerList.count===0;text:"没有匹配的图层";color:Theme.muted;font.pixelSize:10}
+        Label {objectName:"layerSearchEmpty";anchors.centerIn:parent;visible:search.text.trim().length>0 && layerList.count===0;text:Theme.t("没有匹配的图层");color:Theme.muted;font.pixelSize:10}
         currentIndex: {
             const rows=layerList.visibleRows
             for(let i=0;i<rows.length;i++)if(rows[i].id===root.control.id)return i
@@ -348,7 +348,7 @@ ColumnLayout {
                             enabled: root.editable; padding: 0
                             background: Rectangle {color:eyeButton.hovered ? Theme.hover : "transparent"}
                             onClicked: PaintClient.setLayerProperties(row.modelData.id,!row.modelData.visible,row.modelData.opacity)
-                            ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: row.modelData.visible ? "隐藏图层" : "显示图层"
+                            ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: row.modelData.visible ? Theme.t("隐藏图层") : Theme.t("显示图层")
                             contentItem: Item {
                                 Icon {anchors.centerIn:parent;width:14;height:14;name:"layerEye";visible:row.modelData.visible;color:Theme.text}
                                 Rectangle {anchors.centerIn:parent;width:11;height:11;visible:!row.modelData.visible;color:"transparent";border.color:Theme.controlEdge;radius:1}
@@ -459,23 +459,23 @@ ColumnLayout {
         Layout.leftMargin:-root.panelInset;Layout.rightMargin:-root.panelInset;Layout.bottomMargin:-root.spacing
         keys:["application/x-drawverse-layer"];enabled:root.editable
         Rectangle {anchors.fill:parent;color:parent.containsDrag?Theme.selected:Theme.listBase;border.color:parent.containsDrag?Theme.accent:"transparent"}
-        Label {anchors.centerIn:parent;text:parent.containsDrag?"移出到顶层底部":"";color:Theme.text;font.pixelSize:10}
+        Label {anchors.centerIn:parent;text:parent.containsDrag?Theme.t("移出到顶层底部"):"";color:Theme.text;font.pixelSize:10}
         onDropped:d=>{if(root.dropToRoot(d.getDataAsString("application/x-drawverse-layer")))d.acceptProposedAction()}
     }
     PanelRule { color: Theme.input }
     RowLayout {
-        Label { text: root.layerIndex.rows.length+" 图层"; font.pixelSize:Theme.controlSize; color: Theme.muted; Layout.fillWidth: true }
+        Label { text: root.layerIndex.rows.length+Theme.t(" 图层"); font.pixelSize:Theme.controlSize; color: Theme.muted; Layout.fillWidth: true }
         IconButton {
-            objectName:"addFilterLayer";glyph:"filterLayer";tooltip:"创建滤镜图层"
+            objectName:"addFilterLayer";glyph:"filterLayer";tooltip:Theme.t("创建滤镜图层")
             implicitHeight:20;implicitWidth:26;padding:2;enabled:root.editable
             onClicked:topFilters.popup()
             FilterMenu {id:topFilters;objectName:"topFilterMenu"}
         }
-        IconButton { objectName:"addLayerMask";glyph:"mask";tooltip:"添加白色蒙版";implicitHeight:20;padding:2.5;implicitWidth:26;enabled:root.unlocked && !root.selected.mask && !PaintClient.layers.some(function(l){return l.mask && l.parent===root.selected.id});onClicked:PaintClient.addMask(root.selected.id);ToolTip.delay:1000;ToolTip.visible:hovered;ToolTip.text:"添加白色蒙版（黑隐藏，白显示）" }
-        IconButton { objectName: "groupLayer"; glyph: "layerFolder"; tooltip: "新建图层组"; implicitHeight: 20; padding: 2.5; implicitWidth: 26; enabled: root.unlocked && !root.selected.mask; onClicked: PaintClient.groupSelectedLayers("组 "+(PaintClient.layers.filter(function(layer) { return layer.group }).length+1)); ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: "将所选图层或组放入新组" }
-        IconButton { objectName: "layerGroupMenu"; glyph: "menu"; tooltip: "图层菜单"; implicitWidth: 26; implicitHeight: 20; padding: 2.5; enabled: root.unlocked; onClicked: groupMenu.popup() }
-        IconButton { glyph: "layerAdd"; tooltip: "新建图层"; implicitWidth: 26; implicitHeight: 20; padding: 2.5; enabled: root.editable; objectName:"addDefaultLayer";onClicked: PaintClient.addDefaultLayer(); ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: "新建图层" }
-        IconButton { objectName: "deleteLayer"; glyph: "trash"; tooltip: "删除图层"; implicitHeight: 20; padding: 2.5; enabled: root.unlocked && PaintClient.layers.length>0; onClicked: PaintClient.requestSelectedLayerRemoval() }
+        IconButton { objectName:"addLayerMask";glyph:"mask";tooltip:Theme.t("添加白色蒙版");implicitHeight:20;padding:2.5;implicitWidth:26;enabled:root.unlocked && !root.selected.mask && !PaintClient.layers.some(function(l){return l.mask && l.parent===root.selected.id});onClicked:PaintClient.addMask(root.selected.id);ToolTip.delay:1000;ToolTip.visible:hovered;ToolTip.text:"添加白色蒙版（黑隐藏，白显示）" }
+        IconButton { objectName: "groupLayer"; glyph: "layerFolder"; tooltip: Theme.t("新建图层组"); implicitHeight: 20; padding: 2.5; implicitWidth: 26; enabled: root.unlocked && !root.selected.mask; onClicked: PaintClient.groupSelectedLayers(Theme.t("组 ")+(PaintClient.layers.filter(function(layer) { return layer.group }).length+1)); ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: "将所选图层或组放入新组" }
+        IconButton { objectName: "layerGroupMenu"; glyph: "menu"; tooltip: Theme.t("图层菜单"); implicitWidth: 26; implicitHeight: 20; padding: 2.5; enabled: root.unlocked; onClicked: groupMenu.popup() }
+        IconButton { glyph: "layerAdd"; tooltip: Theme.t("新建图层"); implicitWidth: 26; implicitHeight: 20; padding: 2.5; enabled: root.editable; objectName:"addDefaultLayer";onClicked: PaintClient.addDefaultLayer(); ToolTip.delay:1000;ToolTip.visible: hovered; ToolTip.text: Theme.t("新建图层") }
+        IconButton { objectName: "deleteLayer"; glyph: "trash"; tooltip: Theme.t("删除图层"); implicitHeight: 20; padding: 2.5; enabled: root.unlocked && PaintClient.layers.length>0; onClicked: PaintClient.requestSelectedLayerRemoval() }
     }
     BlendingWindow {id:blending;transientParent:root.Window.window}
     GlassMenu {
@@ -484,39 +484,39 @@ ColumnLayout {
             visible:!!root.selected.lettering?.perspective
             height:visible ? implicitHeight : 0
             enabled:!!root.canvasView?.assist?.canManage
-            text:"重新设置透视辅助"; icon.name:"settings"
+            text:Theme.t("重新设置透视辅助"); icon.name:"settings"
             onTriggered:root.canvasView.assist.manage()
         }
         GlassMenuItem {
             visible:!!root.selected.lettering?.perspective
             height:visible ? implicitHeight : 0
             enabled:!!root.canvasView?.assist?.canManage
-            text:"使用参考系"; checked:!!root.selected.lettering?.reference
+            text:Theme.t("使用参考系"); checked:!!root.selected.lettering?.reference
             onTriggered:root.canvasView.assist.toggleReference()
         }
-        GlassMenuItem {objectName:"contextBlending";text:"混合设置…";shortcutLabel:ShortcutSettings.bindings.blending;enabled:root.unlocked;onTriggered:blending.openFor(root.control)}
+        GlassMenuItem {objectName:"contextBlending";text:Theme.t("混合设置…");shortcutLabel:ShortcutSettings.bindings.blending;enabled:root.unlocked;onTriggered:blending.openFor(root.control)}
         MenuRule {}
         GlassMenuItem {objectName:"contextMergeLayers";text:PaintClient.mergeLayersText;enabled:PaintClient.canMergeLayers;onTriggered:PaintClient.mergeSelectedLayers()}
         MenuRule {}
-        GlassMenuItem {objectName:"contextClipLayers";text:root.control.clipped?"释放剪切蒙版":"创建剪切蒙版";enabled:root.unlocked && root.canClip(root.control);onTriggered:PaintClient.toggleActiveClipping()}
+        GlassMenuItem {objectName:"contextClipLayers";text:root.control.clipped?Theme.t("释放剪切蒙版"):Theme.t("创建剪切蒙版");enabled:root.unlocked && root.canClip(root.control);onTriggered:PaintClient.toggleActiveClipping()}
         FilterMenu {objectName:"contextFilterLayer";clipToTarget:true;cascadeParent:layerContextMenu;enabled:root.editable && !!root.control.id}
-        GlassMenuItem {objectName:"contextRasterizeImage";height:PaintClient.activeImage?Theme.menuRowHeight:0;text:root.selected.lettering && root.selected.lettering.body?"栅格化文字":"栅格化图片";visible:PaintClient.activeImage;enabled:root.editable;onTriggered:PaintClient.rasterizeImage()}
-        GlassMenuItem {objectName:"contextFreeTransform";text:"自由变换";enabled:root.editable;onTriggered:PaintClient.beginTransform()}
-        GlassMenuItem {objectName:"contextDuplicateLayers";text:"复制图层";enabled:root.editable;onTriggered:PaintClient.duplicateSelectedLayers()}
-        GlassMenuItem {objectName:"contextDeleteLayers";text:root.selected.mask?"删除蒙版":"删除图层";enabled:root.unlocked;onTriggered:PaintClient.requestSelectedLayerRemoval()}
+        GlassMenuItem {objectName:"contextRasterizeImage";height:PaintClient.activeImage?Theme.menuRowHeight:0;text:root.selected.lettering && root.selected.lettering.body?Theme.t("栅格化文字"):Theme.t("栅格化图片");visible:PaintClient.activeImage;enabled:root.editable;onTriggered:PaintClient.rasterizeImage()}
+        GlassMenuItem {objectName:"contextFreeTransform";text:Theme.t("自由变换");enabled:root.editable;onTriggered:PaintClient.beginTransform()}
+        GlassMenuItem {objectName:"contextDuplicateLayers";text:Theme.t("复制图层");enabled:root.editable;onTriggered:PaintClient.duplicateSelectedLayers()}
+        GlassMenuItem {objectName:"contextDeleteLayers";text:root.selected.mask?Theme.t("删除蒙版"):Theme.t("删除图层");enabled:root.unlocked;onTriggered:PaintClient.requestSelectedLayerRemoval()}
         MenuRule {}
-        GlassMenuItem {objectName:"contextGroupLayers";text:"从图层创建图层组";enabled:root.unlocked && !root.selected.mask;onTriggered:PaintClient.groupSelectedLayers("组")}
+        GlassMenuItem {objectName:"contextGroupLayers";text:"从图层创建图层组";enabled:root.unlocked && !root.selected.mask;onTriggered:PaintClient.groupSelectedLayers(Theme.t("组"))}
     }
     GlassMenu {
         id: groupMenu
         objectName: "groupOperationsMenu"
-        GlassMenuItem {text:"混合设置…";shortcutLabel:ShortcutSettings.bindings.blending;enabled:root.unlocked;onTriggered:blending.openFor(root.control)}
-        GlassMenuItem { objectName:"toggleLayerClipping";text:root.control.clipped ? "释放剪贴蒙版" : "创建剪贴蒙版";enabled:root.unlocked && root.canClip(root.control);onTriggered:PaintClient.setLayerClipping(root.control.id,!root.control.clipped) }
-        GlassMenuItem { objectName:"disableLayerMask";text:root.masksByOwner[root.control.id] && root.masksByOwner[root.control.id].visible ? "停用图层蒙版" : "启用图层蒙版";enabled:root.unlocked && root.masksByOwner[root.control.id]!==undefined;onTriggered:{const m=root.masksByOwner[root.control.id];PaintClient.setLayerProperties(m.id,!m.visible,m.opacity)} }
-        GlassMenuItem { objectName:"deleteLayerMask";text:"删除图层蒙版";enabled:root.unlocked && root.masksByOwner[root.control.id]!==undefined;onTriggered:PaintClient.removeLayer(root.masksByOwner[root.control.id].id) }
+        GlassMenuItem {text:Theme.t("混合设置…");shortcutLabel:ShortcutSettings.bindings.blending;enabled:root.unlocked;onTriggered:blending.openFor(root.control)}
+        GlassMenuItem { objectName:"toggleLayerClipping";text:root.control.clipped ? Theme.t("释放剪贴蒙版") : Theme.t("创建剪贴蒙版");enabled:root.unlocked && root.canClip(root.control);onTriggered:PaintClient.setLayerClipping(root.control.id,!root.control.clipped) }
+        GlassMenuItem { objectName:"disableLayerMask";text:root.masksByOwner[root.control.id] && root.masksByOwner[root.control.id].visible ? Theme.t("停用图层蒙版") : Theme.t("启用图层蒙版");enabled:root.unlocked && root.masksByOwner[root.control.id]!==undefined;onTriggered:{const m=root.masksByOwner[root.control.id];PaintClient.setLayerProperties(m.id,!m.visible,m.opacity)} }
+        GlassMenuItem { objectName:"deleteLayerMask";text:Theme.t("删除图层蒙版");enabled:root.unlocked && root.masksByOwner[root.control.id]!==undefined;onTriggered:PaintClient.removeLayer(root.masksByOwner[root.control.id].id) }
         MenuRule {}
-        GlassMenuItem { objectName: "ungroupLayer"; text: "解组（移除组属性）"; enabled: root.selected.group && !PaintClient.layers.some(function(l){return l.mask && l.parent===root.selected.id}); onTriggered: PaintClient.ungroupLayer(root.selected.id) }
-        GlassMenuItem { objectName: "moveLayerOut"; text: "移出到上一级"; enabled: root.selected.parent!==0 && !root.selected.mask; onTriggered: {
+        GlassMenuItem { objectName: "ungroupLayer"; text: Theme.t("解组（移除组属性）"); enabled: root.selected.group && !PaintClient.layers.some(function(l){return l.mask && l.parent===root.selected.id}); onTriggered: PaintClient.ungroupLayer(root.selected.id) }
+        GlassMenuItem { objectName: "moveLayerOut"; text: Theme.t("移出到上一级"); enabled: root.selected.parent!==0 && !root.selected.mask; onTriggered: {
             const parent=PaintClient.layers.find(function(layer) { return layer.id===root.selected.parent })
             if(parent) PaintClient.dropSelectedLayers(parent.parent,0)
         } }
@@ -526,7 +526,7 @@ ColumnLayout {
             delegate: GlassMenuItem {
                 required property var modelData
                 objectName: "moveLayerInto:"+modelData.id
-                text: "移入："+modelData.name; enabled: root.selected!==undefined && !root.selected.mask && root.canMoveInto(modelData)
+                text: Theme.t("移入：")+modelData.name; enabled: root.selected!==undefined && !root.selected.mask && root.canMoveInto(modelData)
                 onTriggered: PaintClient.dropSelectedLayers(modelData.id,0)
             }
             onObjectAdded: (index,object) => groupMenu.insertItem(index+7,object)

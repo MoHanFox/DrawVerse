@@ -8,7 +8,7 @@ import "../theme"
 
 PanelWindow {
     id: dialog
-    title: "混合设置"
+    title: Theme.t("混合设置")
     flags: Qt.Dialog | Qt.FramelessWindowHint
     modality: Qt.ApplicationModal
     color: "transparent"
@@ -21,14 +21,14 @@ PanelWindow {
     property real fillValue: 1
     property var words: [0,0,0,0,0,0,0,0,0]
     property bool preview: true
-    readonly property var regularModes: ["正常","溶解","变暗","正片叠底","颜色加深","线性加深","深色","变亮","滤色","颜色减淡","线性减淡（添加）","浅色","叠加","柔光","强光","亮光","线性光","点光","实色混合","差值","排除","减去","划分","色相","饱和度","颜色","明度"]
+    readonly property var regularModes: [Theme.t("正常"),Theme.t("溶解"),Theme.t("变暗"),Theme.t("正片叠底"),Theme.t("颜色加深"),Theme.t("线性加深"),Theme.t("深色"),Theme.t("变亮"),Theme.t("滤色"),Theme.t("颜色减淡"),Theme.t("线性减淡（添加）"),Theme.t("浅色"),Theme.t("叠加"),Theme.t("柔光"),Theme.t("强光"),Theme.t("亮光"),Theme.t("线性光"),Theme.t("点光"),Theme.t("实色混合"),Theme.t("差值"),Theme.t("排除"),Theme.t("减去"),Theme.t("划分"),Theme.t("色相"),Theme.t("饱和度"),Theme.t("颜色"),Theme.t("明度")]
     function openFor(layer) {
         target=layer
         mode=layer.blendMode
         opacityValue=layer.opacity
         fillValue=layer.fill
         words=Array.from(layer.ranges)
-        blend.model=layer.group?["穿透"].concat(regularModes):regularModes
+        blend.model=layer.group?[Theme.t("穿透")].concat(regularModes):regularModes
         blend.currentIndex=layer.group?(mode===27?0:mode+1):mode
         channel.currentIndex=0
         knockout.currentIndex=(words[0]>>3)&3
@@ -109,7 +109,7 @@ PanelWindow {
         }
         RowLayout {
             Layout.fillWidth:true
-            Label {text:row.side?"下一图层":"当前图层";color:Theme.text;Layout.fillWidth:true}
+            Label {text:row.side?Theme.t("下一图层"):Theme.t("当前图层");color:Theme.text;Layout.fillWidth:true}
             Label {text:row.ends[0]===row.ends[1]?row.ends[0]:row.ends[0]+" / "+row.ends[1];color:Theme.muted;font.family:Theme.numberFamily}
             Label {text:row.ends[2]===row.ends[3]?row.ends[3]:row.ends[2]+" / "+row.ends[3];Layout.preferredWidth:85;horizontalAlignment:Text.AlignRight;color:Theme.text;font.family:Theme.numberFamily}
         }
@@ -160,35 +160,35 @@ PanelWindow {
     ColumnLayout {
         id:body
         x:16;y:42;width:parent.width-32;spacing:9
-        Section {text:"常规混合"}
+        Section {text:Theme.t("常规混合")}
         RowLayout {
-            Label {text:"混合模式";Layout.preferredWidth:78;color:Theme.text}
+            Label {text:Theme.t("混合模式");Layout.preferredWidth:78;color:Theme.text}
             CompactComboBox {
                 id:blend;Layout.fillWidth:true
                 onActivated:i=>{dialog.mode=dialog.target.group?(i===0?27:i-1):i;dialog.changed()}
             }
         }
-        PercentRow {label:"不透明度";fraction:dialog.opacityValue;onEdited:n=>{dialog.opacityValue=n;dialog.changed()}}
-        Section {text:"高级混合"}
-        PercentRow {label:"填充不透明度";fraction:dialog.fillValue;onEdited:n=>{dialog.fillValue=n;dialog.changed()}}
+        PercentRow {label:Theme.t("不透明度");fraction:dialog.opacityValue;onEdited:n=>{dialog.opacityValue=n;dialog.changed()}}
+        Section {text:Theme.t("高级混合")}
+        PercentRow {label:Theme.t("填充不透明度");fraction:dialog.fillValue;onEdited:n=>{dialog.fillValue=n;dialog.changed()}}
         RowLayout {
             spacing:12
-            Label {text:"通道";Layout.preferredWidth:71;color:Theme.text}
-            Flag {text:"红 R";bit:1}
-            Flag {text:"绿 G";bit:2}
-            Flag {text:"蓝 B";bit:4}
+            Label {text:Theme.t("通道");Layout.preferredWidth:71;color:Theme.text}
+            Flag {text:Theme.t("红 R");bit:1}
+            Flag {text:Theme.t("绿 G");bit:2}
+            Flag {text:Theme.t("蓝 B");bit:4}
         }
         RowLayout {
-            Label {text:"挖空";Layout.preferredWidth:78;color:Theme.text}
+            Label {text:Theme.t("挖空");Layout.preferredWidth:78;color:Theme.text}
             CompactComboBox {
-                id:knockout;model:["无","浅","深"];Layout.preferredWidth:110
+                id:knockout;model:[Theme.t("无"),Theme.t("浅"),Theme.t("深")];Layout.preferredWidth:110
                 onActivated:i=>dialog.setWord(0,(dialog.words[0]&~24)|(i<<3))
             }
         }
         Flag {text:"将剪贴图层混合成组";bit:32;Layout.leftMargin:83}
-        Section {text:"混合颜色带"}
+        Section {text:Theme.t("混合颜色带")}
         RowLayout {
-            CompactComboBox {id:channel;model:["灰色","红","绿","蓝"];Layout.preferredWidth:96;currentIndex:0}
+            CompactComboBox {id:channel;model:[Theme.t("灰色"),Theme.t("红"),Theme.t("绿"),Theme.t("蓝")];Layout.preferredWidth:96;currentIndex:0}
             Item {Layout.fillWidth:true}
             Label {text:"Alt 拆分滑块    双击重置当前色带";color:Theme.muted}
         }
@@ -197,15 +197,15 @@ PanelWindow {
         Rectangle {Layout.fillWidth:true;height:1;color:Theme.controlEdge}
         RowLayout {
             Layout.fillWidth:true
-            CompactCheckBox {text:"预览";checked:dialog.preview;onToggled:{dialog.preview=checked;if(checked)dialog.changed();else PaintClient.clearLayerBlendPreview()}}
+            CompactCheckBox {text:Theme.t("预览");checked:dialog.preview;onToggled:{dialog.preview=checked;if(checked)dialog.changed();else PaintClient.clearLayerBlendPreview()}}
             Item {Layout.fillWidth:true}
-            SettingsButton {text:"重置";flatAction:true;onClicked:{
+            SettingsButton {text:Theme.t("重置");flatAction:true;onClicked:{
                 dialog.mode=dialog.target.group?27:0;blend.currentIndex=0
                 dialog.fillValue=1;dialog.opacityValue=1;knockout.currentIndex=0
                 dialog.words=[0,0,0,0,0,0,0,0,0];dialog.changed()
             }}
-            SettingsButton {text:"取消";onClicked:dialog.hide()}
-            SettingsButton {text:"确定";primary:true;onClicked:dialog.apply()}
+            SettingsButton {text:Theme.t("取消");onClicked:dialog.hide()}
+            SettingsButton {text:Theme.t("确定");primary:true;onClicked:dialog.apply()}
         }
     }
 }

@@ -18,7 +18,7 @@ PanelWindow {
     width:330;height:preferredHeight
     minimumWidth:330;maximumWidth:330
     minimumHeight:preferredHeight;maximumHeight:preferredHeight
-    title:kind===0?"羽化选区":kind===3?"填充":"描边"
+    title:kind===0?Theme.t("羽化选区"):kind===3?Theme.t("填充"):Theme.t("描边")
     function openFor(value) {
         if(!controller || !controller.selectionEnabled)return
         kind=value;waiting=false;controller.clearError();amount.value=kind===0?5:1;opacity.value=100;colors.currentIndex=0;position.currentIndex=0
@@ -56,22 +56,22 @@ PanelWindow {
     ColumnLayout {
         x:12;y:40;width:parent.width-24;spacing:10;enabled:!root.waiting
         RowLayout {visible:root.kind!==3;Layout.fillWidth:true
-            Label {id:amountCaption; text:root.kind===0?"羽化半径":"宽度";Layout.fillWidth:true}
+            Label {id:amountCaption; text:root.kind===0?Theme.t("羽化半径"):Theme.t("宽度");Layout.fillWidth:true}
             CompactSpinBox {scrubLabel: amountCaption; id:amount;objectName:"selectionEditAmount";from:1;to:1000;value:5;editable:true;implicitWidth:128;implicitHeight:28}
-            Label {text:"像素"}
+            Label {text:Theme.t("像素")}
         }
         RowLayout {visible:root.kind!==0;Layout.fillWidth:true
-            Label {text:"颜色";Layout.fillWidth:true}
-            CompactComboBox {id:colors;objectName:"selectionEditColor";model:["前景色","白色","黑色"];Layout.preferredWidth:168}
+            Label {text:Theme.t("颜色");Layout.fillWidth:true}
+            CompactComboBox {id:colors;objectName:"selectionEditColor";model:[Theme.t("前景色"),Theme.t("白色"),Theme.t("黑色")];Layout.preferredWidth:168}
         }
         RowLayout {visible:root.kind!==0;Layout.fillWidth:true
-            Label {id:opacityCaption; text:"不透明度";Layout.fillWidth:true}
+            Label {id:opacityCaption; text:Theme.t("不透明度");Layout.fillWidth:true}
             CompactSpinBox {scrubLabel: opacityCaption; id:opacity;objectName:"selectionEditOpacity";from:0;to:100;value:100;editable:true;implicitWidth:128;implicitHeight:28}
             Label {text:"%"}
         }
         RowLayout {visible:root.kind===4;Layout.fillWidth:true
-            Label {text:"位置";Layout.fillWidth:true}
-            CompactComboBox {id:position;objectName:"selectionEditPosition";model:["居内","居中","居外"];Layout.preferredWidth:168}
+            Label {text:Theme.t("位置");Layout.fillWidth:true}
+            CompactComboBox {id:position;objectName:"selectionEditPosition";model:[Theme.t("居内"),Theme.t("居中"),Theme.t("居外")];Layout.preferredWidth:168}
         }
     }
     ColumnLayout {
@@ -79,8 +79,8 @@ PanelWindow {
         Label {Layout.fillWidth:true;visible:root.controller && root.controller.lastError.length>0;text:root.controller?root.controller.lastError:"";wrapMode:Text.Wrap;color:"#e49a85"}
         RowLayout {Layout.fillWidth:true
             Item {Layout.fillWidth:true}
-            Button {objectName:"selectionEditCancel";text:"取消";implicitWidth:62;implicitHeight:28;enabled:!root.waiting;onClicked:root.hide()}
-            Button {objectName:"selectionEditApply";text:root.waiting?"应用中…":"确定";implicitWidth:62;implicitHeight:28;enabled:!root.waiting;onClicked:root.apply()}
+            Button {objectName:"selectionEditCancel";text:Theme.t("取消");implicitWidth:62;implicitHeight:28;enabled:!root.waiting;onClicked:root.hide()}
+            Button {objectName:"selectionEditApply";text:root.waiting?Theme.t("应用中…"):Theme.t("确定");implicitWidth:62;implicitHeight:28;enabled:!root.waiting;onClicked:root.apply()}
         }
     }
 }

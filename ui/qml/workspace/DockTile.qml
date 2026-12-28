@@ -84,7 +84,7 @@ Item {
                         id:railButton;required property string modelData
                         objectName:"railPanel:"+modelData;width:28;height:28;padding:7
                         checked:!!railRoot.peeks[modelData] && railRoot.peeks[modelData].visible
-                        glyph:Workspace.panelDefinition(modelData).kind==="brush-settings"?"settings":Workspace.panelDefinition(modelData).kind;tooltip:Workspace.panelDefinition(modelData).title
+                        glyph:Workspace.panelDefinition(modelData).kind==="brush-settings"?"settings":Workspace.panelDefinition(modelData).kind;tooltip:Theme.t(Workspace.panelDefinition(modelData).title)
                         MouseArea {
                             objectName:"railGrip:"+railButton.modelData;anchors.fill:parent
                             property point start;property bool moving:false

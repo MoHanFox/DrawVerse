@@ -32,7 +32,7 @@ ColumnLayout {
             resource: root.resource
             Layout.preferredWidth: 64
             Layout.preferredHeight: 64
-            emptyLabel: root.resourceRole === 0 ? "程序笔尖" : "选择资源"
+            emptyLabel: root.resourceRole === 0 ? Theme.t("程序笔尖") : Theme.t("选择资源")
             border.color: thumbnailHit.containsMouse || root.expanded ? Theme.controlEdge : Theme.line
             MouseArea {
                 id: thumbnailHit
@@ -42,13 +42,13 @@ ColumnLayout {
                 onClicked: root.expanded=!root.expanded
             }
         }
-        IconButton {objectName:root.objectName+"Expand";glyph:"down";rotation:root.expanded?180:0;implicitWidth:18;implicitHeight:64;tooltip:root.expanded?"收起资源":"展开资源";onClicked:root.expanded=!root.expanded}
+        IconButton {objectName:root.objectName+"Expand";glyph:"down";rotation:root.expanded?180:0;implicitWidth:18;implicitHeight:64;tooltip:root.expanded?Theme.t("收起资源"):Theme.t("展开资源");onClicked:root.expanded=!root.expanded}
         Item {Layout.fillWidth:true}
         ColumnLayout {
             visible: root.showActions
             spacing: 2
-            IconButton {objectName:root.importName;glyph:"imageImport";enabled:!PaintClient.brushFileBusy;tooltip:"导入图片";onClicked:root.importRequested()}
-            IconButton {objectName:root.resetName;glyph:root.textureResource?"removeTexture":"resetTip";enabled:root.resource.length>0 && !PaintClient.brushFileBusy;tooltip:root.textureResource?"移除纹理":"使用程序笔尖";onClicked:root.resetRequested()}
+            IconButton {objectName:root.importName;glyph:"imageImport";enabled:!PaintClient.brushFileBusy;tooltip:Theme.t("导入图片");onClicked:root.importRequested()}
+            IconButton {objectName:root.resetName;glyph:root.textureResource?"removeTexture":"resetTip";enabled:root.resource.length>0 && !PaintClient.brushFileBusy;tooltip:root.textureResource?Theme.t("移除纹理"):Theme.t("使用程序笔尖");onClicked:root.resetRequested()}
         }
     }
     GridView {

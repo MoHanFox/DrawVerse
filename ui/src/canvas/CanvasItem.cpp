@@ -974,10 +974,30 @@ void CanvasItem::cancelSelectionDrag(){if(m_selecting){m_selecting=false;m_selec
 bool CanvasItem::beginGuided(InputSample sample, bool ctrl) {
     m_snapping = ctrl && m_snapEnabled && !m_client->liquifyActive();
     if (m_snapping) emit guideBegin(sample.position);
-    return m_client->beginStroke(sample);
+    m_recordShape=false;
+    m_previewShape=false;
+    if(!m_client->beginStroke(sample))return false;
+    if(m_shapeAssist && !m_snapping && !m_client->liquifyActive()){
+        m_recordShape=true;m_shapeSample=sample;
+        emit shapeStart(sample.position);
+    }
+    return true;
+}
+void CanvasItem::acceptShapePreview(){
+    if(!m_client || !m_stroke || !m_recordShape || !m_client->drawing())return;
+    m_previewShape=true;
+    m_client->cancelStroke();
+}
+bool CanvasItem::paintShape(const QVariantList &path){
+    return m_client && m_client->commitShape(m_shapeSample,path);
 }
 
 void CanvasItem::moveGuided(InputSample sample) {
+    if(m_recordShape){
+        if(!m_previewShape && sample.pressure>m_shapeSample.pressure)m_shapeSample.pressure=sample.pressure;
+        emit shapeMove(sample.position,shortcutModifiersFromSystem().testFlag(Qt::ShiftModifier));
+        if(m_previewShape)return;
+    }
     if (m_snapping) {
         m_projected = sample.position;
         emit guideMove(sample.position);
@@ -987,6 +1007,8 @@ void CanvasItem::moveGuided(InputSample sample) {
 }
 
 void CanvasItem::finishGuided() {
+    if(m_recordShape)emit shapeEnd();
+    m_recordShape=m_previewShape=false;
     if (m_client->drawing()) m_client->endStroke();
     m_snapping = false;
 }
@@ -1044,7 +1066,7 @@ void CanvasItem::mousePressEvent(QMouseEvent *e) {
             m_stroke=beginGuided(mouseSample(e->position(),e->buttons()),e->modifiers().testFlag(Qt::ControlModifier));
 #ifdef Q_OS_WIN
             m_rawId=0;m_rawReports=m_rawPoints=0;
-            if(m_stroke && !m_snapping && !m_client->liquifyActive() && qEnvironmentVariableIntValue("DV_RAW_MOUSE")==1){
+            if(m_stroke && !m_snapping && !m_recordShape && !m_client->liquifyActive() && qEnvironmentVariableIntValue("DV_RAW_MOUSE")==1){
                 QPointer<CanvasItem> self=this;
                 m_rawId=RawMouseQueue::instance().claim(quint32(e->timestamp()),[self]{if(self)self->drainMouse(false);});
                 drainMouse(false);
@@ -1098,6 +1120,7 @@ void CanvasItem::mouseReleaseEvent(QMouseEvent *e) {
     if(m_panning)endPan();refreshBrushCursor(); e->accept();
 }
 void CanvasItem::mouseUngrabEvent() {
+    if(m_recordShape){m_recordShape=m_previewShape=false;emit shapeAbort();}
 #ifdef Q_OS_WIN
     m_rawId=0;
 #endif
@@ -1124,7 +1147,7 @@ void CanvasItem::keyPressEvent(QKeyEvent *e) {
         if(!e->isAutoRepeat())m_client->finishTransform(false);
         e->accept();
     }
-    else if (e->key() == Qt::Key_Escape) { if(m_moving)cancelLayerMove("move.cancel.Escape");else if(m_client && m_client->liquifyActive()){m_client->cancelStroke();m_client->finishLiquify(false);}else if(m_selecting) cancelSelectionDrag();else if (m_client) m_client->cancelStroke(); m_stroke = false; m_tablet = false; m_moving=false; e->accept(); }
+    else if (e->key() == Qt::Key_Escape) { if(m_recordShape){m_recordShape=m_previewShape=false;emit shapeAbort();} if(m_moving)cancelLayerMove("move.cancel.Escape");else if(m_client && m_client->liquifyActive()){m_client->cancelStroke();m_client->finishLiquify(false);}else if(m_selecting) cancelSelectionDrag();else if (m_client) m_client->cancelStroke(); m_stroke = false; m_tablet = false; m_moving=false; e->accept(); }
     else if(m_client && m_client->moveTool() && !m_moving && e->key()>=Qt::Key_Left && e->key()<=Qt::Key_Down) {
         const int step=e->modifiers().testFlag(Qt::ShiftModifier) ? 10 : 1;
         m_client->moveLayer(m_client->activeLayer(),e->key()==Qt::Key_Left ? -step : e->key()==Qt::Key_Right ? step : 0,
@@ -1275,7 +1298,7 @@ bool CanvasItem::eventFilter(QObject *watched, QEvent *event) {
         // Finish the accepted samples once, then release every pen-owned gesture.
         if(m_tablet){
             m_snapping=false;
-            if(m_client && m_client->drawing())m_client->endStroke();
+            finishGuided();
             m_liquifyTimer.stop();m_stroke=false;
             cancelLayerMove("move.cancel.proximityOrDeactivate");stopNavigation();cancelSelectionDrag();m_tablet=false;
         }

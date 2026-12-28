@@ -108,8 +108,8 @@ ColumnLayout {
     function createSelectedGroup() {
         const names=groupMenuGroups.map(group=>group.name)
         let number=1
-        while(names.indexOf("笔刷组"+number)>=0)number++
-        const name="笔刷组"+number
+        while(names.indexOf(Theme.t("笔刷组")+number)>=0)number++
+        const name=Theme.t("笔刷组")+number
         if(library.selectedBrushItems.length>0)library.groupSelectedItems(name)
         else library.createGroup(name,"")
     }
@@ -215,7 +215,7 @@ ColumnLayout {
     PanelRowModel {id:visibleBrushRows}
     RowLayout {
         Layout.fillWidth:true
-        Label {id:valueCaption; text:"大小";color:Theme.text;font.pixelSize:Theme.controlSize;Layout.fillWidth:true}
+        Label {id:valueCaption; text:Theme.t("大小");color:Theme.text;font.pixelSize:Theme.controlSize;Layout.fillWidth:true}
         CompactSpinBox {scrubLabel: valueCaption; objectName:"libraryBrushSize";from:1;to:root.library.maxDiameter;editable:true;implicitWidth:76;implicitHeight:20;value:Math.round(root.library.radius*2);onValueModified:root.library.radius=value/2}
         Label {text:"px";color:Theme.muted;font.pixelSize:Theme.captionSize}
     }
@@ -231,7 +231,7 @@ ColumnLayout {
         id: search
         objectName: "brushSearch"
         Layout.fillWidth: true
-        placeholderText: "搜索笔刷"
+        placeholderText: Theme.t("搜索笔刷")
         rowCount: visibleBrushRows.count
         onTextChanged: root.refreshGroupedItems()
         onAccepted: root.finishSearch(false)
@@ -400,8 +400,8 @@ ColumnLayout {
         Item {Layout.fillWidth:true}
         IconButton {objectName:"importBrushPackage";glyph:"importBrush";tooltip:"导入 VBR / ABR 笔刷包";implicitHeight:20;implicitWidth:25;padding:2;enabled:!PaintClient.brushFileBusy;onClicked:importDialog.open()}
         IconButton {glyph:"plus";tooltip:"保存当前设置为新画笔";implicitHeight:20;implicitWidth:25;padding:2;onClicked:saveDialog.open()}
-        IconButton {objectName:"createBrushGroup";glyph:"folder";tooltip:"创建组";implicitHeight:20;implicitWidth:25;padding:2;onClicked:root.createSelectedGroup()}
-        IconButton {glyph:"trash";tooltip:"删除自定义画笔";implicitHeight:20;implicitWidth:25;padding:2;enabled:!!root.presetById(root.library.selectedId).id && !root.presetById(root.library.selectedId).builtin;onClicked:root.library.remove(root.library.selectedId)}
+        IconButton {objectName:"createBrushGroup";glyph:"folder";tooltip:Theme.t("创建组");implicitHeight:20;implicitWidth:25;padding:2;onClicked:root.createSelectedGroup()}
+        IconButton {glyph:"trash";tooltip:Theme.t("删除自定义画笔");implicitHeight:20;implicitWidth:25;padding:2;enabled:!!root.presetById(root.library.selectedId).id && !root.presetById(root.library.selectedId).builtin;onClicked:root.library.remove(root.library.selectedId)}
     }
     GlassMenu {
         id:groupMenu
@@ -409,17 +409,17 @@ ColumnLayout {
         topLevel:true
         Instantiator {
             model:root.library.selectedBrushItems.length>0?[0]:[]
-            delegate:GlassMenuItem {text:"创建组";onTriggered:root.createSelectedGroup()}
+            delegate:GlassMenuItem {text:Theme.t("创建组");onTriggered:root.createSelectedGroup()}
             onObjectAdded:(index,object)=>groupMenu.insertItem(index,object)
             onObjectRemoved:(index,object)=>groupMenu.removeItem(object)
         }
-        GlassMenuItem {text:"新建子组";onTriggered:{root.groupSelectedMode=false;root.groupParentId=root.contextGroupId;groupName.text="";groupDialog.title="新建子组";groupDialog.open()}}
-        GlassMenuItem {text:"重命名";onTriggered:root.beginRenameGroup(root.contextGroupId)}
-        GlassMenuItem {text:root.library.selectedBrushItems.length>1?"导出选中笔刷":"导出该组笔刷";onTriggered:root.beginSelectionExport()}
+        GlassMenuItem {text:Theme.t("新建子组");onTriggered:{root.groupSelectedMode=false;root.groupParentId=root.contextGroupId;groupName.text="";groupDialog.title=Theme.t("新建子组");groupDialog.open()}}
+        GlassMenuItem {text:Theme.t("重命名");onTriggered:root.beginRenameGroup(root.contextGroupId)}
+        GlassMenuItem {text:root.library.selectedBrushItems.length>1?Theme.t("导出选中笔刷"):Theme.t("导出该组笔刷");onTriggered:root.beginSelectionExport()}
         MenuRule {}
-        GlassMenuItem {text:"移动到根目录";onTriggered:root.library.moveGroupToGroup(root.contextGroupId,"")}
+        GlassMenuItem {text:Theme.t("移动到根目录");onTriggered:root.library.moveGroupToGroup(root.contextGroupId,"")}
         GlassMenu {
-            title:"移动到组"
+            title:Theme.t("移动到组")
             cascadeParent:groupMenu
             objectName:"brushGroupMoveToGroup"
             enabled:root.groupMenuGroups.length>0
@@ -434,23 +434,23 @@ ColumnLayout {
             }
         }
         MenuRule {}
-        GlassMenuItem {text:"解散组";onTriggered:root.library.ungroup(root.contextGroupId)}
-        GlassMenuItem {text:"删除组及内容";onTriggered:root.library.removeGroup(root.contextGroupId,true)}
+        GlassMenuItem {text:Theme.t("解散组");onTriggered:root.library.ungroup(root.contextGroupId)}
+        GlassMenuItem {text:Theme.t("删除组及内容");onTriggered:root.library.removeGroup(root.contextGroupId,true)}
     }
     GlassMenu {
         id:presetMenu;objectName:"brushPresetContextMenu"
         topLevel:true
         Instantiator {
             model:root.library.selectedBrushItems.length>0?[0]:[]
-            delegate:GlassMenuItem {text:"创建组";onTriggered:root.createSelectedGroup()}
+            delegate:GlassMenuItem {text:Theme.t("创建组");onTriggered:root.createSelectedGroup()}
             onObjectAdded:(index,object)=>presetMenu.insertItem(index,object)
             onObjectRemoved:(index,object)=>presetMenu.removeItem(object)
         }
-        GlassMenuItem {text:root.library.selectedBrushItems.length>1?"导出选中笔刷":"导出该笔刷";onTriggered:root.beginSelectionExport()}
+        GlassMenuItem {text:root.library.selectedBrushItems.length>1?Theme.t("导出选中笔刷"):Theme.t("导出该笔刷");onTriggered:root.beginSelectionExport()}
         MenuRule {}
-        GlassMenuItem {text:"画笔库根目录";onTriggered:root.library.movePresetToGroup(root.contextPresetId,"")}
+        GlassMenuItem {text:Theme.t("画笔库根目录");onTriggered:root.library.movePresetToGroup(root.contextPresetId,"")}
         GlassMenu {
-            title:"移动到组"
+            title:Theme.t("移动到组")
             cascadeParent:presetMenu
             objectName:"brushPresetMoveToGroup"
             enabled:root.groupMenuGroups.length>0
@@ -466,16 +466,16 @@ ColumnLayout {
     }
     PanelDialog {
         anchorItem:root
-        id:saveDialog;title:"保存画笔";modal:true;standardButtons:Dialog.Ok|Dialog.Cancel
-        TextField {id:brushName;placeholderText:"画笔名称";maximumLength:80;text:root.library.selectedName+" 副本"}
+        id:saveDialog;title:Theme.t("保存画笔");modal:true;standardButtons:Dialog.Ok|Dialog.Cancel
+        TextField {id:brushName;placeholderText:Theme.t("画笔名称");maximumLength:80;text:root.library.selectedName+Theme.t(" 副本")}
         onAccepted:root.library.saveCopy(brushName.text)
     }
     PanelDialog {
         anchorItem:root
-        id:groupDialog;objectName:"brushGroupDialog";title:"新建画笔组";modal:true;standardButtons:Dialog.Ok|Dialog.Cancel
-        contentItem:TextField {id:groupName;objectName:"brushGroupName";placeholderText:"组名称";maximumLength:80;selectByMouse:true}
+        id:groupDialog;objectName:"brushGroupDialog";title:Theme.t("新建画笔组");modal:true;standardButtons:Dialog.Ok|Dialog.Cancel
+        contentItem:TextField {id:groupName;objectName:"brushGroupName";placeholderText:Theme.t("组名称");maximumLength:80;selectByMouse:true}
         onAccepted: {
-            if(title==="重命名组") root.library.renameGroup(root.contextGroupId,groupName.text)
+            if(title===Theme.t("重命名组")) root.library.renameGroup(root.contextGroupId,groupName.text)
             else if(root.groupSelectedMode) root.library.groupSelectedItems(groupName.text)
             else root.library.createGroup(groupName.text,root.groupParentId)
             root.groupSelectedMode=false
@@ -483,7 +483,7 @@ ColumnLayout {
     }
     Dialog {
         header:Label {text:sourceOptions.title;font:Theme.dialogTitleFont;color:Theme.strongText;padding:12}
-        id:sourceOptions;objectName:"brushSourceExportOptions";title:"导出来源范围";modal:true;anchors.centerIn:Overlay.overlay;width:320
+        id:sourceOptions;objectName:"brushSourceExportOptions";title:Theme.t("导出来源范围");modal:true;anchors.centerIn:Overlay.overlay;width:320
         contentItem:ColumnLayout {
             spacing:8
             Label {text:"选中项包含 ABR 来源。原始包可能包含其他预设和资源；选择后将完整包含在 VBR 中。";textFormat:Text.PlainText;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:10;color:Theme.text}
@@ -491,11 +491,11 @@ ColumnLayout {
         }
         footer:RowLayout {
             Item {Layout.fillWidth:true}
-            Button {text:"取消";implicitHeight:24;onClicked:sourceOptions.reject()}
-            Button {objectName:"confirmSourceExport";text:"继续";implicitHeight:24;enabled:includeOriginal.checked;onClicked:{root.includeExportSource=true;sourceOptions.accept();exportDialog.open()}}
+            Button {text:Theme.t("取消");implicitHeight:24;onClicked:sourceOptions.reject()}
+            Button {objectName:"confirmSourceExport";text:Theme.t("继续");implicitHeight:24;enabled:includeOriginal.checked;onClicked:{root.includeExportSource=true;sourceOptions.accept();exportDialog.open()}}
         }
     }
-    FileDialog {id:importDialog;objectName:"brushImportDialog";title:"导入笔刷包";nameFilters:["笔刷包 (*.vbr *.abr)","DrawVerse 笔刷 (*.vbr)","Photoshop 笔刷 (*.abr)"];onAccepted:PaintClient.importBrushes(selectedFile)}
+    FileDialog {id:importDialog;objectName:"brushImportDialog";title:Theme.t("导入笔刷包");nameFilters:["笔刷包 (*.vbr *.abr)","DrawVerse 笔刷 (*.vbr)","Photoshop 笔刷 (*.abr)"];onAccepted:PaintClient.importBrushes(selectedFile)}
     FileDialog {id:exportDialog;title:"导出画笔 VBR";fileMode:FileDialog.SaveFile;defaultSuffix:"vbr";nameFilters:["DrawVerse 笔刷 (*.vbr)"];onAccepted:PaintClient.exportSelectedBrushes(selectedFile,root.includeExportSource)}
     Timer {id:previewDelay;interval:100;onTriggered:root.library.requestPreview(root.library.selectedId)}
     Timer {id:visiblePreviewDelay;interval:75;onTriggered:root.requestVisiblePreviews()}

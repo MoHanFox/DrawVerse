@@ -52,7 +52,7 @@ Rectangle {
                             onPositionChanged:m=>{if(pressed && Math.abs(m.x-start.x)+Math.abs(m.y-start.y)>8)Qt.callLater(()=>root.documents.beginDrag(modelData,root.singleFloating))}
                             onDoubleClicked:{if(root.hostId==="main")root.documents.floatDocument(modelData);else root.documents.moveDocument(modelData,"main")}
                         }
-                        IconButton {visible:!root.singleFloating;anchors.right:parent.right;width:20;height:25;padding:6;glyph:"close";tooltip:"关闭画布";onClicked:root.documents.requestClose(modelData)}
+                        IconButton {visible:!root.singleFloating;anchors.right:parent.right;width:20;height:25;padding:6;glyph:"close";tooltip:Theme.t("关闭画布");onClicked:root.documents.requestClose(modelData)}
                     }
                 }
             }

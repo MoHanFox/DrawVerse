@@ -54,6 +54,9 @@ public:
     QRectF prefetchedDocumentRect() const;
     bool gpuDisplay() const;
     Q_PROPERTY(bool guideEditing MEMBER m_guideEditing NOTIFY guideOptionsChanged)
+    Q_PROPERTY(bool shapeAssist MEMBER m_shapeAssist NOTIFY guideOptionsChanged)
+    Q_INVOKABLE void acceptShapePreview();
+    Q_INVOKABLE bool paintShape(const QVariantList &path);
     Q_PROPERTY(bool snapEnabled MEMBER m_snapEnabled NOTIFY guideOptionsChanged)
     Q_INVOKABLE void projectPoint(QPointF point) { m_projected = point; }
     Q_INVOKABLE QVariantMap compositionStatistics()const;
@@ -101,6 +104,10 @@ public:
     Q_INVOKABLE void cancelSelectionDrag();
 signals:
     void guideOptionsChanged();
+    void shapeStart(QPointF point);
+    void shapeMove(QPointF point,bool constrain);
+    void shapeEnd();
+    void shapeAbort();
     void guideBegin(QPointF point);
     void guideMove(QPointF point);
     void residentPresentationChanged();
@@ -139,6 +146,8 @@ public:
 private:
 #endif
     void finishGuided();
+    bool m_shapeAssist=false,m_recordShape=false,m_previewShape=false;
+    InputSample m_shapeSample;
     bool m_guideEditing=false, m_snapEnabled=false, m_snapping=false;
     QPointF m_projected;
     friend class CompositionStabilityTests;

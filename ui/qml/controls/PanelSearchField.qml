@@ -37,7 +37,7 @@ TextField {
         anchors.rightMargin: 3
         anchors.verticalCenter: parent.verticalCenter
         visible: field.text.trim().length > 0 && field.width >= 110 + implicitWidth
-        text: field.rowCount + " 行"
+        text: field.rowCount + Theme.t(" 行")
         color: Theme.muted
         font.pixelSize: 9
     }
@@ -53,7 +53,7 @@ TextField {
         padding: 4
         focusPolicy: Qt.NoFocus
         glyph: "close"
-        tooltip: "清空搜索"
+        tooltip: Theme.t("清空搜索")
         onClicked: {
             field.clear()
             field.focusSearch()

@@ -14,7 +14,7 @@ RowLayout {
     required property var editor
     spacing:8
     Icon {name:"typeTool";Layout.preferredWidth:17;Layout.preferredHeight:17}
-    Label {text:"文字";color:Theme.text}
+    Label {text:Theme.t("文字");color:Theme.text}
     Rectangle {width:1;height:22;color:Theme.line}
     Button {
         id:fontButton;Layout.preferredWidth:176;Layout.preferredHeight:25
@@ -106,7 +106,7 @@ RowLayout {
             required property int index
             Layout.preferredWidth:26;Layout.preferredHeight:26;padding:5
             glyph:["typeLeft","typeCenter","typeRight","typeTop","typeMiddle","typeBottom"][index]
-            tooltip:["左对齐","水平居中","右对齐","顶部对齐","垂直居中","底部对齐"][index]
+            tooltip:[Theme.t("左对齐"),Theme.t("水平居中"),Theme.t("右对齐"),Theme.t("顶部对齐"),Theme.t("垂直居中"),Theme.t("底部对齐")][index]
             focusPolicy:Qt.NoFocus;checkable:true
             checked:!!bar.editor && (index<3?bar.editor.alignment===index:bar.editor.vertical===index-3)
             onClicked:if(index<3)bar.editor.alignment=index;else bar.editor.vertical=index-3
@@ -116,7 +116,7 @@ RowLayout {
         model:2
         delegate:RowLayout {
             required property int index
-            Label {text:index?"行距":"字距";color:Theme.muted}
+            Label {text:index?Theme.t("行距"):Theme.t("字距");color:Theme.muted}
             TextField {
                 Layout.preferredWidth:52;Layout.preferredHeight:24
                 text:bar.editor?String(index?bar.editor.leading:bar.editor.tracking):"0"
@@ -138,8 +138,8 @@ RowLayout {
             onAcceptedColor:value=>bar.editor.apply("color",value)
         }
     }
-    SettingsButton {text:"编辑当前文字";visible:!!bar.editor && bar.editor.editable && !bar.editor.drafting;onClicked:bar.editor.begin(0,0,true)}
-    SettingsButton {text:"取消";enabled:!!bar.editor && bar.editor.hasText;onClicked:bar.editor.finish(false)}
-    SettingsButton {text:"确定";primary:true;enabled:!!bar.editor && bar.editor.hasText;onClicked:bar.editor.finish(true)}
+    SettingsButton {text:Theme.t("编辑当前文字");visible:!!bar.editor && bar.editor.editable && !bar.editor.drafting;onClicked:bar.editor.begin(0,0,true)}
+    SettingsButton {text:Theme.t("取消");enabled:!!bar.editor && bar.editor.hasText;onClicked:bar.editor.finish(false)}
+    SettingsButton {text:Theme.t("确定");primary:true;enabled:!!bar.editor && bar.editor.hasText;onClicked:bar.editor.finish(true)}
     Item {Layout.fillWidth:true}
 }

@@ -8,6 +8,7 @@
 #include "platform/UiScale.h"
 #include "platform/TabletInput.h"
 #include <QSettings>
+#include <QQmlPropertyMap>
 #include "platform/MenuSurface.h"
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
@@ -41,6 +42,7 @@ int main(int argc,char **argv) {
     QQuickWindow::setDefaultAlphaBuffer(true);
     QGuiApplication app(argc,argv);
     app.setOrganizationName("DrawVerse"); app.setApplicationName("DrawVerse");
+    app.setApplicationVersion(QString::fromUtf8(DRAWVERSE_DISPLAY_VERSION));
     const auto profileIndex=app.arguments().indexOf("--profile-dir");
     QString profileDir;
     if(profileIndex>=0) {
@@ -125,7 +127,14 @@ int main(int argc,char **argv) {
         reloadRequested=true;app.exit(0);
     });
 #endif
+    QQmlPropertyMap language;
+    language.insert("english",inputSettings->value("ui/english",false).toBool());
+    QObject::connect(&language,&QQmlPropertyMap::valueChanged,&language,
+        [&](const QString &key,const QVariant &value){
+            if(key=="english")inputSettings->setValue("ui/english",value.toBool());
+        });
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("UiLanguagePreference",&language);
     engine.rootContext()->setContextProperty("PaintClient",&client);
     engine.rootContext()->setContextProperty("Workspace",&workspace);
     if(!testPath.isEmpty())engine.setInitialProperties({{"createInitialDocument",true}});

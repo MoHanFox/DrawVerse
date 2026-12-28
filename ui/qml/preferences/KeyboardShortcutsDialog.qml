@@ -8,7 +8,7 @@ import "../theme"
 SettingsDialog {
     id: root
     objectName: "keyboardShortcutsDialog"
-    title: "键盘快捷键"
+    title: Theme.t("键盘快捷键")
     property string editingId: ""
     property string message: ""
     property bool confirmingReset: false
@@ -55,7 +55,7 @@ SettingsDialog {
                 implicitHeight: 30
                 leftPadding: 30
                 font.pixelSize: Theme.bodySize
-                placeholderText: "搜索命令或快捷键"
+                placeholderText: Theme.t("搜索命令或快捷键")
                 rowCount: list.count
                 onTextChanged: root.changeFilter()
                 background: Rectangle {
@@ -70,14 +70,14 @@ SettingsDialog {
                 implicitWidth: 112; implicitHeight: 30
                 font.pixelSize: Theme.bodySize
                 leftPadding: 10
-                model: ["全部分类", "文档", "编辑", "调整", "滤镜", "图层", "选择", "工具", "视图", "画布"]
+                model: [Theme.t("全部分类"), Theme.t("文档"), Theme.t("编辑"), Theme.t("调整"), Theme.t("滤镜"), Theme.t("图层"), Theme.t("选择"), Theme.t("工具"), Theme.t("视图"), Theme.t("画布")]
                 background: Rectangle { radius: 5; color: Theme.raised; border.color: category.popup.visible || category.hovered ? Theme.controlEdge : Theme.menuRule }
                 onActivated: root.changeFilter()
             }
             SettingsButton {
                 id: modified
                 objectName: "shortcutModifiedOnly"
-                text: checked ? "✓ 仅看已修改" : "仅看已修改"
+                text: checked ? Theme.t("✓ 仅看已修改") : Theme.t("仅看已修改")
                 implicitHeight: 30
                 Layout.preferredWidth: 104
                 checkable: true
@@ -94,9 +94,9 @@ SettingsDialog {
                     Layout.fillWidth: true; Layout.preferredHeight: 25
                     Layout.leftMargin: 12; Layout.rightMargin: 12
                     spacing: 8
-                    Label { text: "分类"; Layout.preferredWidth: 60; color: Theme.muted; font.pixelSize: Theme.controlSize }
-                    Label { text: "命令"; Layout.fillWidth: true; color: Theme.muted; font.pixelSize: Theme.controlSize }
-                    Label { text: "快捷键"; Layout.preferredWidth: 168; horizontalAlignment: Text.AlignHCenter; color: Theme.muted; font.pixelSize: Theme.controlSize }
+                    Label { text: Theme.t("分类"); Layout.preferredWidth: 60; color: Theme.muted; font.pixelSize: Theme.controlSize }
+                    Label { text: Theme.t("命令"); Layout.fillWidth: true; color: Theme.muted; font.pixelSize: Theme.controlSize }
+                    Label { text: Theme.t("快捷键"); Layout.preferredWidth: 168; horizontalAlignment: Text.AlignHCenter; color: Theme.muted; font.pixelSize: Theme.controlSize }
                     Item { Layout.preferredWidth: 60 }
                 }
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.hover }
@@ -112,7 +112,7 @@ SettingsDialog {
                     Label {
                         anchors.centerIn: parent
                         visible: list.count === 0
-                        text: modified.checked && !root.query && category.currentIndex === 0 ? "快捷键均为默认设置" : "没有匹配的命令"
+                        text: modified.checked && !root.query && category.currentIndex === 0 ? "快捷键均为默认设置" : Theme.t("没有匹配的命令")
                         color: Theme.muted
                     }
                     delegate: Rectangle {
@@ -133,7 +133,7 @@ SettingsDialog {
                                 actionStyle: false
                                 objectName: "shortcutKey:" + entry.modelData.id
                                 Layout.preferredWidth: 168; implicitHeight: 25
-                                text: entry.recording ? "按下新组合…" : entry.modelData.key || "未设置"
+                                text: entry.recording ? Theme.t("按下新组合…") : entry.modelData.key || Theme.t("未设置")
                                 primary: entry.recording
                                 Accessible.name: entry.modelData.label + " " + text
                                 onClicked: {
@@ -161,14 +161,14 @@ SettingsDialog {
                                     objectName: "shortcutRestore:" + entry.modelData.id
                                     width: 30; height: 28; padding: 7
                                     glyph: "undo"; enabled: entry.changedKey
-                                    tooltip: "恢复默认键 " + entry.modelData.defaultKey
+                                    tooltip: Theme.t("恢复默认键 ") + entry.modelData.defaultKey
                                     onClicked: root.assignKey(entry.modelData.id, entry.modelData.defaultKey)
                                 }
                                 IconButton {
                                     objectName: "shortcutClear:" + entry.modelData.id
                                     width: 30; height: 28; padding: 7
                                     glyph: "close"; enabled: !!entry.modelData.key
-                                    tooltip: "清除快捷键"
+                                    tooltip: Theme.t("清除快捷键")
                                     onClicked: root.assignKey(entry.modelData.id, "")
                                 }
                             }
@@ -188,16 +188,16 @@ SettingsDialog {
         RowLayout {
             SettingsButton {
                 objectName: "resetKeyboardShortcuts"
-                text: root.confirmingReset ? "确认恢复全部默认" : "恢复全部默认"
+                text: root.confirmingReset ? "确认恢复全部默认" : Theme.t("恢复全部默认")
                 onClicked: {
                     root.stopRecording()
                     if (root.confirmingReset) root.message = ShortcutSettings.reset()
                     root.confirmingReset = !root.confirmingReset
                 }
             }
-            SettingsButton { visible: root.confirmingReset; text: "取消"; flatAction: true; onClicked: root.confirmingReset = false }
+            SettingsButton { visible: root.confirmingReset; text: Theme.t("取消"); flatAction: true; onClicked: root.confirmingReset = false }
             Item { Layout.fillWidth: true }
-            SettingsButton { objectName: "closeKeyboardShortcuts"; text: "完成"; primary: true; Layout.preferredWidth: 80; onClicked: root.close() }
+            SettingsButton { objectName: "closeKeyboardShortcuts"; text: Theme.t("完成"); primary: true; Layout.preferredWidth: 80; onClicked: root.close() }
         }
     }
 }

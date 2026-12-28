@@ -9,7 +9,7 @@ ColumnLayout {
     spacing:4
     RowLayout {
         Layout.fillWidth:true
-        Label {text:"输入色阶";color:Theme.strongText;font.pixelSize:12;font.bold:true}
+        Label {text:Theme.t("输入色阶");color:Theme.strongText;font.pixelSize:12;font.bold:true}
         Item {Layout.fillWidth:true}
         Label {text:"RGB";color:Theme.muted;font.pixelSize:10}
     }
@@ -52,11 +52,11 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth:true
-        Label {Layout.preferredWidth:78;text:"黑场";horizontalAlignment:Text.AlignHCenter;color:Theme.muted}
+        Label {Layout.preferredWidth:78;text:Theme.t("黑场");horizontalAlignment:Text.AlignHCenter;color:Theme.muted}
         Item {Layout.fillWidth:true}
-        Label {Layout.preferredWidth:78;text:"中间调";horizontalAlignment:Text.AlignHCenter;color:Theme.muted}
+        Label {Layout.preferredWidth:78;text:Theme.t("中间调");horizontalAlignment:Text.AlignHCenter;color:Theme.muted}
         Item {Layout.fillWidth:true}
-        Label {Layout.preferredWidth:78;text:"白场";horizontalAlignment:Text.AlignHCenter;color:Theme.muted}
+        Label {Layout.preferredWidth:78;text:Theme.t("白场");horizontalAlignment:Text.AlignHCenter;color:Theme.muted}
     }
     RowLayout {Layout.fillWidth:true
         AdjustmentValue {objectName:"levelsBlackValue";value:root.settings.black;to:root.settings.white-1;onEdited:number=>root.settings.black=number}
@@ -66,7 +66,7 @@ ColumnLayout {
         AdjustmentValue {objectName:"levelsWhiteValue";value:root.settings.white;from:root.settings.black+1;onEdited:number=>root.settings.white=number}
     }
     Rectangle {Layout.fillWidth:true;Layout.preferredHeight:1;Layout.topMargin:9;Layout.bottomMargin:6;color:Theme.line}
-    Label {text:"输出色阶";color:Theme.strongText;font.pixelSize:12;font.bold:true;Layout.bottomMargin:4}
+    Label {text:Theme.t("输出色阶");color:Theme.strongText;font.pixelSize:12;font.bold:true;Layout.bottomMargin:4}
     Rectangle {Layout.fillWidth:true;Layout.leftMargin:7;Layout.rightMargin:7;Layout.preferredHeight:14;gradient:Gradient {orientation:Gradient.Horizontal;GradientStop {position:0;color:"black"} GradientStop {position:1;color:"white"}}}
     Item {
         Layout.fillWidth:true;Layout.preferredHeight:20

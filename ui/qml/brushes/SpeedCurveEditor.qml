@@ -16,7 +16,7 @@ ColumnLayout {
     property var nodeModes:[]
     property var setControl:null
     property var resetControl:null
-    property string caption:"速度响应曲线"
+    property string caption:Theme.t("速度响应曲线")
     property string curveHelp:"拖动控制点；双击增加控制点。横轴为归一化速度，纵轴为输出比例。"
     property string minimumHelp:"最低比例与曲线输出组合。"
     property string prefix:target
@@ -79,7 +79,7 @@ ColumnLayout {
         Layout.fillWidth:true;spacing:3
         IconButton {objectName:root.prefix+"Add";glyph:"plus";implicitWidth:22;implicitHeight:20;enabled:root.points.length<17;tooltip:"在选中点后的区间增加控制点";onClicked:root.addMiddle()}
         IconButton {objectName:root.prefix+"Delete";glyph:"trash";implicitWidth:22;implicitHeight:20;enabled:root.selected>0 && root.selected<root.points.length-1;tooltip:"删除选中的内部控制点";onClicked:root.removePoint()}
-        Button {objectName:root.prefix+"Reset";text:"默认";implicitHeight:20;Layout.fillWidth:true;onClicked:{root.resetPressureControl();root.selected=0}}
+        Button {objectName:root.prefix+"Reset";text:Theme.t("默认");implicitHeight:20;Layout.fillWidth:true;onClicked:{root.resetPressureControl();root.selected=0}}
     }
     RowLayout {
         Layout.fillWidth:true;spacing:3
@@ -91,7 +91,7 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth:true
         visible:root.showMinimum
-        Label {id:valueCaption; text:"最低比例";color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
+        Label {id:valueCaption; text:Theme.t("最低比例");color:Theme.text;font.pixelSize:10;Layout.fillWidth:true}
         CompactSpinBox {scrubLabel: valueCaption; objectName:root.prefix+"Minimum";from:0;to:100;editable:true;implicitWidth:66;implicitHeight:20;value:Math.round(root.minimum*100);onValueModified:root.setPressureControl(root.points,value/100,root.copyModes());tooltip:root.minimumHelp}
         Label {text:"%";color:Theme.muted;font.pixelSize:9}
     }

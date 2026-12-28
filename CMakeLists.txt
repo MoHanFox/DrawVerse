@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
-project(DrawVerse VERSION 0.1.0 LANGUAGES C CXX)
+project(DrawVerse VERSION 1.0.0 LANGUAGES C CXX)
+set(DRAWVERSE_CHANNEL "Release" CACHE STRING "Display channel in About")
 
 # ABI consumers use C/C++; the QML UI can be enabled independently.
 option(DRAWVERSE_BUILD_UI "Build the Qt Quick / QML painting UI and Qt tests" OFF)

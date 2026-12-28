@@ -9,6 +9,8 @@ Item {
     id: root
     required property var client
     required property var view
+    readonly property alias shapes:shapeEditor
+    ShapeAssist {id:shapeEditor;anchors.fill:parent;view:root.view;client:root.client;z:4}
     property double editingId: 0
     property bool useReference: false
     readonly property bool available:visible && client.ready && !client.layerEditBusy && !panel && !client.drawing
@@ -172,14 +174,14 @@ Item {
             c.reset()
             if (k<=0) return
             c.save()
-            c.beginPath();c.rect(f.x,f.y,f.width,f.height);c.clip()
+            c.beginPath();c.rect(0,0,width,height);c.clip()
             for (let i=0;i<root.nodes.length;++i) {
                 const n=root.nodes[i],x=f.x+k*n.x,y=f.y+k*n.y,r=k*root.radius
                 c.save();c.translate(x,y)
                 c.strokeStyle=n.color;c.globalAlpha=root.panel===1 && i===root.selected ? .85 : .46
                 c.beginPath()
                 if (!n.fish) {
-                    const length=Math.hypot(f.width,f.height)
+                    const length=Math.hypot(Math.max(Math.abs(x),Math.abs(width-x)),Math.max(Math.abs(y),Math.abs(height-y)))+2
                     for (let j=0;j<n.density;++j) {
                         const a=j*Math.PI/n.density,u=length*Math.cos(a),v=length*Math.sin(a)
                         c.moveTo(-u,-v);c.lineTo(u,v)
@@ -279,7 +281,7 @@ Item {
         Row {
             id:row; anchors.centerIn:parent;spacing:7
             Repeater {
-                model:["散点透视","二点透视","鱼眼透视"]
+                model:[Theme.t("散点透视"),Theme.t("二点透视"),Theme.t("鱼眼透视")]
                 SettingsButton {
                     required property int index
                     required property string modelData
@@ -295,17 +297,17 @@ Item {
                     color:root.current?.color ?? "#528fff"
                     MouseArea {anchors.fill:parent;onClicked:picker.openColor(parent.color)}
                 }
-                Label { text:"密度";height:28;verticalAlignment:Text.AlignVCenter;color:Theme.strongText }
+                Label { text:Theme.t("密度");height:28;verticalAlignment:Text.AlignVCenter;color:Theme.strongText }
                 Controls.CompactSlider {
                     width:110;height:28;from:4;to:64;stepSize:1
                     value:root.current?.density ?? 16
                     onMoved:root.change("density",Math.round(value))
                 }
                 Label { text:root.current?.density ?? 16;height:28;width:20;verticalAlignment:Text.AlignVCenter;color:Theme.strongText }
-                SettingsButton {text:"删除";flatAction:true;onClicked:root.removeNode()}
+                SettingsButton {text:Theme.t("删除");flatAction:true;onClicked:root.removeNode()}
             }
-            SettingsButton {text:"取消";visible:root.panel===1;onClicked:root.closeBar()}
-            SettingsButton {text:"完成";primary:true;enabled:root.nodes.length>0;onClicked:root.save()}
+            SettingsButton {text:Theme.t("取消");visible:root.panel===1;onClicked:root.closeBar()}
+            SettingsButton {text:Theme.t("完成");primary:true;enabled:root.nodes.length>0;onClicked:root.save()}
         }
     }
     Rectangle {
@@ -314,7 +316,7 @@ Item {
         width:hint.implicitWidth+24;height:34;color:Theme.surface;radius:6
         Label {
             id:hint;anchors.centerIn:parent;color:Theme.strongText
-            text:"双击空白处添加透视点"
+            text:Theme.t("双击空白处添加透视点")
         }
     }
     SharedColorPicker {

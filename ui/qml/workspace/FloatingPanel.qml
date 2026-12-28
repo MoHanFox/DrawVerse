@@ -18,7 +18,7 @@ PanelWindow {
     property bool liquifyHidden:false
     property bool workspaceHidden:false
     visible:!liquifyHidden && !workspaceHidden;flags:Qt.Window|Qt.FramelessWindowHint
-    title:"DrawVerse · "+windowData.panels.map(p=>Workspace.panelDefinition(p).title).join(" / ")
+    title:"DrawVerse · "+windowData.panels.map(p=>Theme.t(Workspace.panelDefinition(p).title)).join(" / ")
     // Keep the surface format stable when an icon column expands into panels.
     color:"transparent"
     Rectangle {anchors.fill:parent;color:"transparent";border.color:Theme.line}

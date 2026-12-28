@@ -1,6 +1,13 @@
 pragma Singleton
 import QtQuick
+import "English.js" as English
 QtObject {
+    property bool english: typeof UiLanguagePreference !== "undefined" && UiLanguagePreference.english
+    function setEnglish(value) {
+        if (typeof UiLanguagePreference !== "undefined") UiLanguagePreference.english = value
+        else english = value
+    }
+    function t(source) { return english ? (English.strings[source] || source) : source }
     readonly property font dialogTitleFont: Qt.font({
         family: Qt.platform.os==="windows" ? "Microsoft YaHei UI" : Qt.application.font.family,
         pixelSize:16, bold:true

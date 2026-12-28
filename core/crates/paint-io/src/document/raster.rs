@@ -1,4 +1,4 @@
-use crate::{check, dimensions, Error, ExportOptions, Format, Result};
+use crate::{Error, ExportOptions, Format, Result, check, dimensions};
 use image::{
     DynamicImage, ExtendedColorType, GenericImageView, ImageDecoder, ImageEncoder, ImageFormat,
     ImageReader, Limits,
@@ -294,13 +294,27 @@ pub(crate) fn png(writer: impl Write, bytes: &[u8], w: u32, h: u32) -> Result<()
     Ok(())
 }
 pub(crate) fn merged(snapshot: &DocumentSnapshot, token: &CancellationToken) -> Result<Vec<u8>> {
-    let mut bytes =
-        Vec::with_capacity((u64::from(snapshot.width) * u64::from(snapshot.height) * 4) as usize);
-    for y in 0..snapshot.height {
+    use rayon::prelude::*;
+    let stride = snapshot.width as usize * 4;
+    let mut bytes = vec![0; stride * snapshot.height as usize];
+    let render = |(y, row): (usize, &mut [u8])| -> Result<()> {
         check(token)?;
-        for pixel in snapshot.read_row(0, y, snapshot.width)? {
-            bytes.extend(straight8(pixel.components()));
+        for (out, pixel) in
+            row.chunks_exact_mut(4)
+                .zip(snapshot.read_row(0, y as u32, snapshot.width)?)
+        {
+            out.copy_from_slice(&straight8(pixel.components()));
         }
+        Ok(())
+    };
+    if bytes.len() >= 4 * 1024 * 1024 {
+        bytes
+            .par_chunks_mut(stride)
+            .enumerate()
+            .with_min_len(16)
+            .try_for_each(render)?;
+    } else {
+        bytes.chunks_mut(stride).enumerate().try_for_each(render)?;
     }
     Ok(bytes)
 }
@@ -365,7 +379,7 @@ pub(crate) fn encode_snapshot(
                 ExtendedColorType::Rgb8,
             )?;
         }
-        Format::OpenRaster => unreachable!(),
+        Format::OpenRaster | Format::Psd => unreachable!(),
     }
     check(token)?;
     Ok(())

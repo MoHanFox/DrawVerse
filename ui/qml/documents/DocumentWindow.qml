@@ -60,16 +60,16 @@ ApplicationWindow {
     Row {
         id:windowButtons
         anchors.right:parent.right;anchors.rightMargin:2;y:root.multipleDocuments?0:2;height:30;z:2
-        IconButton {width:36;height:parent.height;padding:8;glyph:"minimize";tooltip:"最小化";onClicked:root.showMinimized()}
+        IconButton {width:36;height:parent.height;padding:8;glyph:"minimize";tooltip:Theme.t("最小化");onClicked:root.showMinimized()}
         IconButton {
             objectName:"documentWindowMaximize:"+root.windowData.id
             width:36;height:parent.height;padding:8
             glyph:root.maximized?"restore":"maximize"
-            tooltip:root.maximized?"还原":"最大化"
+            tooltip:root.maximized?Theme.t("还原"):Theme.t("最大化")
             onClicked:root.maximized?root.showNormal():root.showMaximized()
         }
         IconButton {
-            id:closeButton;width:36;height:parent.height;padding:8;glyph:"close";tooltip:"画布返回工作区"
+            id:closeButton;width:36;height:parent.height;padding:8;glyph:"close";tooltip:Theme.t("画布返回工作区")
             background:Rectangle {color:closeButton.down?"#b5222c":closeButton.hovered?"#f04450":"transparent"}
             onClicked:root.documents.returnWindow(root.windowData.id)
         }

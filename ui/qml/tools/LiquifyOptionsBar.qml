@@ -27,7 +27,7 @@ RowLayout {
         RowLayout {
             id:content;height:root.height;spacing:5
             Repeater {
-                model:[{key:"Push",title:"推拉",icon:"liquifyPush",tool:0},{key:"Bloat",title:"膨大",icon:"liquifyBloat",tool:1},{key:"Twirl",title:"扭曲",icon:"liquifyTwirl",tool:2},{key:"Reconstruct",title:"重建",icon:"liquifyReconstruct",tool:3}]
+                model:[{key:"Push",title:Theme.t("推拉"),icon:"liquifyPush",tool:0},{key:"Bloat",title:Theme.t("膨大"),icon:"liquifyBloat",tool:1},{key:"Twirl",title:Theme.t("扭曲"),icon:"liquifyTwirl",tool:2},{key:"Reconstruct",title:Theme.t("重建"),icon:"liquifyReconstruct",tool:3}]
                 delegate:ToolButton {
                     id:toolButton;required property var modelData
                     objectName:"liquify"+modelData.key;implicitWidth:52;implicitHeight:26;padding:4
@@ -41,7 +41,7 @@ RowLayout {
             }
             Rectangle {Layout.preferredWidth:1;Layout.preferredHeight:22;color:Theme.line}
             Repeater {
-                model:[{key:"Size",title:"尺寸",property:"liquifySize",max:15000,unit:"px",tip:"液化笔刷直径（像素）"},{key:"Strength",title:"强度",property:"liquifyStrength",max:100,unit:"%",tip:"每次推动、膨大、扭曲或重建的幅度"},{key:"Density",title:"密度",property:"liquifyDensity",max:100,unit:"%",tip:"中心影响区域与边缘衰减；越高中心影响区域越宽、边缘更硬"},{key:"Speed",title:"速度",property:"liquifySpeed",max:100,unit:"%",tip:"按住膨大、扭曲时每秒变化的速度"}]
+                model:[{key:"Size",title:Theme.t("尺寸"),property:"liquifySize",max:15000,unit:"px",tip:"液化笔刷直径（像素）"},{key:"Strength",title:Theme.t("强度"),property:"liquifyStrength",max:100,unit:"%",tip:"每次推动、膨大、扭曲或重建的幅度"},{key:"Density",title:Theme.t("密度"),property:"liquifyDensity",max:100,unit:"%",tip:"中心影响区域与边缘衰减；越高中心影响区域越宽、边缘更硬"},{key:"Speed",title:Theme.t("速度"),property:"liquifySpeed",max:100,unit:"%",tip:"按住膨大、扭曲时每秒变化的速度"}]
                 delegate:RowLayout {
                     id:parameter;required property var modelData;spacing:3
                     readonly property bool usable:!root.controller.liquifyBusy && !root.controller.drawing && (modelData.key!=="Speed" || root.controller.liquifyTool===1 || root.controller.liquifyTool===2)
@@ -67,23 +67,23 @@ RowLayout {
                 }
             }
             IconButton {objectName:"liquifyPressure";glyph:"pressure";implicitWidth:24;implicitHeight:24;padding:3;enabled:!root.controller.liquifyBusy && !root.controller.drawing;checkable:true;checked:root.controller.liquifyPressure;tooltip:checked?"压感已开启：压力控制液化强度":"压感已关闭：点击开启";onToggled:root.controller.liquifyPressure=checked}
-            CompactCheckBox {objectName:"liquifyFocus";text:"隐藏其他图层";enabled:!root.controller.liquifyBusy && !root.controller.drawing;checked:root.controller.liquifyFocus;font.pixelSize:10;onClicked:{const value=checked;Qt.callLater(()=>root.controller.liquifyFocus=value)}
+            CompactCheckBox {objectName:"liquifyFocus";text:Theme.t("隐藏其他图层");enabled:!root.controller.liquifyBusy && !root.controller.drawing;checked:root.controller.liquifyFocus;font.pixelSize:10;onClicked:{const value=checked;Qt.callLater(()=>root.controller.liquifyFocus=value)}
                 tooltip:"临时隐藏其他图层；退出液化后恢复原来的图层显示"}
         }
         ScrollBar.horizontal:ScrollBar {height:3;policy:ScrollBar.AsNeeded}
     }
     SettingsButton {
-        objectName:"liquifyReset";text:"重置";flatAction:true;enabled:root.canAct
+        objectName:"liquifyReset";text:Theme.t("重置");flatAction:true;enabled:root.canAct
         onClicked:root.controller.resetLiquify()
         ToolTip.delay:1000;ToolTip.visible:hovered;ToolTip.text:"恢复本次全部变形，继续液化"
     }
     SettingsButton {
-        objectName:"liquifyCancel";text:"取消";enabled:root.canAct
+        objectName:"liquifyCancel";text:Theme.t("取消");enabled:root.canAct
         onClicked:root.controller.finishLiquify(false)
         ToolTip.delay:1000;ToolTip.visible:hovered;ToolTip.text:"丢弃本次液化并退出"
     }
     SettingsButton {
-        objectName:"liquifyCommit";text:"确定";primary:true;enabled:root.canAct
+        objectName:"liquifyCommit";text:Theme.t("确定");primary:true;enabled:root.canAct
         onClicked:root.controller.finishLiquify(true)
         ToolTip.delay:1000;ToolTip.visible:hovered;ToolTip.text:"提交为一条液化历史并退出"
     }

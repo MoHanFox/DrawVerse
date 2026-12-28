@@ -729,6 +729,23 @@ impl Document {
                 .collect::<Vec<_>>(),
         )
     }
+    /// Attach a decoded adjustment to a fresh, otherwise empty imported layer.
+    pub fn set_import_filter(&mut self, id: u64, settings: crate::Adjustment, controls: String) -> Result<()> {
+        self.idle()?;
+        if self.revision != 0 || self.history_depth() != (0,0) || controls.len()>1024*1024
+            || !matches!(settings.kind,0..=2|11|12) || settings.lut.len()!=4097 {
+            return Err(Error::InvalidArgument("invalid imported adjustment"));
+        }
+        settings.validate()?;
+        let i=self.layer_index(id)?;
+        let l=&mut self.layers[i];
+        if l.group || l.mask || !l.tiles.is_empty() || l.filter.is_some() {
+            return Err(Error::InvalidArgument("adjustment must be an empty pixel layer"));
+        }
+        l.filter=Some(Arc::new(settings));
+        l.filter_controls=controls.into();
+        Ok(())
+    }
     pub fn set_import_nodes(&mut self, hierarchy: &[(u64, bool, bool, (u32, u32))]) -> Result<()> {
         self.idle()?;
         if self.revision != 0

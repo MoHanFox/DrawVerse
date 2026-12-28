@@ -41,7 +41,7 @@ PanelWindow {
         else readColor(Qt.rgba(i===3?n/255:tint.r,i===4?n/255:tint.g,i===5?n/255:tint.b,1))
     }
     flags:Qt.Dialog|Qt.FramelessWindowHint;modality:Qt.ApplicationModal
-    width:542;height:470;color:"transparent";title:"拾色器"
+    width:542;height:470;color:"transparent";title:Theme.t("拾色器")
     function updatePreview(){
         previewChanged(visible && preview.checked,tint)
     }
@@ -137,7 +137,7 @@ PanelWindow {
             }
             ColumnLayout {
                 Layout.fillWidth:true;spacing:3
-                Label {text:"新的";color:Theme.muted;Layout.alignment:Qt.AlignHCenter}
+                Label {text:Theme.t("新的");color:Theme.muted;Layout.alignment:Qt.AlignHCenter}
                 Column {
                     Layout.alignment:Qt.AlignHCenter
                     Rectangle {width:76;height:24;color:picker.tint}
@@ -145,7 +145,7 @@ PanelWindow {
                         MouseArea {anchors.fill:parent;onClicked:{picker.contentItem.forceActiveFocus();picker.readColor(picker.original)}}
                     }
                 }
-                Label {text:"当前";color:Theme.muted;Layout.alignment:Qt.AlignHCenter}
+                Label {text:Theme.t("当前");color:Theme.muted;Layout.alignment:Qt.AlignHCenter}
                 Repeater {
                     model:9
                     delegate:RowLayout {
@@ -188,11 +188,11 @@ PanelWindow {
         }
         RowLayout {
             Layout.fillWidth:true;spacing:6
-            CompactCheckBox {id:preview;text:"预览";checked:true;onToggled:picker.updatePreview()}
+            CompactCheckBox {id:preview;text:Theme.t("预览");checked:true;onToggled:picker.updatePreview()}
             Item {Layout.fillWidth:true}
-            SettingsButton {text:"重置";flatAction:true;Layout.preferredWidth:66;Layout.preferredHeight:28;onClicked:picker.readColor(picker.original)}
-            SettingsButton {text:"取消";Layout.preferredWidth:66;Layout.preferredHeight:28;onClicked:picker.hide()}
-            SettingsButton {text:"确定";primary:true;Layout.preferredWidth:66;Layout.preferredHeight:28;onClicked:{picker.hide();picker.acceptedColor(picker.tint)}}
+            SettingsButton {text:Theme.t("重置");flatAction:true;Layout.preferredWidth:66;Layout.preferredHeight:28;onClicked:picker.readColor(picker.original)}
+            SettingsButton {text:Theme.t("取消");Layout.preferredWidth:66;Layout.preferredHeight:28;onClicked:picker.hide()}
+            SettingsButton {text:Theme.t("确定");primary:true;Layout.preferredWidth:66;Layout.preferredHeight:28;onClicked:{picker.hide();picker.acceptedColor(picker.tint)}}
         }
     }
     Shortcut {sequence:"Escape";enabled:picker.active;onActivated:picker.hide()}

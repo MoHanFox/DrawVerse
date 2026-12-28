@@ -60,6 +60,7 @@ pub enum Format {
     Jpeg,
     WebP,
     OpenRaster,
+    Psd,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct ExportOptions {
@@ -170,6 +171,9 @@ pub fn load_with_storage(
         return Err(Error::Limit("input exceeds 256 MiB"));
     }
     check(token)?;
+    if bytes.starts_with(b"8BPS") {
+        return document::psd::decode(bytes,token,options,storage).map(|doc|(doc,Format::Psd));
+    }
     if bytes.starts_with(b"PK\x03\x04") {
         ora::decode(&bytes, token, options, storage).map(|doc| (doc, Format::OpenRaster))
     } else {
@@ -199,7 +203,9 @@ pub fn save(
     let mut temporary = tempfile::Builder::new()
         .prefix(".drawverse-")
         .tempfile_in(parent)?;
-    if options.format == Format::OpenRaster {
+    if options.format == Format::Psd {
+        document::psd::encode(&mut temporary,snapshot,token)?;
+    } else if options.format == Format::OpenRaster {
         ora::encode(&mut temporary, snapshot, active, token)?;
     } else {
         raster::encode_snapshot(&mut temporary, snapshot, options, token)?;

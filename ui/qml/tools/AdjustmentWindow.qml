@@ -50,7 +50,7 @@ PanelWindow {
     property string presetAction:""
     readonly property bool managing:presetAction!==""
     readonly property bool editablePreset:presetIndex>=2 && presetIndex-2<presets.length
-    readonly property var presetNames:["默认设置","自定义"].concat(presets.map(p=>p.name))
+    readonly property var presetNames:[Theme.t("默认设置"),Theme.t("自定义")].concat(presets.map(p=>p.name))
     function loadPresets(){
         try {
             const data=JSON.parse(PaintClient.blackWhitePresets())
@@ -70,8 +70,8 @@ PanelWindow {
         if(action!=="add" && !editablePreset)return
         presetAction=action
         let n=1
-        while(presetNames.includes("黑白 "+n))++n
-        nameField.text=action==="add"?"黑白 "+n:presetNames[presetIndex]
+        while(presetNames.includes(Theme.t("黑白 ")+n))++n
+        nameField.text=action==="add"?Theme.t("黑白 ")+n:presetNames[presetIndex]
         if(action!=="delete"){nameField.forceActiveFocus();nameField.selectAll()}
     }
     function savePreset(){
@@ -92,7 +92,7 @@ PanelWindow {
         if(presetAction==="add")presetIndex=list.length+1
         presetAction="";body.forceActiveFocus()
     }
-    title: kind===11?"色彩平衡":kind===12?"黑白":kind===0?"曲线":kind===1?"色阶":"色相 / 饱和度 / 明度"
+    title: kind===11?Theme.t("色彩平衡"):kind===12?Theme.t("黑白"):kind===0?Theme.t("曲线"):kind===1?Theme.t("色阶"):"色相 / 饱和度 / 明度"
     function reset() {
         presetAction="";presetIndex=0;zone=1;preserve=true
         tones=kind===12?sketch.slice():[0,0,0,0,0,0,0,0,0]
@@ -198,7 +198,7 @@ PanelWindow {
         x:12;y:36;width:parent.width-24;spacing:8
         ColumnLayout {
             Layout.fillWidth:true;enabled:root.ending===0;visible:root.kind===0;spacing:8
-            CompactComboBox {objectName:"adjustmentChannel";Layout.fillWidth:true;model:["RGB","红","绿","蓝"];currentIndex:root.channel;onActivated:root.channel=currentIndex}
+            CompactComboBox {objectName:"adjustmentChannel";Layout.fillWidth:true;model:["RGB",Theme.t("红"),Theme.t("绿"),Theme.t("蓝")];currentIndex:root.channel;onActivated:root.channel=currentIndex}
             AdjustmentCurve {
                 Layout.fillWidth:true;Layout.preferredHeight:260
                 points:root.curves[root.channel];modes:root.modes[root.channel];bins:root.bins
@@ -211,21 +211,21 @@ PanelWindow {
             RowLayout {
                 visible:root.kind===11;Layout.fillWidth:true
                 Repeater {
-                    model:["阴影","中间调","高光"]
+                    model:[Theme.t("阴影"),Theme.t("中间调"),Theme.t("高光")]
                     SettingsButton {Layout.fillWidth:true;Layout.preferredHeight:28;text:modelData;primary:root.zone===index;onClicked:root.zone=index}
                 }
             }
             RowLayout {
                 visible:root.kind===12;Layout.fillWidth:true
                 spacing:3
-                Label {visible:!root.managing;text:"预设";color:Theme.text}
+                Label {visible:!root.managing;text:Theme.t("预设");color:Theme.text}
                 CompactComboBox {
                     visible:!root.managing;Layout.fillWidth:true;model:root.presetNames;currentIndex:root.presetIndex
                     onActivated:index=>root.selectPreset(index)
                 }
-                IconButton {visible:!root.managing;glyph:"plus";tooltip:"保存为预设";onClicked:root.manage("add")}
-                IconButton {visible:!root.managing;glyph:"trash";tooltip:"删除此预设";enabled:root.editablePreset;onClicked:root.manage("delete")}
-                IconButton {visible:!root.managing;glyph:"renamePreset";tooltip:"重命名预设";enabled:root.editablePreset;onClicked:root.manage("rename")}
+                IconButton {visible:!root.managing;glyph:"plus";tooltip:Theme.t("保存为预设");onClicked:root.manage("add")}
+                IconButton {visible:!root.managing;glyph:"trash";tooltip:Theme.t("删除此预设");enabled:root.editablePreset;onClicked:root.manage("delete")}
+                IconButton {visible:!root.managing;glyph:"renamePreset";tooltip:Theme.t("重命名预设");enabled:root.editablePreset;onClicked:root.manage("rename")}
                 TextField {
                     id:nameField;objectName:"bwPresetName";Layout.fillWidth:true;Layout.preferredHeight:28
                     visible:root.managing && root.presetAction!=="delete"
@@ -235,12 +235,12 @@ PanelWindow {
                 }
                 Label {
                     visible:root.presetAction==="delete";Layout.fillWidth:true;elide:Text.ElideMiddle
-                    text:"删除「"+nameField.text+"」？";color:Theme.text
+                    text:Theme.t("删除「")+nameField.text+"」？";color:Theme.text
                 }
-                SettingsButton {visible:root.managing;text:"取消";flatAction:true;onClicked:root.presetAction=""}
+                SettingsButton {visible:root.managing;text:Theme.t("取消");flatAction:true;onClicked:root.presetAction=""}
                 SettingsButton {
                     visible:root.managing;primary:true
-                    text:root.presetAction==="delete"?"删除":root.presetAction==="rename"?"改名":"保存"
+                    text:root.presetAction==="delete"?Theme.t("删除"):root.presetAction==="rename"?Theme.t("改名"):Theme.t("保存")
                     enabled:root.presetAction==="delete" || (nameField.text.trim().length>0 && !root.presetNames.includes(nameField.text.trim()))
                     onClicked:root.savePreset()
                 }
@@ -252,7 +252,7 @@ PanelWindow {
                     readonly property bool bw:root.kind===12
                     readonly property int slot:bw?index:root.zone*3+index
                     enabled:!root.managing;name:"tone"+index
-                    caption:bw?["红色","黄色","绿色","青色","蓝色","洋红"][index]:["青色 — 红色","洋红 — 绿色","黄色 — 蓝色"][index]
+                    caption:bw?[Theme.t("红色"),Theme.t("黄色"),Theme.t("绿色"),Theme.t("青色"),Theme.t("蓝色"),Theme.t("洋红")][index]:[Theme.t("青色 — 红色"),Theme.t("洋红 — 绿色"),Theme.t("黄色 — 蓝色")][index]
                     spectrum:3;from:bw?-200:-100;to:bw?300:100;unit:bw?"%":""
                     opposite:bw?"black":["#4adada","#ed6ad6","#ffda58"][index]
                     tint:bw?["#ed5757","#ffda58","#50d483","#4adada","#548cff","#ed6ad6"][index]:["#ed5757","#50d483","#548cff"][index]
@@ -260,18 +260,18 @@ PanelWindow {
                     onEdited:number=>root.changeTone(slot,number)
                 }
             }
-            CompactCheckBox {visible:root.kind===11;text:"保持明度";checked:root.preserve;onToggled:root.preserve=checked}
-            CompactCheckBox {visible:root.kind===12;enabled:!root.managing;text:"色调";checked:root.colorize;onToggled:{root.colorize=checked;root.presetIndex=1}}
-            AdjustmentColorSlider {Layout.fillWidth:true;visible:root.kind===12;enabled:root.colorize && !root.managing;opacity:enabled?1:.45;caption:"色相";unit:"°";from:0;to:360;value:root.hue;onEdited:number=>{root.hue=number;root.presetIndex=1}}
-            AdjustmentColorSlider {Layout.fillWidth:true;visible:root.kind===12;enabled:root.colorize && !root.managing;opacity:enabled?1:.45;caption:"饱和度";from:0;spectrum:1;tint:Qt.hsla(root.hue/360,1,.5,1);value:root.saturation;onEdited:number=>{root.saturation=number;root.presetIndex=1}}
+            CompactCheckBox {visible:root.kind===11;text:Theme.t("保持明度");checked:root.preserve;onToggled:root.preserve=checked}
+            CompactCheckBox {visible:root.kind===12;enabled:!root.managing;text:Theme.t("色调");checked:root.colorize;onToggled:{root.colorize=checked;root.presetIndex=1}}
+            AdjustmentColorSlider {Layout.fillWidth:true;visible:root.kind===12;enabled:root.colorize && !root.managing;opacity:enabled?1:.45;caption:Theme.t("色相");unit:"°";from:0;to:360;value:root.hue;onEdited:number=>{root.hue=number;root.presetIndex=1}}
+            AdjustmentColorSlider {Layout.fillWidth:true;visible:root.kind===12;enabled:root.colorize && !root.managing;opacity:enabled?1:.45;caption:Theme.t("饱和度");from:0;spectrum:1;tint:Qt.hsla(root.hue/360,1,.5,1);value:root.saturation;onEdited:number=>{root.saturation=number;root.presetIndex=1}}
         }
         AdjustmentLevels {Layout.fillWidth:true;visible:root.kind===1;enabled:root.ending===0;settings:root;bins:root.histogram.length===4?root.histogram[0]:[]}
         ColumnLayout {
             Layout.fillWidth:true;enabled:root.ending===0;visible:root.kind===2;spacing:9
-            AdjustmentColorSlider {Layout.fillWidth:true;name:"adjustHue";caption:"色相";unit:"°";from:root.colorize?0:-180;to:root.colorize?360:180;value:root.hue;spectrum:0;onEdited:number=>root.hue=number}
-            AdjustmentColorSlider {Layout.fillWidth:true;name:"adjustSaturation";caption:"饱和度";from:root.colorize?0:-100;value:root.saturation;spectrum:1;tint:Qt.hsla(((root.hue%360)+360)%360/360,1,.5,1);onEdited:number=>root.saturation=number}
-            AdjustmentColorSlider {Layout.fillWidth:true;name:"adjustLightness";caption:"明度";value:root.lightness;spectrum:2;tint:Qt.hsla(((root.hue%360)+360)%360/360,1,.5,1);onEdited:number=>root.lightness=number}
-            CompactCheckBox {objectName:"adjustmentColorize";text:"着色";checked:root.colorize;onToggled:{root.colorize=checked;root.hue=0;root.saturation=checked?25:0}}
+            AdjustmentColorSlider {Layout.fillWidth:true;name:"adjustHue";caption:Theme.t("色相");unit:"°";from:root.colorize?0:-180;to:root.colorize?360:180;value:root.hue;spectrum:0;onEdited:number=>root.hue=number}
+            AdjustmentColorSlider {Layout.fillWidth:true;name:"adjustSaturation";caption:Theme.t("饱和度");from:root.colorize?0:-100;value:root.saturation;spectrum:1;tint:Qt.hsla(((root.hue%360)+360)%360/360,1,.5,1);onEdited:number=>root.saturation=number}
+            AdjustmentColorSlider {Layout.fillWidth:true;name:"adjustLightness";caption:Theme.t("明度");value:root.lightness;spectrum:2;tint:Qt.hsla(((root.hue%360)+360)%360/360,1,.5,1);onEdited:number=>root.lightness=number}
+            CompactCheckBox {objectName:"adjustmentColorize";text:Theme.t("着色");checked:root.colorize;onToggled:{root.colorize=checked;root.hue=0;root.saturation=checked?25:0}}
         }
     }
     ColumnLayout {
@@ -279,11 +279,11 @@ PanelWindow {
         Label {Layout.fillWidth:true;visible:PaintClient.adjustmentFailed;text:PaintClient.lastError;wrapMode:Text.Wrap;color:"#e49a85"}
         RowLayout {
             Layout.fillWidth:true;spacing:6
-            CompactCheckBox {text:"预览";checked:root.preview;enabled:root.ending===0;onToggled:root.preview=checked}
+            CompactCheckBox {text:Theme.t("预览");checked:root.preview;enabled:root.ending===0;onToggled:root.preview=checked}
             Item {Layout.fillWidth:true}
-            SettingsButton {text:"重置";flatAction:true;Layout.preferredWidth:66;Layout.preferredHeight:28;enabled:root.ending===0;onClicked:root.reset()}
-            SettingsButton {objectName:"adjustmentCancel";text:"取消";enabled:root.ending===0;Layout.preferredWidth:66;Layout.preferredHeight:28;onClicked:{root.ending=3;root.process()}}
-            SettingsButton {objectName:"adjustmentApply";text:PaintClient.adjustmentBusy && root.ending===2?"应用中…":"确定";primary:true;Layout.preferredWidth:66;Layout.preferredHeight:28;enabled:root.ending===0 && !root.managing;onClicked:{root.ending=2;root.dirty=true;root.process()}}
+            SettingsButton {text:Theme.t("重置");flatAction:true;Layout.preferredWidth:66;Layout.preferredHeight:28;enabled:root.ending===0;onClicked:root.reset()}
+            SettingsButton {objectName:"adjustmentCancel";text:Theme.t("取消");enabled:root.ending===0;Layout.preferredWidth:66;Layout.preferredHeight:28;onClicked:{root.ending=3;root.process()}}
+            SettingsButton {objectName:"adjustmentApply";text:PaintClient.adjustmentBusy && root.ending===2?Theme.t("应用中…"):Theme.t("确定");primary:true;Layout.preferredWidth:66;Layout.preferredHeight:28;enabled:root.ending===0 && !root.managing;onClicked:{root.ending=2;root.dirty=true;root.process()}}
         }
     }
 }

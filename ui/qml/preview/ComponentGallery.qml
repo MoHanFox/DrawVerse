@@ -21,15 +21,15 @@ ApplicationWindow {
             ComboBox {
                 id: sample
                 objectName: "previewComponentChoice"
-                model: ["欢迎页","笔尖方向盘","参数滑条","画笔列表","画笔设置","图层"]
+                model: [Theme.t("欢迎页"),Theme.t("笔尖方向盘"),Theme.t("参数滑条"),Theme.t("画笔列表"),Theme.t("画笔设置"),Theme.t("图层")]
                 implicitWidth: 150
             }
-            Label {id:widthCaption; text: "宽"}
+            Label {id:widthCaption; text: Theme.t("宽")}
             CompactSpinBox {scrubLabel: widthCaption; id: previewWidth; from: 180; to: 1800; value: 520; editable: true}
-            Label {id:heightCaption; text: "高"}
+            Label {id:heightCaption; text: Theme.t("高")}
             CompactSpinBox {scrubLabel: heightCaption; id: previewHeight; from: 120; to: 1800; value: 600; editable: true}
             ComboBox {id: zoom; model: ["50%","75%","100%","125%","150%","200%"]; currentIndex: 2; implicitWidth: 90}
-            ComboBox {id: background; model: ["默认背景","黑色","灰色","白色"]; implicitWidth: 115}
+            ComboBox {id: background; model: [Theme.t("默认背景"),Theme.t("黑色"),Theme.t("灰色"),Theme.t("白色")]; implicitWidth: 115}
             Item {Layout.fillWidth: true}
         }
         implicitHeight: 48
@@ -78,9 +78,9 @@ ApplicationWindow {
         Item {
             ColumnLayout {
                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 16
-                ParameterSlider {id: sizeSlider; title: "大小"; unit: "px"; from: 1; to: 15000; value: 2000; onCommitted: n => sizeSlider.value=n}
-                ParameterSlider {id: opacitySlider; title: "不透明度"; unit: "%"; value: 75; onCommitted: n => opacitySlider.value=n}
-                CompactCheckBox {text: "预览选项"; checked: true}
+                ParameterSlider {id: sizeSlider; title: Theme.t("大小"); unit: "px"; from: 1; to: 15000; value: 2000; onCommitted: n => sizeSlider.value=n}
+                ParameterSlider {id: opacitySlider; title: Theme.t("不透明度"); unit: "%"; value: 75; onCommitted: n => opacitySlider.value=n}
+                CompactCheckBox {text: Theme.t("预览选项"); checked: true}
             }
         }
     }

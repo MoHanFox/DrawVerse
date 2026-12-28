@@ -1,6 +1,6 @@
 # DrawVerse 绘制架构现状
 
-代码基线为 `b3e701b`（develop）。本文记录这一版的实现。[下一阶段计划](gpu-residency-roadmap.md)单独维护。[早期卡顿报告](report1.txt)保留了最初的复现环境，报告中的排查状态只适用于当时的版本。
+代码基线为 `b3e701b`（develop）。本文记录这一版的实现。[下一阶段计划](gpu-residency-roadmap.md)单独维护。
 
 ## 一笔画如何到达屏幕
 
@@ -24,18 +24,18 @@ Windows 可以用 `DV_RAW_MOUSE=1` 启用独立鼠标输入队列。直接向客
 
 ### 文档与笔刷
 
-- [笔触调度](../core/crates/paint-core/src/document/mod.rs)按落点计算压力响应、流量、间距及笔刷动态。流量控制一次落点增加多少覆盖率，透明度压感控制整笔在当前位置能达到的上限。对普通干笔，令已有覆盖率为 a、压力上限为 p、形状乘流量为 w，更新为 `a + w × max(p − a, 0)`。回压不会擦掉前面的笔迹。
-- [笔刷程序](../core/crates/paint-core/src/brushes/model/brush_program.rs)可以为无压感、恒定满压的鼠标省略无效的透明度上限记录。数位笔即使第一点满压也保留压力变化能力。
-- [绘制分派](../core/crates/paint-core/src/document/tools/round_paint.rs)以 64 × 64 像素图块工作。符合条件的大柔边圆笔由 CPU 并行更新单通道数据，并记录显示用落点。复杂笔尖、纹理等可进入 [wgpu 计算路径](../core/crates/paint-gpu/src/stamp.rs)。具体路径受笔刷模式、选区、混合、设备和内存预算影响。
-- [图块存储](../core/crates/paint-core/src/pixels/tile.rs)支持完整像素、单色加覆盖率、笔前底色加覆盖率等表示。透明底满不透明度时，输出 Alpha 可以与压感记录共享同一图块。已有底色时保留笔前像素，避免把底图的 Alpha 当作笔触覆盖率。显存缓存失效后，仍能从文档恢复。
+- [笔触调度](../../core/crates/paint-core/src/document/mod.rs)按落点计算压力响应、流量、间距及笔刷动态。流量控制一次落点增加多少覆盖率，透明度压感控制整笔在当前位置能达到的上限。对普通干笔，令已有覆盖率为 a、压力上限为 p、形状乘流量为 w，更新为 `a + w × max(p − a, 0)`。回压不会擦掉前面的笔迹。
+- [笔刷程序](../../core/crates/paint-core/src/brushes/model/brush_program.rs)可以为无压感、恒定满压的鼠标省略无效的透明度上限记录。数位笔即使第一点满压也保留压力变化能力。
+- [绘制分派](../../core/crates/paint-core/src/document/tools/round_paint.rs)以 64 × 64 像素图块工作。符合条件的大柔边圆笔由 CPU 并行更新单通道数据，并记录显示用落点。复杂笔尖、纹理等可进入 [wgpu 计算路径](../../core/crates/paint-gpu/src/stamp.rs)。具体路径受笔刷模式、选区、混合、设备和内存预算影响。
+- [图块存储](../../core/crates/paint-core/src/pixels/tile.rs)支持完整像素、单色加覆盖率、笔前底色加覆盖率等表示。透明底满不透明度时，输出 Alpha 可以与压感记录共享同一图块。已有底色时保留笔前像素，避免把底图的 Alpha 当作笔触覆盖率。显存缓存失效后，仍能从文档恢复。
 
 ### 两套 GPU 资源的边界
 
 | 位置 | 已复用的数据 | 仍需付出的成本 |
 |---|---|---|
-| Rust wgpu 计算 | 笔尖、纸纹、当前图块、笔前底色和压力记录的设备缓存 | [计算着色器](../core/crates/paint-gpu/src/stamp.wgsl)输出后，执行器仍复制结果到可映射缓冲并读取变化标志和图块数据 |
-| 文档到 Qt | [FFI](../core/crates/paint-ffi/src/engine/composition_api.rs)提供落点、版本和只读数据引用，[合成包](../ui/src/engine/CompositionPacket.cpp)按内容身份复用数据 | 固定 CPU 内存引用只能减少主机复制，向显卡上传仍有成本 |
-| Qt QRhi 显示 | [合成节点](../ui/src/canvas/CompositionNode.cpp)按版本复用显存图块，[片元着色器](../ui/shaders/ink.frag)重放压力变化 | 缺页、日志不完整或笔刷不支持重放时，需要单通道或 RGBA 数据恢复 |
+| Rust wgpu 计算 | 笔尖、纸纹、当前图块、笔前底色和压力记录的设备缓存 | [计算着色器](../../core/crates/paint-gpu/src/stamp.wgsl)输出后，执行器仍复制结果到可映射缓冲并读取变化标志和图块数据 |
+| 文档到 Qt | [FFI](../../core/crates/paint-ffi/src/engine/composition_api.rs)提供落点、版本和只读数据引用，[合成包](../../ui/src/engine/CompositionPacket.cpp)按内容身份复用数据 | 固定 CPU 内存引用只能减少主机复制，向显卡上传仍有成本 |
+| Qt QRhi 显示 | [合成节点](../../ui/src/canvas/CompositionNode.cpp)按版本复用显存图块，[片元着色器](../../ui/shaders/ink.frag)重放压力变化 | 缺页、日志不完整或笔刷不支持重放时，需要单通道或 RGBA 数据恢复 |
 
 显示端区分合成计划的内容 ID 与引擎图块版本 ID。每块最多保留 64 个显示落点。透明底可以从上一版 Alpha 继续计算。白底和已有笔迹使用整笔覆盖率的变化量叠加，已有底色需要可用的基底版本。日志超限时走恢复路径。这个上限不限制用户笔触长度。
 
@@ -61,7 +61,7 @@ foreach ($mask in 0, 1, 2, 3) {
 }
 ```
 
-在干净的终端中运行。不要同时设置 `DV_AIRBRUSH_DEMO`、`DV_CPU_INK_PREVIEW`、`DRAWVERSE_CPU_DISPLAY_REFERENCE` 或 `DV_VERIFY_GPU_INK`。这些变量按是否存在判断，设成 0 也可能启用。另有[气笔演示脚本](../tools/airbrush-demo.cmd)，用途是重复画线和撤销。
+在干净的终端中运行。不要同时设置 `DV_AIRBRUSH_DEMO`、`DV_CPU_INK_PREVIEW`、`DRAWVERSE_CPU_DISPLAY_REFERENCE` 或 `DV_VERIFY_GPU_INK`。这些变量按是否存在判断，设成 0 也可能启用。另有[气笔演示脚本](../../tools/airbrush-demo.cmd)，用途是重复画线和撤销。
 
 | 指标 | 解释 |
 |---|---|
@@ -74,4 +74,4 @@ foreach ($mask in 0, 1, 2, 3) {
 
 2000px 动态压感斜线在透明目标层上，三轮帧间隔 P95 的中位数为仅透明度 39 ms、两项同时开启 37 ms。另一次 48 步往返引擎测试中，图片笔尖叠加纹理及已有笔迹的 GPU 平均每步 5.03 ms，白底柔边笔叠加纹理为 20.23 ms。后两项不含窗口呈现时间，不能直接换算成帧率。后续比较应在同一台机器上重新采集基线。
 
-对应入口为 [PaintingBenchmark](../ui/src/app/PaintingBenchmark.cpp)、[residentInk 像素对照](../ui/tests/gpu_composition_tests.cpp) 和 [textured_soft_tool_timing](../core/crates/paint-gpu/tests/brush.rs)。后者使用 `DV_TEST_PRESSURE_BASE=1`、`DV_TEST_LARGE_PAPER=1`、`DV_LONG=1`，两组分别增加 `DV_TEST_IMAGE_TIP=1` 或 `DV_TEST_WHITE=1`。
+对应入口为 [PaintingBenchmark](../../ui/src/app/PaintingBenchmark.cpp)、[residentInk 像素对照](../../ui/tests/gpu_composition_tests.cpp) 和 [textured_soft_tool_timing](../../core/crates/paint-gpu/tests/brush.rs)。后者使用 `DV_TEST_PRESSURE_BASE=1`、`DV_TEST_LARGE_PAPER=1`、`DV_LONG=1`，两组分别增加 `DV_TEST_IMAGE_TIP=1` 或 `DV_TEST_WHITE=1`。

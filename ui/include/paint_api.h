@@ -385,6 +385,10 @@
 
 #define PAINT_FILE_PNG 1
 
+#define PAINT_FILE_PSD 6
+
+#define PAINT_FILE_PSD_COPY 7
+
 #define PAINT_FILE_QUEUED 1
 
 #define PAINT_FILE_RUNNING 2

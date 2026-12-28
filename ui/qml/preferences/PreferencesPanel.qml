@@ -8,16 +8,17 @@ import "../controls"
 SettingsDialog {
     id: root
     objectName: "preferencesDialog"
-    title: "首选项"
+    title: Theme.t("首选项")
     signal shortcutsRequested()
     property int section: 0
     property string selectedComputeDevice: "auto"
     readonly property var sections: [
-        { name:"性能", icon:"settings", page:0 },
-        { name:"暂存盘", icon:"folder", page:4 },
-        { name:"历史", icon:"history", page:1 },
-        { name:"界面", icon:"dock", page:2 },
-        { name:"偏好", label:"手绘板与笔刷", icon:"brush", page:3 }
+        { name:Theme.t("性能"), icon:"settings", page:0 },
+        { name:Theme.t("暂存盘"), icon:"folder", page:4 },
+        { name:Theme.t("历史"), icon:"history", page:1 },
+        { name:Theme.t("界面"), icon:"dock", page:2 },
+        { name:Theme.t("偏好"), label:Theme.t("手绘板与笔刷"), icon:"brush", page:3 },
+        { name:Theme.english?"About":"关于", icon:"about", page:5 }
     ]
     onSectionChanged: viewport.contentY = 0
     function syncComputeSelection() {
@@ -128,7 +129,7 @@ SettingsDialog {
                 SettingsButton {
                     objectName: "preferencesShortcuts"
                     Layout.fillWidth: true
-                    text: "键盘快捷键…"
+                    text: Theme.t("键盘快捷键…")
                     onClicked: root.shortcutsRequested()
                 }
             }
@@ -150,7 +151,7 @@ SettingsDialog {
                         ColumnLayout {
                             visible: root.section === 0
                             Layout.fillWidth: true; spacing: 10
-                            Heading { text: "计算设备" }
+                            Heading { text: Theme.t("计算设备") }
                             Option {
                                 id: computeDevice
                                 objectName: "computeDevice"
@@ -165,25 +166,25 @@ SettingsDialog {
                             }
                             Note {
                                 objectName: "computeStatus"
-                                text: "当前使用 " + PaintClient.computeStatus + "\n用于液化计算、画布及图层渲染与合成。保存后在各文档空闲时生效，无需重启。"
+                                text: Theme.t("当前使用 ") + PaintClient.computeStatus + "\n用于液化计算、画布及图层渲染与合成。保存后在各文档空闲时生效，无需重启。"
                             }
                             Rule {}
-                            Heading { text: "渲染内存" }
-                            Amount { id: renderMemory; label: "内存预算"; unit: "MiB"; from: 512; to: 1048576; stepSize: 256 }
-                            Amount { id: renderGpu; label: "显存预算"; unit: "MiB"; from: 0; to: 1048576; stepSize: 128 }
+                            Heading { text: Theme.t("渲染内存") }
+                            Amount { id: renderMemory; label: Theme.t("内存预算"); unit: "MiB"; from: 512; to: 1048576; stepSize: 256 }
+                            Amount { id: renderGpu; label: Theme.t("显存预算"); unit: "MiB"; from: 0; to: 1048576; stepSize: 128 }
                             Note { text: "显存设为 0 时自动分配。内存预算在下次启动时生效。" }
                             Rule {}
-                            Heading { text: "任务反馈" }
-                            Amount { id: taskProgressDelay; objectName: "taskProgressDelay"; label: "显示进度的延迟"; unit: "毫秒"; from: 0; to: 10000; stepSize: 100 }
+                            Heading { text: Theme.t("任务反馈") }
+                            Amount { id: taskProgressDelay; objectName: "taskProgressDelay"; label: Theme.t("显示进度的延迟"); unit: Theme.t("毫秒"); from: 0; to: 10000; stepSize: 100 }
                             Note { text: "任务耗时超过此值才显示进度。设为 0 可立即显示。" }
                         }
                         ColumnLayout {
                             visible: root.section === 4
                             Layout.fillWidth: true; spacing: 10
-                            Heading { text: "暂存目录" }
+                            Heading { text: Theme.t("暂存目录") }
                             CompactTextField {
                                 id: storageDirectory; objectName: "storageDirectory"
-                                placeholderText: "默认：" + (PaintClient.storageInfo.systemDirectory || "系统临时目录")
+                                placeholderText: Theme.t("默认：") + (PaintClient.storageInfo.systemDirectory || Theme.t("系统临时目录"))
                                 placeholderTextColor: Theme.muted
                                 horizontalAlignment: Text.AlignLeft
                                 Layout.fillWidth: true; Layout.minimumWidth: 0
@@ -193,67 +194,125 @@ SettingsDialog {
                             }
                             RowLayout {
                                 Layout.alignment: Qt.AlignRight
-                                SettingsButton { objectName: "useSystemStorageDirectory"; text: "使用系统目录"; enabled: !PaintClient.storageBusy; onClicked: storageDirectory.text = "" }
-                                SettingsButton { text: "选择目录…"; enabled: !PaintClient.storageBusy; onClicked: folder.open() }
+                                SettingsButton { objectName: "useSystemStorageDirectory"; text: Theme.t("使用系统目录"); enabled: !PaintClient.storageBusy; onClicked: storageDirectory.text = "" }
+                                SettingsButton { text: Theme.t("选择目录…"); enabled: !PaintClient.storageBusy; onClicked: folder.open() }
                             }
                             Note {
                                 text: PaintClient.storageBusy ? "正在检查暂存盘…" : PaintClient.storageMessage ||
                                       (PaintClient.storageInfo.availableGiB === undefined ? "暂存设置在下次启动时生效。"
-                                       : "当前磁盘可用 " + Number(PaintClient.storageInfo.availableGiB).toFixed(2) + " GiB，已清理 " + Number(PaintClient.storageInfo.removedRuns || 0) + " 个残留目录。")
+                                       : Theme.t("当前磁盘可用 ") + Number(PaintClient.storageInfo.availableGiB).toFixed(2) + " GiB，已清理 " + Number(PaintClient.storageInfo.removedRuns || 0) + Theme.t(" 个残留目录。"))
                             }
                             Rule {}
-                            Heading { text: "缓存与空间" }
-                            Amount { id: storageMemory; objectName: "storageMemory"; label: "图块缓存"; unit: "MiB"; from: 64; to: 1048576; stepSize: 256; enabled: !PaintClient.storageBusy }
+                            Heading { text: Theme.t("缓存与空间") }
+                            Amount { id: storageMemory; objectName: "storageMemory"; label: Theme.t("图块缓存"); unit: "MiB"; from: 64; to: 1048576; stepSize: 256; enabled: !PaintClient.storageBusy }
                             Amount { id: storageScratch; objectName: "storageScratch"; label: "单文档瓦片暂存上限"; unit: "GiB"; from: 1; to: 64; enabled: !PaintClient.storageBusy }
-                            Amount { id: storageReserve; objectName: "storageReserve"; label: "预留磁盘空间"; unit: "MiB"; from: 0; to: 16384; stepSize: 256; enabled: !PaintClient.storageBusy }
+                            Amount { id: storageReserve; objectName: "storageReserve"; label: Theme.t("预留磁盘空间"); unit: "MiB"; from: 0; to: 16384; stepSize: 256; enabled: !PaintClient.storageBusy }
                             Note { text: "暂存目录和缓存设置保存后，下次启动生效。" }
                         }
                         ColumnLayout {
                             visible: root.section === 1
                             Layout.fillWidth: true; spacing: 12
-                            Heading { text: "撤销与重做" }
-                            Amount { id: historyLimit; objectName: "historyLimit"; label: "历史记录上限"; unit: "步"; from: 60; to: 1000; stepSize: 10; enabled: !PaintClient.drawing }
+                            Heading { text: Theme.t("撤销与重做") }
+                            Amount { id: historyLimit; objectName: "historyLimit"; label: Theme.t("历史记录上限"); unit: Theme.t("步"); from: 60; to: 1000; stepSize: 10; enabled: !PaintClient.drawing }
                             Note { text: "应用后会裁剪已打开文档中超出上限的最早记录。裁剪后的边界不再显示为“初始状态”。" }
                             SettingsButton {
-                                text: "立即应用上限"; enabled: !PaintClient.drawing
+                                text: Theme.t("立即应用上限"); enabled: !PaintClient.drawing
                                 onClicked: { PaintClient.historyLimit = historyLimit.value; PaintClient.applyHistoryLimit() }
                             }
                         }
                         ColumnLayout {
                             visible: root.section === 2
                             Layout.fillWidth: true; spacing: 12
-                            Heading { text: "界面缩放（DPI）" }
+                            Heading { text: "语言 / Language" }
+                            Option {
+                                objectName:"interfaceLanguage"
+                                model:["简体中文","English"]
+                                currentIndex:Theme.english ? 1 : 0
+                                onActivated:index=>Theme.setEnglish(index===1)
+                            }
+                            Heading { text: Theme.t("界面缩放（DPI）") }
                             RowLayout {
                                 Layout.fillWidth:true
                                 Option {
                                     id:uiScale
                                     objectName:"interfaceScale"
                                     readonly property var steps:[100,110,115,120,125,130,140,150,175]
-                                    model:steps.map(n=>n+"%"+(n===125?"（默认）":""))
+                                    model:steps.map(n=>n+"%"+(n===125?Theme.t("（默认）"):""))
                                     currentIndex:steps.indexOf(Workspace.interfaceScale)
                                     onActivated:index=>Workspace.interfaceScale=steps[index]
                                 }
                                 SettingsButton {
-                                    text:"恢复默认"
+                                    text:Theme.t("恢复默认")
                                     enabled:Workspace.interfaceScale!==125
                                     onClicked:Workspace.interfaceScale=125
                                 }
                             }
-                            Note {text:"在系统缩放基础上调整菜单、面板和窗口大小。自动保存，重启 DrawVerse 后生效，不改变文档分辨率。"}
-                            Heading { text: "工作区" }
+                            Note {text:Theme.t("在系统缩放基础上调整菜单、面板和窗口大小。自动保存，重启 DrawVerse 后生效，不改变文档分辨率。")}
+                            Heading { text: Theme.t("工作区") }
                             CompactCheckBox {
                                 objectName: "developerConsoleToggle"
-                                text: "开发者控制台"
+                                text: Theme.t("开发者控制台")
                                 font.pixelSize: 11
                                 checked: Workspace.developerConsole
                                 onToggled: Workspace.developerConsole = checked
                             }
-                            Note { text: "显示或隐藏开发者控制台。更改立即生效。" }
+                            Note { text: Theme.t("显示或隐藏开发者控制台。更改立即生效。") }
+                        }
+                        RowLayout {
+                            visible: root.section === 5
+                            Layout.fillWidth: true
+                            Layout.topMargin: 8
+                            spacing: 18
+                            Image {
+                                source: "../assets/logo.png"
+                                Layout.preferredWidth: 58
+                                Layout.preferredHeight: 58
+                                Layout.alignment: Qt.AlignTop
+                                fillMode: Image.PreserveAspectFit
+                                mipmap: true
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Label {
+                                    text: "DrawVerse  " + Qt.application.version
+                                    font: Theme.dialogTitleFont
+                                    color: Theme.strongText
+                                }
+                                Label {
+                                    readonly property string repo: "https://github.com/MoHanFox/DrawVerse"
+                                    text: repo
+                                    color: "#80b8ff"
+                                    font.pixelSize: 12
+                                    font.underline: linkArea.containsMouse
+                                    MouseArea {
+                                        id: linkArea
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: Qt.openUrlExternally(parent.repo)
+                                    }
+                                }
+                                Rule {}
+                                Heading { text: Theme.english ? "Author" : "作者" }
+                                Note { text: Theme.english ? "MoHanFox and contributors" : "MoHanFox 以及贡献者" }
+                                Heading { text: Theme.english ? "License" : "许可协议" }
+                                Note { text: "Creative Commons BY-NC-SA 4.0 International" }
+                                Rule {}
+                                Note {
+                                    text: Theme.english ? "Built with Rust and Qt Quick for digital painting."
+                                                        : "基于 Rust 和 Qt Quick 构建的数字绘画软件。"
+                                }
+                                Note {
+                                    text: Theme.english ? "Thank you to everyone who contributes code, artwork and feedback."
+                                                        : "感谢每一位贡献代码、作品和使用反馈的创作者。"
+                                }
+                            }
                         }
                         ColumnLayout {
                             visible: root.section === 3
                             Layout.fillWidth: true; spacing: 12
-                            Heading { text: "手绘板输入" }
+                            Heading { text: Theme.t("手绘板输入") }
                             Option {
                                 objectName: "tabletInputApi"
                                 readonly property var modes: ["auto", "windows-ink", "wintab"]
@@ -263,13 +322,13 @@ SettingsDialog {
                             }
                             Note {
                                 objectName: "tabletInputStatus"
-                                text: "当前输入 " + PaintClient.tabletInputBackend + "。更改后重启生效。自动模式在 WinTab 驱动不可用时使用 Windows Ink。"
+                                text: Theme.t("当前输入 ") + PaintClient.tabletInputBackend + "。更改后重启生效。自动模式在 WinTab 驱动不可用时使用 Windows Ink。"
                             }
                             Rule {}
                             Heading { text: "画笔、橡皮与涂抹" }
                             Option {
                                 objectName: "brushToolIsolation"
-                                model: ["共用笔刷参数", "仅独立设置大小、不透明度和流量", "各自独立设置全部参数"]
+                                model: [Theme.t("共用笔刷参数"), "仅独立设置大小、不透明度和流量", "各自独立设置全部参数"]
                                 currentIndex: PaintClient.brushLibrary.toolIsolation
                                 enabled: !PaintClient.drawing && PaintClient.brushLibraryReady
                                 onActivated: PaintClient.brushLibrary.toolIsolation = currentIndex
@@ -285,14 +344,17 @@ SettingsDialog {
             spacing: 12
             Layout.topMargin: 4
             Note {
-                text: PaintClient.storageBusy || PaintClient.computeBusy ? "正在处理设置…"
+                visible: root.section !== 5
+                text: PaintClient.storageBusy || PaintClient.computeBusy ? Theme.t("正在处理设置…")
                     : PaintClient.storageMessage || (root.section === 2 || root.section === 3 ? "本页更改自动保存" : "保存设置会应用所有页面的更改")
             }
-            SettingsButton { horizontalPadding: 17; text: "关闭"; onClicked: root.close() }
+            Item { visible: root.section === 5; Layout.fillWidth: true }
+            SettingsButton { horizontalPadding: 17; text: Theme.t("关闭"); onClicked: root.close() }
             SettingsButton {
                 primary: true
                 horizontalPadding: 17
-                objectName: "saveStorageSettings"; text: "保存设置"; enabled: !PaintClient.storageBusy && !PaintClient.computeBusy && !PaintClient.drawing
+                visible: root.section !== 5
+                objectName: "saveStorageSettings"; text: Theme.t("保存设置"); enabled: !PaintClient.storageBusy && !PaintClient.computeBusy && !PaintClient.drawing
                 onClicked: {
                     PaintClient.saveRenderSettings(renderMemory.value, renderGpu.value)
                     PaintClient.historyLimit = historyLimit.value
@@ -307,7 +369,7 @@ SettingsDialog {
     }
     FileDialogs.FolderDialog {
         id: folder
-        title: "选择暂存目录"
+        title: Theme.t("选择暂存目录")
         onAccepted: storageDirectory.text = PaintClient.localFolderPath(selectedFolder)
     }
 }

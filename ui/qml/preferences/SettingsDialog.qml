@@ -27,7 +27,7 @@ ModalWindow {
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
             glyph: "close"
-            tooltip: "关闭"
+            tooltip: Theme.t("关闭")
             padding: 6
             onClicked: dialog.close()
         }

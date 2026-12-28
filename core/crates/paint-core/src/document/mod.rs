@@ -514,7 +514,7 @@ impl Document {
             width,
             height,
             dpi: 72,
-            layers: vec![Layer::new(1, "鑳屾櫙".into())],
+            layers: vec![Layer::new(1, "背景".into())],
             active_layer: 1,
             next_layer_id: 2,
             options,
@@ -554,7 +554,7 @@ impl Document {
         if self.revision != 0 || self.layers.len() != 1 || self.tile_count() != 0 {
             return Err(Error::InvalidArgument("background requires new document"));
         }
-        self.layers[0].name = "鑳屾櫙".into();
+        self.layers[0].name = "背景".into();
         self.layers[0].white = (self.width, self.height);
         Ok(())
     }

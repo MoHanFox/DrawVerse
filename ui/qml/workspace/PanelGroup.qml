@@ -110,12 +110,12 @@ Rectangle {
                 IconButton {
                     objectName:"dockCollapse:"+root.groupData.location
                     visible:!root.flyout
-                    width:visible?16:0;height:8;padding:1;glyph:"collapse";tooltip:"折叠为图标"
+                    width:visible?16:0;height:8;padding:1;glyph:"collapse";tooltip:Theme.t("折叠为图标")
                     onClicked:Workspace.setColumnCollapsed(root.groupData.id,true)
                 }
                 IconButton {
                     objectName:"flyoutRetract:"+root.selected
-                    visible:root.flyout;width:visible?16:0;height:8;padding:1;glyph:"collapse";tooltip:"收回面板"
+                    visible:root.flyout;width:visible?16:0;height:8;padding:1;glyph:"collapse";tooltip:Theme.t("收回面板")
                     onClicked:root.dismissRequested()
                 }
 
@@ -142,7 +142,7 @@ Rectangle {
                             HoverHandler { id: tabHover }
                             // Only the top corners round; the active tab joins its content.
                             Rectangle {anchors.left:parent.left;anchors.right:parent.right;anchors.bottom:parent.bottom;height:parent.radius;color:parent.color}
-                            Text { id:label; anchors.centerIn: parent; text: Workspace.panelDefinition(modelData).title; color: root.selected===modelData ? "#eeeeee" : Theme.muted; font.pixelSize:Theme.controlSize }
+                            Text { id:label; anchors.centerIn: parent; text: Theme.t(Workspace.panelDefinition(modelData).title); color: root.selected===modelData ? "#eeeeee" : Theme.muted; font.pixelSize:Theme.controlSize }
                             Rectangle {anchors.bottom:parent.bottom;width:parent.width;height:2;color:Theme.accent;visible:root.tabDragPanel.length>0 && root.tabDropTarget===modelData && root.tabDragPanel!==modelData}
                             MouseArea {
                                 objectName:"panelTabGrip:"+modelData
@@ -183,7 +183,7 @@ Rectangle {
             IconButton {
                 id: panelMenuButton; objectName: "panelMenu:"+root.groupData.id
                 anchors.right: parent.right; width: 22; height: 20; padding: 6
-                glyph: "menu"; tooltip: "面板菜单"; onClicked: {
+                glyph: "menu"; tooltip: Theme.t("面板菜单"); onClicked: {
                     if(root.flyout || root.groupData.location==="floating") panelMenu.popupBeside(root)
                     else panelMenu.popup()
                 }
@@ -202,12 +202,12 @@ Rectangle {
                         onObjectRemoved:(index,object)=>panelMenu.removeItem(object)
                     }
                     MenuRule {visible:contents.menuOptions.length>0;height:visible?implicitHeight:0}
-                    GlassMenuItem { text: "浮动当前面板"; onTriggered: Qt.callLater(() => Workspace.detachPanel(root.groupData.id,root.selected)) }
-                    GlassMenuItem { text: root.groupData.location==="floating" ? "返回工作区" : "浮动整个面板组"; onTriggered: Qt.callLater(() => { if(root.groupData.location==="floating") Workspace.returnGroup(root.groupData.id); else Workspace.detachGroup(root.groupData.id) }) }
+                    GlassMenuItem { text: Theme.t("浮动当前面板"); onTriggered: Qt.callLater(() => Workspace.detachPanel(root.groupData.id,root.selected)) }
+                    GlassMenuItem { text: root.groupData.location==="floating" ? Theme.t("返回工作区") : Theme.t("浮动整个面板组"); onTriggered: Qt.callLater(() => { if(root.groupData.location==="floating") Workspace.returnGroup(root.groupData.id); else Workspace.detachGroup(root.groupData.id) }) }
                     MenuRule {}
-                    GlassMenuItem { text: "折叠为图标"; onTriggered: {root.dismissRequested();Workspace.setColumnCollapsed(root.groupData.id,true)} }
-                    GlassMenuItem { text: "关闭当前面板"; onTriggered: Qt.callLater(() => Workspace.hidePanel(root.groupData.id,root.selected)) }
-                    GlassMenuItem { text: "关闭面板组"; onTriggered: Qt.callLater(() => Workspace.hidePanel(root.groupData.id)) }
+                    GlassMenuItem { text: Theme.t("折叠为图标"); onTriggered: {root.dismissRequested();Workspace.setColumnCollapsed(root.groupData.id,true)} }
+                    GlassMenuItem { text: Theme.t("关闭当前面板"); onTriggered: Qt.callLater(() => Workspace.hidePanel(root.groupData.id,root.selected)) }
+                    GlassMenuItem { text: Theme.t("关闭面板组"); onTriggered: Qt.callLater(() => Workspace.hidePanel(root.groupData.id)) }
                 }
             }
         }

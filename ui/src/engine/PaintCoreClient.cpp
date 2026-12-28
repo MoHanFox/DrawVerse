@@ -72,6 +72,8 @@ struct BackendConnection {
     PaintSession *session = nullptr;
     std::atomic_bool framePending[2]{};
     std::atomic_bool metadataPending{false};
+    // Hold all display transports until the shape's End command is acknowledged.
+    std::atomic<quint64> displayAfterShape{0};
     std::atomic_bool compositionPending{false};
     CompositionViewRequest compositionView;
     std::atomic_bool residentPreviewPending{false};
@@ -706,7 +708,7 @@ public:
                 // Deliver metadata first so Save/Discard decisions see the current document.
                 if (file.state == PAINT_FILE_SUCCEEDED &&
                     ((file.kind == PAINT_FILE_OPEN && info.document_generation != file.result_generation) ||
-                     (file.kind == PAINT_FILE_SAVE && file.format == PAINT_FILE_OPENRASTER &&
+                     (file.kind == PAINT_FILE_SAVE && (file.format == PAINT_FILE_OPENRASTER || file.format==PAINT_FILE_PSD) &&
                       info.document_generation == file.source_generation && info.revision == file.source_revision &&
                       (info.flags & PAINT_SESSION_MODIFIED)))) return;
                 uint64_t size = 0;
@@ -721,6 +723,7 @@ public:
             }
         }
         pollMovePreparation();
+        if(info.completed_sequence < m_connection->displayAfterShape.load())return;
         pollResidentPreview();
         pollComposition(info);
         for (uint32_t view = 0; view < 2; ++view) {
@@ -1608,19 +1611,19 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         if (success && info.result_generation == m_generation) {
             if (info.kind == PAINT_FILE_OPEN) {
                 m_sourceUrl = m_fileUrl;
-                m_documentUrl = info.format == PAINT_FILE_OPENRASTER ? m_fileUrl : QUrl{};
+                m_documentUrl = (info.format == PAINT_FILE_OPENRASTER || info.format==PAINT_FILE_PSD) ? m_fileUrl : QUrl{};
                 emit recentFileVisited(m_fileUrl);
-            } else if (info.kind==PAINT_FILE_SAVE && info.format == PAINT_FILE_OPENRASTER) {
+            } else if (info.kind==PAINT_FILE_SAVE && (info.format == PAINT_FILE_OPENRASTER || info.format==PAINT_FILE_PSD)) {
                 m_documentUrl = m_fileUrl;
                 m_sourceUrl = m_fileUrl;
                 emit recentFileVisited(m_fileUrl);
-            } else if (info.kind == PAINT_FILE_SAVE && info.format == PAINT_FILE_DVS_COPY) {
+            } else if (info.kind == PAINT_FILE_SAVE && (info.format == PAINT_FILE_DVS_COPY || info.format==PAINT_FILE_PSD_COPY)) {
                 emit recentFileVisited(m_fileUrl);
             }
         }
         if (!success) showError(message);
         else if(info.kind==PAINT_FILE_SAVE && info.result_generation==m_generation)
-            emit fileSaved(info.format==PAINT_FILE_OPENRASTER?QStringLiteral("工程已保存"):QStringLiteral("文件已导出"));
+            emit fileSaved((info.format==PAINT_FILE_OPENRASTER || info.format==PAINT_FILE_PSD)?QStringLiteral("工程已保存"):QStringLiteral("文件已导出"));
         m_ready = !m_closing && !m_pendingNew && !m_backendFailed;
         emit stateChanged(); emit fileFinished(success);
     });
@@ -2710,6 +2713,28 @@ bool PaintCoreClient::beginStroke(const InputSample &s) {
     if(m_airbrushEnabled){m_airbrushTimer->setInterval(qMax(1,qRound(air.value("intervalMs",50).toDouble())));m_airbrushTimer->start();}else m_airbrushTimer->stop();
     m_drawing = true;requestBrushCursorImages();emit stateChanged(); return true;
 }
+bool PaintCoreClient::commitShape(InputSample sample, const QVariantList &path) {
+    if(!m_connection || !m_worker || shapeBusy() || drawing() || path.size()<2 || path.size()>512)
+        return false;
+    m_connection->displayAfterShape.store(~quint64(0));
+    sample.position=path.first().toPointF();
+    bool accepted=beginStroke(sample);
+    if(accepted){
+        for(int i=1;i<path.size() && !m_dropStroke;++i){
+            sample.position=path[i].toPointF();
+            sample.timestamp+=2000000;
+            strokeTo(sample);
+        }
+        const auto previous=m_pendingMutation;
+        endStroke();
+        accepted=!m_dropStroke && m_pendingMutation>previous;
+        if(accepted)m_shapeSequence=m_pendingMutation;
+    }
+    m_connection->displayAfterShape.store(accepted?m_shapeSequence:0);
+    m_worker->schedule();
+    emit stateChanged();
+    return accepted;
+}
 void PaintCoreClient::strokeTo(const InputSample &s) {
     if(!m_drawing || m_dropStroke)return;
     InputSample adjusted=s;
@@ -3516,12 +3541,13 @@ bool PaintCoreClient::exportSelectedBrushes(const QUrl &path,bool includeSource)
     m_brushFileBusy=true;emit brushFileChanged();
     QMetaObject::invokeMethod(m_worker,[worker=m_worker,path=path.toLocalFile(),package]{worker->brushFile(path,package,true);},Qt::QueuedConnection);return true;
 }
-bool PaintCoreClient::saveDocument(const QUrl &path, int format) { return submitFile(path, PAINT_FILE_SAVE, format); }
+bool PaintCoreClient::saveDocument(const QUrl &path, int format) { if(format==PAINT_FILE_OPENRASTER && path.toLocalFile().endsWith(".psd",Qt::CaseInsensitive))format=PAINT_FILE_PSD; return submitFile(path, PAINT_FILE_SAVE, format); }
 bool PaintCoreClient::exportDocument(const QUrl &path, int format, int quality) {
-    if (format != PAINT_FILE_PNG && format != PAINT_FILE_JPEG && format != PAINT_FILE_DVS_COPY)
+    if (format != PAINT_FILE_PNG && format != PAINT_FILE_JPEG && format != PAINT_FILE_DVS_COPY && format != PAINT_FILE_PSD_COPY)
         return false;
     const QString suffix = QFileInfo(path.toLocalFile()).suffix().toLower();
     const bool validSuffix = format == PAINT_FILE_PNG ? suffix == "png"
+                           : format == PAINT_FILE_PSD_COPY ? suffix == "psd"
                            : format == PAINT_FILE_DVS_COPY ? suffix == "dvs"
                            : suffix == "jpg" || suffix == "jpeg";
     if (!validSuffix) {

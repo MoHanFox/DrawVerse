@@ -320,7 +320,10 @@ public:
     void setBucketAntialias(bool value);
     void setBucketContiguous(bool value);
     void setBucketAllLayers(bool value);
+    Q_PROPERTY(bool shapeBusy READ shapeBusy NOTIFY stateChanged)
     Q_PROPERTY(bool bucketBusy READ bucketBusy NOTIFY stateChanged)
+    bool shapeBusy() const { return m_shapeSequence > m_completedSequence; }
+    bool commitShape(InputSample sample, const QVariantList &path);
     bool bucketBusy() const { return m_bucketSequence > m_completedSequence; }
     bool bucketFill(QPointF position);
     bool samplingRingEnabled() const {return m_samplingRingEnabled;}
@@ -768,6 +771,7 @@ private:
     bool submitLiquifyDab(const InputSample &from,const InputSample &to,int elapsedMs);
     bool m_liquifyFocus=false,m_liquifyActive=false,m_liquifyPressure=false;
     int m_liquifyTool=0,m_liquifySize=200,m_liquifyStrength=50,m_liquifyDensity=100,m_liquifySpeed=100;
+    quint64 m_shapeSequence=0;
     quint64 m_completedSequence=0, m_bucketSequence=0;
     quint64 m_pendingLiquify=0,m_lastLiquifyDab=0;
     bool m_liquifyCommitting=false;

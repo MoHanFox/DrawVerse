@@ -28,6 +28,7 @@ pub unsafe extern "C" fn paint_session_file_submit(
             PAINT_FILE_AUTO if matches!(r.kind, PAINT_FILE_OPEN | PAINT_FILE_PLACE) => {
                 paint_io::Format::Png
             }
+            PAINT_FILE_PSD | PAINT_FILE_PSD_COPY => paint_io::Format::Psd,
             PAINT_FILE_PNG => paint_io::Format::Png,
             PAINT_FILE_JPEG => paint_io::Format::Jpeg,
             PAINT_FILE_WEBP => paint_io::Format::WebP,

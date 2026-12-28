@@ -84,7 +84,7 @@ Popup {
                     objectName: "toolVariantState:" + entry.variant.id
                     anchors.right: parent.right; anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
-                    text: entry.variant.pending ? "待支持" : ""
+                    text: entry.variant.pending ? Theme.t("待支持") : ""
                     color: Theme.disabled
                     font.pixelSize: 8
                 }

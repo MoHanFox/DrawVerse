@@ -150,7 +150,7 @@ impl FileService {
                 paint_io::load_with_storage(&request.path, &cancel, document_options, storage)
                     .map_err(io_error)
                     .and_then(|(d, format)| {
-                        if format == paint_io::Format::OpenRaster {
+                        if matches!(format,paint_io::Format::OpenRaster | paint_io::Format::Psd) {
                             return Err(ApiError::new(
                                 PAINT_UNSUPPORTED,
                                 "place a PNG/JPEG/WebP image",
@@ -239,6 +239,7 @@ impl FileService {
                 if job.generation == generation && job.revision == revision && !stroke_active =>
             {
                 state.info.format = match format {
+                    paint_io::Format::Psd => PAINT_FILE_PSD,
                     paint_io::Format::Png => PAINT_FILE_PNG,
                     paint_io::Format::Jpeg => PAINT_FILE_JPEG,
                     paint_io::Format::WebP => PAINT_FILE_WEBP,
@@ -262,7 +263,7 @@ impl FileService {
                 state.finish(None, job.generation, job.revision);
                 Some((
                     None,
-                    job.format == PAINT_FILE_OPENRASTER
+                    matches!(job.format, PAINT_FILE_OPENRASTER | PAINT_FILE_PSD)
                         && job.generation == generation
                         && job.revision == revision
                         && !stroke_active,

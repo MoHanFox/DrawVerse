@@ -50,7 +50,7 @@ Item {
                 anchors.centerIn:parent;spacing:14
                 visible:root.ready
                 Repeater {
-                    model:["新建画布...","打开..."]
+                    model:[Theme.t("新建画布..."),Theme.t("打开...")]
                     delegate:Button {
                         id:actionButton
                         required property int index
@@ -111,13 +111,13 @@ Item {
                     color:"#ffffff"; opacity:.43
                 }
                 SettingsButton {
-                    text:"新建文件"; primary:true; enabled:root.ready
+                    text:Theme.t("新建文件"); primary:true; enabled:root.ready
                     width:parent.width; height:35; font.pixelSize:13
                     onClicked:root.newCanvasRequested()
                 }
                 SettingsButton {
                     id:openRecentFile
-                    text:"打开文件"; enabled:root.ready
+                    text:Theme.t("打开文件"); enabled:root.ready
                     width:parent.width; height:35; font.pixelSize:13
                     onClicked:root.openRequested()
                 }
@@ -138,14 +138,14 @@ Item {
                 Layout.fillWidth:true
                 topPadding:Math.min(56,root.height*.06); bottomPadding:12
                 horizontalAlignment:Text.AlignHCenter
-                text:"欢迎使用 DrawVerse"; font.pixelSize:24; font.weight:Font.Medium; color:Theme.strongText
+                text:Theme.t("欢迎使用 DrawVerse"); font.pixelSize:24; font.weight:Font.Medium; color:Theme.strongText
             }
             RowLayout {
                 Layout.fillWidth:true
-                Label { text:"最近使用"; font.pixelSize:14; color:Theme.text; Layout.fillWidth:true }
+                Label { text:Theme.t("最近使用"); font.pixelSize:14; color:Theme.text; Layout.fillWidth:true }
                 ToolButton {
                     id: order
-                    text:preferences.byDate ? "修改时间" : "最近打开"
+                    text:preferences.byDate ? Theme.t("修改时间") : Theme.t("最近打开")
                     background:null
                     contentItem:Row {
                         spacing:6
@@ -166,7 +166,7 @@ Item {
                         x:order.width-width; y:order.height; width:132; padding:4
                         background:Rectangle { color:Theme.raised; radius:6; border.color:Theme.controlEdge }
                         Repeater {
-                            model:["最近打开","修改时间"]
+                            model:[Theme.t("最近打开"),Theme.t("修改时间")]
                             delegate:MenuItem {
                                 id:choice
                                 required property int index
@@ -195,7 +195,7 @@ Item {
                     if (dated) items.sort((a,b)=>b.modified-a.modified)
                     let last="", row
                     for (const file of items) {
-                        const day=dated ? (file.modified ? Qt.formatDate(new Date(file.modified),"yyyy年M月d日") : "时间未知") : ""
+                        const day=dated ? (file.modified ? Qt.formatDate(new Date(file.modified),Theme.t("yyyy年M月d日")) : Theme.t("时间未知")) : ""
                         if (!row || last!==day || row.entries.length>=columns) {
                             row={heading:last!==day ? day : "", entries:[]}
                             rows.push(row)
@@ -257,7 +257,11 @@ Item {
                                     width:22; height:22; radius:5; color:Theme.panelBar
                                     readonly property bool project: /[.](ora|dvs)$/i.test(tile.modelData.name)
                                     Image { visible:parent.project; anchors.centerIn:parent; width:18; height:18; source:"../assets/logo.png"; mipmap:true }
-                                    Icon { visible:!parent.project; anchors.centerIn:parent; width:16; height:16; name:"photo"; color:Theme.text }
+                                    readonly property bool photoshop: /[.]psd$/i.test(tile.modelData.name)
+                                    Rectangle { visible:parent.photoshop; anchors.centerIn:parent;width:19;height:19;radius:4;color:"#001e36"
+                                        Text {anchors.centerIn:parent;text:"Ps";font.bold:true;font.pixelSize:13;color:"#31a8ff"}
+                                    }
+                                    Icon { visible:!parent.project && !parent.photoshop; anchors.centerIn:parent; width:16; height:16; name:"photo"; color:Theme.text }
                                 }
                                 RowLayout {
                                     anchors.top:preview.bottom; anchors.topMargin:10
@@ -272,16 +276,16 @@ Item {
                                             font.weight:Font.Medium; color:Theme.strongText
                                         }
                                         Label {
-                                            text:tile.extensionAt>0 ? tile.modelData.name.slice(tile.extensionAt+1).toUpperCase() : "文件"
+                                            text:tile.extensionAt>0 ? tile.modelData.name.slice(tile.extensionAt+1).toUpperCase() : Theme.t("文件")
                                             font.pixelSize:11; color:Theme.muted
                                         }
                                     }
                                     IconButton {
-                                        glyph:"folder"; tooltip:"在文件夹中显示"; implicitWidth:24; implicitHeight:24
+                                        glyph:"folder"; tooltip:Theme.t("在文件夹中显示"); implicitWidth:24; implicitHeight:24
                                         onClicked:if(!root.manager.revealRecent(tile.modelData.url)) missing.open()
                                     }
                                     IconButton {
-                                        glyph:"trash"; tooltip:"清除这条记录"; implicitWidth:24; implicitHeight:24
+                                        glyph:"trash"; tooltip:Theme.t("清除这条记录"); implicitWidth:24; implicitHeight:24
                                         onClicked:{confirmRemoval.file=tile.modelData;confirmRemoval.open()}
                                     }
                                 }
@@ -296,7 +300,7 @@ Item {
         id:missing
         anchors.centerIn:parent; padding:16
         background:Rectangle { color:Theme.raised; radius:6 }
-        contentItem:Label { text:"无法打开所在文件夹"; color:Theme.strongText }
+        contentItem:Label { text:Theme.t("无法打开所在文件夹"); color:Theme.strongText }
         Timer { running:missing.opened; interval:2400; onTriggered:missing.close() }
     }
     Popup {
@@ -306,14 +310,14 @@ Item {
         background:Rectangle { color:Theme.surface; radius:10; border.color:Theme.controlEdge }
         contentItem:ColumnLayout {
             spacing:12
-            Label { text:"清除这条访问记录？"; font:Theme.dialogTitleFont; color:Theme.strongText }
+            Label { text:Theme.t("清除这条访问记录？"); font:Theme.dialogTitleFont; color:Theme.strongText }
             Label { Layout.fillWidth:true; text:confirmRemoval.file ? confirmRemoval.file.name : ""; elide:Text.ElideMiddle; color:Theme.text }
-            Label { text:"仅从主页移除，磁盘上的文件将保留。"; color:Theme.muted }
+            Label { text:Theme.t("仅从主页移除，磁盘上的文件将保留。"); color:Theme.muted }
             RowLayout {
                 Layout.alignment:Qt.AlignRight; Layout.topMargin:10; spacing:10
-                SettingsButton { text:"取消"; onClicked:confirmRemoval.close() }
+                SettingsButton { text:Theme.t("取消"); onClicked:confirmRemoval.close() }
                 SettingsButton {
-                    text:"清除记录"; primary:true
+                    text:Theme.t("清除记录"); primary:true
                     onClicked:{confirmRemoval.close();root.manager.removeRecent(confirmRemoval.file.url)}
                 }
             }

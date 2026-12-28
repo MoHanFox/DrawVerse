@@ -40,7 +40,7 @@ set(_drawverse_ui_resources
     qml/app/Main.qml qml/app/NewCanvasDialog.qml qml/app/WelcomeScreen.qml qml/app/WorkspaceStatusBar.qml
     qml/workspace/DockWorkspace.qml qml/workspace/DockTile.qml qml/workspace/DockDivider.qml qml/workspace/DockEdgePreview.qml qml/workspace/DockHintWindow.qml qml/workspace/FloatingPanel.qml qml/workspace/PanelGroup.qml qml/workspace/PanelFlyout.qml qml/workspace/PanelContent.qml
     qml/documents/DocumentArea.qml qml/documents/DocumentWindow.qml
-    qml/canvas/DrawingAssist.qml qml/canvas/CanvasPane.qml qml/canvas/TextCanvas.qml qml/tools/SharedColorPicker.qml qml/tools/TextOptionsBar.qml qml/canvas/CanvasResizeOverlay.qml qml/canvas/TaskProgressOverlay.qml qml/canvas/SelectionPresentation.qml qml/canvas/AdaptiveCursor.qml qml/canvas/TransformOverlay.qml qml/canvas/TransparencyGrid.qml qml/canvas/EyedropperRing.qml
+    qml/canvas/ShapeAssist.qml qml/canvas/DrawingAssist.qml qml/canvas/CanvasPane.qml qml/canvas/TextCanvas.qml qml/tools/SharedColorPicker.qml qml/tools/TextOptionsBar.qml qml/canvas/CanvasResizeOverlay.qml qml/canvas/TaskProgressOverlay.qml qml/canvas/SelectionPresentation.qml qml/canvas/AdaptiveCursor.qml qml/canvas/TransformOverlay.qml qml/canvas/TransparencyGrid.qml qml/canvas/EyedropperRing.qml
     qml/brushes/BrushLibraryPanel.qml qml/brushes/BrushSettingsPanel.qml qml/brushes/PressureCurveEditor.qml qml/brushes/SpeedCurveEditor.qml
     qml/brushes/BrushResourceThumbnail.qml qml/brushes/BrushResourcePicker.qml qml/brushes/BrushTipShapeControl.qml
     qml/layers/LayersPanel.qml qml/layers/BlendingWindow.qml qml/layers/LayerLock.qml qml/layers/LayerThumbnail.qml
@@ -60,7 +60,7 @@ set(_drawverse_ui_resources
     qml/menus/MenuRule.qml qml/menus/GlassMenu.qml qml/menus/GlassMenuItem.qml qml/menus/MenuPopupHost.qml
     qml/windows/PanelWindow.qml qml/windows/ModalWindow.qml qml/windows/ResizeFrame.qml qml/windows/WindowOutline.qml
     qml/theme/Theme.qml
-    qml/theme/qmldir qml/assets/logo.png qml/assets/transparency.png)
+    qml/theme/English.js qml/theme/qmldir qml/assets/logo.png qml/assets/transparency.png)
 # Keep existing qrc:/qml URLs and relative imports, but build bytecode rather
 # than parsing all application QML on the first interactive frame. The private
 # packaging URI is the existing resource directory, not a new runtime import.
@@ -158,6 +158,8 @@ if(WIN32)
     add_dependencies(drawverse drawVerseLive)
 endif()
 target_link_libraries(drawverse PRIVATE drawverse_ui)
+set_property(SOURCE src/app/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    "DRAWVERSE_DISPLAY_VERSION=\"${DRAWVERSE_CHANNEL} ${DrawVerse_VERSION}\"")
 set_target_properties(drawverse PROPERTIES WIN32_EXECUTABLE TRUE RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<CONFIG>")
 
 # Developer host: real C++ types, editable disk QML, isolated settings. Not shipped by default.

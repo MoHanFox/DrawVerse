@@ -78,7 +78,12 @@ Rectangle {
             readonly property var typeEditor:lettering
             readonly property var assist:guide
             readonly property rect guideControlRect:guide.controlRect
-            guideEditing:guide.visible && guide.panel===1
+            guideEditing:guide.visible && (guide.panel===1 || guide.shapes.released || guide.shapes.settingsOpen || guide.shapes.kind>=0)
+            shapeAssist:guide.canDraw && guide.shapes.config.enabled && !root.ownClient.smudgeTool
+            onShapeStart:point=>guide.shapes.start(point)
+            onShapeMove:(point,constrain)=>guide.shapes.move(point,constrain)
+            onShapeEnd:guide.shapes.end()
+            onShapeAbort:guide.shapes.reset()
             snapEnabled:guide.canDraw && guide.references.length>0
             onGuideBegin:point=>guide.begin(point)
             onGuideMove:point=>guide.move(point)
@@ -264,18 +269,18 @@ Rectangle {
         id:selectionContext;objectName:"selectionContextMenu"
         readonly property bool available:root.visible && root.ownClient.ready && root.ownClient.selectionEnabled && !root.editing && !root.ownClient.drawing && !root.ownClient.layerEditBusy && !root.ownClient.fileBusy && !root.savingBlocked
         onAvailableChanged:if(!available)close()
-        Action {objectName:"contextDeselect";text:"取消选择";enabled:selectionContext.available;onTriggered:root.ownClient.clearSelection()}
-        Action {objectName:"contextInvertSelection";text:"反向选择";enabled:selectionContext.available;onTriggered:root.ownClient.invertSelection()}
+        Action {objectName:"contextDeselect";text:Theme.t("取消选择");enabled:selectionContext.available;onTriggered:root.ownClient.clearSelection()}
+        Action {objectName:"contextInvertSelection";text:Theme.t("反向选择");enabled:selectionContext.available;onTriggered:root.ownClient.invertSelection()}
         MenuRule {}
-        Action {objectName:"contextFeather";text:"羽化…";enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(0)}
+        Action {objectName:"contextFeather";text:Theme.t("羽化…");enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(0)}
         MenuRule {}
         Action {objectName:"contextCopyLayer";text:"通过复制创建图层";enabled:selectionContext.available;onTriggered:root.ownClient.selectionPixels(1)}
         Action {objectName:"contextCutLayer";text:"通过剪切创建图层";enabled:selectionContext.available;onTriggered:root.ownClient.selectionPixels(2)}
         MenuRule {}
-        Action {objectName:"contextFill";text:"填充…";enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(3)}
-        Action {objectName:"contextStroke";text:"描边…";enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(4)}
+        Action {objectName:"contextFill";text:Theme.t("填充…");enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(3)}
+        Action {objectName:"contextStroke";text:Theme.t("描边…");enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(4)}
         MenuRule {}
-        Action {objectName:"contextFreeTransform";text:"自由变换";enabled:selectionContext.available;onTriggered:{transformOverlay.mode=0;root.ownClient.beginTransform()}}
+        Action {objectName:"contextFreeTransform";text:Theme.t("自由变换");enabled:selectionContext.available;onTriggered:{transformOverlay.mode=0;root.ownClient.beginTransform()}}
     }
     SelectionEditWindow {id:selectionEditWindow;controller:root.ownClient;transientParent:root.Window.window}
     CanvasResizeOverlay {id:resizeOverlay;anchors.fill:parent;z:25;controller:root.ownClient;canvasView:canvas;visible:root.mainWindow && root.mainWindow.canvasResizeTarget===root;onFinished:root.mainWindow.endCanvasResize()}
@@ -303,7 +308,7 @@ Rectangle {
         readonly property int limit:kind===7?500:kind===8?100:kind===9?256:kind===10?300:1000
         readonly property int initialAmount:kind===7?50:kind===8?15:kind===9?12:kind===10?100:0
         readonly property bool percent:kind>=7 && kind!==9
-        readonly property string effectName:kind>=7?["锐化","杂色","像素化","查找边缘"][kind-7]:""
+        readonly property string effectName:kind>=7?[Theme.t("锐化"),Theme.t("杂色"),Theme.t("像素化"),Theme.t("查找边缘")][kind-7]:""
         function pathRoot(i){
             while(i>=0 && points[i] && points[i].parent>=0)i=points[i].parent
             return points[i] ? i : -1
@@ -539,26 +544,26 @@ Rectangle {
                 id:controls;anchors.centerIn:parent;spacing:10
                 Label {
                     height:28;verticalAlignment:Text.AlignVCenter;color:Theme.strongText
-                    text:blur.kind>=7?blur.effectName:blur.kind===3?"高斯模糊":blur.kind===5?(blur.activePath>=0?"路径强度":"路径模糊"):"方框模糊"
+                    text:blur.kind>=7?blur.effectName:blur.kind===3?Theme.t("高斯模糊"):blur.kind===5?(blur.activePath>=0?Theme.t("路径强度"):Theme.t("路径模糊")):Theme.t("方框模糊")
                     font.weight:Font.DemiBold
                 }
                 Controls.CompactCheckBox {
                     id:frost
                     visible:blur.kind===3; enabled:!blur.ending
-                    height:28;text:"磨砂";tooltip:"保留明暗交界处的细颗粒"
+                    height:28;text:Theme.t("磨砂");tooltip:"保留明暗交界处的细颗粒"
                     onClicked:blur.schedule()
                 }
                 Controls.CompactComboBox {
                     id:noiseMode
                     visible:blur.kind===8; enabled:!blur.ending
                     width:86;height:28;highPriorityMenu:true
-                    model:["均匀","高斯","云纹"]
+                    model:[Theme.t("均匀"),Theme.t("高斯"),Theme.t("云纹")]
                     onActivated:blur.schedule()
                 }
                 Controls.CompactCheckBox {
                     id:coloredNoise
                     visible:blur.kind===8; enabled:!blur.ending
-                    height:28;text:"彩色"
+                    height:28;text:Theme.t("彩色")
                     onClicked:blur.schedule()
                 }
                 TextField {
@@ -574,10 +579,10 @@ Rectangle {
                     onAccepted:blur.forceActiveFocus()
                 }
                 Label {text:blur.percent?"%":"px";height:28;verticalAlignment:Text.AlignVCenter;color:Theme.muted}
-                SettingsButton {text:"重置";flatAction:true;enabled:!blur.ending
+                SettingsButton {text:Theme.t("重置");flatAction:true;enabled:!blur.ending
                     onClicked:{blur.points=[];blur.selected=-1;blur.cx=blur.cy=.5;frost.checked=false;noiseMode.currentIndex=0;coloredNoise.checked=false;blur.setRadius(blur.initialAmount)}}
-                SettingsButton {text:"取消";enabled:!blur.ending;onClicked:blur.finish(false)}
-                SettingsButton {text:"确定";primary:true;enabled:!blur.ending;onClicked:blur.finish(true)}
+                SettingsButton {text:Theme.t("取消");enabled:!blur.ending;onClicked:blur.finish(false)}
+                SettingsButton {text:Theme.t("确定");primary:true;enabled:!blur.ending;onClicked:blur.finish(true)}
             }
             Item {
                 id:track
@@ -613,12 +618,12 @@ Rectangle {
             Row {
                 id:hints;anchors.centerIn:parent;spacing:10
                 Repeater {
-                    model:blur.kind>=7 ? [blur.kind===9?"左右拖动调整色块大小":"左右拖动调整强度"] : blur.kind!==5 ? ["左右拖动调整半径"]
-                        : !blur.points.length ? ["双击创建路径点"]
+                    model:blur.kind>=7 ? [blur.kind===9?"左右拖动调整色块大小":"左右拖动调整强度"] : blur.kind!==5 ? [Theme.t("左右拖动调整半径")]
+                        : !blur.points.length ? [Theme.t("双击创建路径点")]
                         : dragBlur.pressed && dragBlur.curve ? ["拖动中点调整曲率"]
-                        : blur.selected<0 ? ["单击选中路径点","双击新建路径"]
-                        : dragBlur.pressed && dragBlur.moved ? [dragBlur.hit<0?"左右拖动调整路径强度":"拖动路径点"]
-                        : ["双击连接新点","左右拖动调整强度","Del 删除点"]
+                        : blur.selected<0 ? [Theme.t("单击选中路径点"),Theme.t("双击新建路径")]
+                        : dragBlur.pressed && dragBlur.moved ? [dragBlur.hit<0?"左右拖动调整路径强度":Theme.t("拖动路径点")]
+                        : [Theme.t("双击连接新点"),"左右拖动调整强度",Theme.t("Del 删除点")]
                     delegate:Row {
                         required property int index
                         required property string modelData

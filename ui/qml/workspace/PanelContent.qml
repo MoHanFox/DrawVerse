@@ -57,8 +57,8 @@ Item {
         ColumnLayout {
             id:colors
             readonly property var panelMenuOptions:[
-                {key:"color.hsv",title:"HSV 滑块",initial:true},
-                {key:"color.lab",title:"Lab 滑块",initial:false}
+                {key:"color.hsv",title:Theme.t("HSV 滑块"),initial:true},
+                {key:"color.lab",title:Theme.t("Lab 滑块"),initial:false}
             ]
             readonly property bool showHsv:root.optionEnabled(panelMenuOptions[0])
             readonly property bool showLab:root.optionEnabled(panelMenuOptions[1])
@@ -218,7 +218,7 @@ Item {
                         cursorShape: steps === 0 ? Qt.ArrowCursor : Qt.PointingHandCursor
                         ToolTip.delay: 450
                         ToolTip.visible: containsMouse && !pressed
-                        ToolTip.text: modelData.title+" · "+(steps === 0 ? "当前状态" : (steps < 0 ? "回退 " : "恢复 ")+Math.abs(steps)+" 步")
+                        ToolTip.text: modelData.title+" · "+(steps === 0 ? Theme.t("当前状态") : (steps < 0 ? Theme.t("回退 ") : Theme.t("恢复 "))+Math.abs(steps)+Theme.t(" 步"))
                         onClicked: if (steps !== 0) PaintClient.selectHistory(parent.depth)
                     }
                 }
