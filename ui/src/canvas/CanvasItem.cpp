@@ -556,6 +556,7 @@ QVariantMap CanvasItem::compositionStatistics()const{
     const auto &c=*m_compositionCounters;
     return {{"currentEpoch",m_compositionEpoch},{"retries",m_compositionRetries},{"failed",m_compositionFailed},{"adjustmentUpdates",c.adjustmentUpdates.load()},{"uploads",c.uploads.load()},{"uploadBytes",c.uploadBytes.load()},{"passes",c.passes.load()},
         {"replayTiles",c.replayTiles.load()},{"continuedTiles",c.continuedTiles.load()},{"replayDabs",c.replayDabs.load()},{"planeTiles",c.planeTiles.load()},
+        {"pressureTiles",c.pressureTiles.load()},{"pressureContinued",c.pressureContinued.load()},
         {"adoptions",c.adoptions.load()},{"revision",c.revision.load()},{"epoch",c.epoch.load()},
         {"request",c.request.load()},{"textureBytes",c.textureBytes.load()},{"failures",c.failures.load()},
         {"processReservedPayloadBytes",CompositionNode::reservedPayloadBytes()},

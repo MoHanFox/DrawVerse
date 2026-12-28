@@ -100,11 +100,16 @@ private slots:
     void initTestCase(){initializeDrawVerseUiResources();qputenv("DRAWVERSE_GPU_COMPOSITION","1");qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");}
     void residentInk_data(){
         QTest::addColumn<bool>("white");
-        QTest::newRow("white")<<true;
-        QTest::newRow("transparent")<<false;
+        QTest::addColumn<bool>("pressure");
+        QTest::newRow("white")<<true<<false;
+        QTest::newRow("transparent")<<false<<false;
+        QTest::newRow("pressure")<<false<<true;
+        QTest::newRow("pressureWhite")<<true<<true;
+        QTest::newRow("pressureOverPaint")<<false<<true;
     }
     void residentInk(){
         QFETCH(bool,white);
+        QFETCH(bool,pressure);
         qunsetenv("DRAWVERSE_CPU_DISPLAY_REFERENCE");
         qputenv("DV_VERIFY_GPU_INK","1");
         auto restore=qScopeGuard([]{qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");qunsetenv("DV_VERIFY_GPU_INK");});
@@ -118,26 +123,38 @@ private slots:
         canvas->setClient(&client);window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));
         canvas->actualSize();
         client.setBrushRadius(1000);client.setBrushSpacing(.14);client.brushLibrary()->setHardness(0);
+        client.brushLibrary()->setPressureSize(false);
+        client.brushLibrary()->setPressureOpacity(pressure);
+        client.brushLibrary()->setPressureFlow(pressure);
         client.inspectCompute();
         QTRY_VERIFY_WITH_TIMEOUT(!client.computeDevice().isEmpty() && !client.computeBusy(),10000);
         QTRY_VERIFY(client.compositionPacket());
+        const bool overPaint=QByteArray(QTest::currentDataTag())=="pressureOverPaint";
         for(auto color:{QColor("#1976bc"),QColor("#eb7930")}){
             client.setBrushColor(color);
             const auto depth=client.undoDepth();
             InputSample point;point.position={20,83};point.pressure=1;point.tool=PAINT_TOOL_MOUSE;
+            if(pressure){point.tool=PAINT_TOOL_PEN;point.capabilities=PAINT_INPUT_PRESSURE;point.pressure=.35f;}
+            const auto priorTiles=canvas->compositionStatistics()["pressureTiles"].toULongLong();
             QVERIFY(client.beginStroke(point));
+            if(pressure){
+                QTRY_VERIFY(canvas->compositionStatistics()["pressureTiles"].toULongLong()>priorTiles);
+                point.position={180,112};point.timestamp=40000000;point.pressure=.95f;
+                client.strokeTo(point);point.pressure=.2f;
+            }
             point.position={360,128};point.timestamp=80000000;
             client.strokeTo(point);client.endStroke();
             QTRY_COMPARE(client.undoDepth(),depth+1);
             QTRY_VERIFY_WITH_TIMEOUT(client.compositionPacket() && client.compositionPacket()->info.key.revision==client.revision() &&
                 canvas->compositionStatistics()["nodeRevision"].toULongLong()==client.revision(),10000);
+            if(pressure && !overPaint)break;
         }
         const auto packet=client.compositionPacket();
         for(auto &tile:packet->data)QCOMPARE(tile->bytes.size(),65536);
         QVERIFY(!packet->data.empty());
         QVERIFY(!packet->data.front()->dabs.empty());
-        QVERIFY(canvas->compositionStatistics()["replayTiles"].toULongLong()>0);
-        QVERIFY(canvas->compositionStatistics()["continuedTiles"].toULongLong()>0);
+        QVERIFY(canvas->compositionStatistics()[pressure?"pressureTiles":"replayTiles"].toULongLong()>0);
+        QVERIFY(canvas->compositionStatistics()[pressure?"pressureContinued":"continuedTiles"].toULongLong()>0);
         readback->request(*packet);window.update();
         QTRY_VERIFY_WITH_TIMEOUT((window.update(),readback->completed.load()==2),10000);
         std::lock_guard lock(readback->mutex);

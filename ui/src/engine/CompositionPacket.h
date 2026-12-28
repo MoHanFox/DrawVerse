@@ -159,6 +159,7 @@ private:
 };
 struct CompositionCounters {
     std::atomic<quint64> replayTiles{0},continuedTiles{0},replayDabs{0},planeTiles{0};
+    std::atomic<quint64> pressureTiles{0},pressureContinued{0};
     std::atomic<quint64> uploads{0},uploadBytes{0},passes{0},adoptions{0},revision{0},epoch{0},request{0},textureBytes{0};
     std::atomic<int> failures{0};
     std::atomic<int> testReadbacks{0};

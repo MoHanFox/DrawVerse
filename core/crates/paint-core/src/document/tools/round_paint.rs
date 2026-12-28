@@ -51,6 +51,7 @@ impl Document {
         flow: f32,
         cap: Option<(f32, f32)>,
         airbrush: Option<(f32, f32)>,
+        stable_coat: bool,
         wet_ink: Option<&(dyn Fn(f64, f64) -> Pixel + Sync)>,
         device_stamp: Option<paint_ops::Stamp<'_>>,
         texture: impl Fn(f64, f64) -> (f32, f32) + Sync,
@@ -60,9 +61,12 @@ impl Document {
             .map_or(1, usize::from)
             .min(16);
         let mut tile_count = self.tile_count();
+        let reuse_limit = (self.options.max_resident_tiles / 8).min(1024);
         // A plain Gaussian can blend directly into resident scalar planes.
-        // Keep the GPU for textured tips and pressure ledgers.
-        let local = device_stamp.as_ref().is_some_and(|s| !erase && cap.is_none() && color.alpha() == 1. && wet_ink.is_none()
+        // Spray ticks can modify the surface independently of the pressure ledger.
+        let local = device_stamp.as_ref().is_some_and(|s| !erase
+            && (cap.is_none() || (stable_coat && reuse_limit == 1024))
+            && color.alpha() == 1. && wet_ink.is_none()
             && s.profile[0] == 0. && s.profile[1] >= 128. && s.image[0] == 0
             && s.period[0] == 0 && s.darken.is_none() && s.paired.is_none()
             && s.tip_burn.is_none() && workers >= 4);
@@ -73,7 +77,6 @@ impl Document {
         let white = self.layers[index].white;
         let mut edges = Vec::new();
         // At most 64 MiB, or one eighth of a small document's tile budget.
-        let reuse_limit = (self.options.max_resident_tiles / 8).min(1024);
         let mut page_size = if local { (workers * 256).min(4096) } else { 512 };
         loop {
             let mut page: Vec<_> = coords
@@ -123,7 +126,19 @@ impl Document {
                         // Accumulate source-over opacity while the ink stays constant.
                         // Under a small paging budget avoid pinning additional bases.
                         let defer = !scalar && reuse_limit == 1024;
-                        let (mut alpha, base) = if defer {
+                        // Pressure limits the whole stroke. Reapply its scalar coverage
+                        // to the immutable pre-stroke tile, never to the last dab.
+                        let (mut alpha, base) = if cap.is_some() {
+                            let original = before.get(&coord).map_or(current, Option::as_ref);
+                            let values = match coverage.get(&coord) {
+                                None => vec![0.;4096],
+                                Some(t) => match t.ink_plane() {
+                                    Some((_, plane, _)) => plane.as_ref().clone(),
+                                    None => t.try_pixels()?.iter().map(|p| p.alpha()).collect(),
+                                },
+                            };
+                            (Some(values), original.map(|t| t.try_pixels()).transpose()?)
+                        } else if defer {
                             let tile = current.unwrap();
                             if let Some((a, base)) = tile.coat_for(color) {
                                 (Some(a.as_ref().clone()), Some(base))
@@ -147,20 +162,27 @@ impl Document {
                         let left = (x0 - ox).max(0) as usize;
                         let right = (x1 - ox).min(64) as usize;
                         let ink = color.components();
+                        let mut dx2 = [0f32; 64];
+                        for (i, d) in dx2[left..right].iter_mut().enumerate() {
+                            let dx = (ox as usize + left + i) as f32 + 0.5 - stamp.center[0];
+                            *d = dx * dx;
+                        }
                         let mut weights = [0f32; 64];
                         for row in (y0 - oy).max(0)..(y1 - oy).min(64) {
                             let dy = (oy + row) as f32 + 0.5 - stamp.center[1];
-                            for (i, a) in weights[left..right].iter_mut().enumerate() {
-                                let dx = (ox as usize + left + i) as f32 + 0.5 - stamp.center[0];
-                                let mut g = 1. - (dx * dx + dy * dy) * inv;
+                            for (a, &x2) in weights[left..right].iter_mut().zip(&dx2[left..right]) {
+                                let mut g = 1. - (x2 + dy * dy) * inv;
                                 for _ in 0..6 { g *= g; }
                                 *a = g * stamp.flow;
                             }
                             let start = row as usize * 64;
                             let range = start + left..start + right;
                             if let Some(values) = alpha.as_mut() {
-                                for (v, &a) in values[range].iter_mut().zip(&weights[left..right]) {
-                                    *v = a + *v * (1. - a);
+                                let row = values[range].iter_mut().zip(&weights[left..right]);
+                                if let Some((limit, _)) = cap {
+                                    for (v, &a) in row { *v += a * (limit - *v).max(0.); }
+                                } else {
+                                    for (v, &a) in row { *v = a + *v * (1. - a); }
                                 }
                             } else if let (Some(values), Some(base)) = (pixels.as_mut(), &src) {
                                 for ((v, old), &a) in values[range.clone()].iter_mut()
@@ -171,11 +193,25 @@ impl Document {
                                 }
                             }
                         }
-                        if let (Some(old), Some(new)) = (&plane, &alpha) {
+                        let mut amounts = None;
+                        if let Some((_, opacity)) = cap {
+                            let values = alpha.as_mut().unwrap();
+                            if coverage.get(&coord).and_then(|t| t.ink_plane())
+                                .is_some_and(|(_, old, _)| old.as_ref() == values)
+                                || (!coverage.contains_key(&coord) && values.iter().all(|a| *a == 0.)) {
+                                continue;
+                            }
+                            // On a clear base at full opacity, output alpha is the
+                            // pressure ledger itself. Publish the same immutable tile.
+                            if opacity != 1. || on_white || base.is_some() {
+                                amounts = Some(values.clone());
+                            }
+                            if opacity != 1. { for a in values { *a *= opacity; } }
+                        } else if let (Some(old), Some(new)) = (&plane, &alpha) {
                             if scalar && old.1.as_ref() == new { continue; }
                         }
                         out.push(RenderedTile { coord, on_white, alpha, pixels, base,
-                            ids: None, amounts: None, ledger: None });
+                            ids: None, amounts, ledger: None });
                         continue;
                     }
                     let original = if cap.is_some() {
@@ -379,11 +415,31 @@ impl Document {
                     });
                 }
                 let mut stamp = *stamp;
+                // Keep the pre-stroke image outside the compute atlas. Even image
+                // tips and paired masks then need only a coat and a pressure plane.
+                // If paging materialized an old coat, fall back to RGBA for this page.
+                let separate = stable_coat && !boundary && !erase && cap.is_some()
+                    && color.alpha() == 1. && reuse_limit == 1024;
+                let layers = separate.then(|| sources.iter().map(|src| {
+                    let Some(base) = src[1] else {
+                        return match src[0] {
+                            None => Some((None,None)),
+                            Some(t) => t.ink_plane().filter(|(ink,_,_)| *ink == color)
+                                .map(|(_,a,_)| (Some(a),None)),
+                        };
+                    };
+                    if src[0].is_some_and(|t| t.id == base.id) {
+                        Some((None,Some(base.try_pixels().ok()?)))
+                    } else {
+                        let (a, original) = src[0]?.coat_for(color)?;
+                        Some((Some(a),Some(original)))
+                    }
+                }).collect::<Option<Vec<_>>>()).flatten();
                 // A uniform white base needs only the ink contribution. Pin the
                 // scalar planes until any GPU cache misses have been resolved.
                 // After the first pass every tile can be explicit. Reuse the
                 // coat even across strokes of the same colour in that case.
-                let coats = if !erase && color.alpha() == 1.
+                let coats = if layers.is_none() && !erase && color.alpha() == 1.
                     && layer.white != (0, 0)
                     && page.iter().all(|&(x, y)| (x + 1) * 64 <= i64::from(layer.white.0)
                         && (y + 1) * 64 <= i64::from(layer.white.1))
@@ -403,7 +459,13 @@ impl Document {
                         t.versions[1] = 0;
                     }
                 }
-                stamp.compact = on_white || !implicit_white && if erase {
+                if let Some(v) = &layers {
+                    for (tile,(old,_)) in tiles.iter_mut().zip(v) {
+                        if old.is_none() { tile.versions[0]=0; }
+                        tile.versions[1]=0;
+                    }
+                }
+                stamp.compact = layers.is_some() || on_white || !implicit_white && if erase {
                     stamp.color = Pixel::WHITE.components();
                     sources.iter().all(|src| {
                         src[0].is_none_or(|t| t.white_ink())
@@ -428,6 +490,9 @@ impl Document {
                 }
                 let fetch = |i:usize, k:usize| {
                     if k == 0 {
+                        if let Some((Some(values),_)) = layers.as_ref().and_then(|v| v.get(i)) {
+                            return Some(values.iter().map(|&a| [0., 0., 0., a]).collect());
+                        }
                         if let Some(values) = coats.as_ref().and_then(|v| v[i].as_ref()) {
                             return Some(values.iter().map(|&a| [0., 0., 0., a]).collect());
                         }
@@ -452,8 +517,11 @@ impl Document {
                 }
                 let mut rendered = Vec::with_capacity(page.len());
                 for (t, r) in tiles.into_iter().zip(output) {
+                    let base = layers.as_ref().and_then(|v| v[rendered.len()].1.clone());
+                    let on_white = on_white || (layers.is_some() && base.is_none()
+                        && t.xy[0]*64 < white.0 && t.xy[1]*64 < white.1);
                     rendered.push(RenderedTile {
-                        base: None,
+                        base,
                         on_white,
                         ids: Some(t.next),
                         coord: TileCoord::from_signed(t.xy[0] as i32, t.xy[1] as i32),
@@ -505,7 +573,9 @@ impl Document {
                 ledger,
             } in bands.into_iter().flatten()
             {
-                if amounts.is_some() || ledger.is_some() {
+                let shared_coverage = local && !boundary && cap.is_some()
+                    && amounts.is_none() && alpha.is_some();
+                if shared_coverage || amounts.is_some() || ledger.is_some() {
                     if !coverage.contains_key(&coord)
                         && coverage.len() >= self.options.max_document_tiles
                     {
@@ -513,6 +583,8 @@ impl Document {
                             "stroke coverage tile limit; entire stroke rolled back",
                         ));
                     }
+                }
+                if amounts.is_some() || ledger.is_some() {
                     let id = ids.map_or_else(Tile::reserve_id, |v| v[1]);
                     let tile = Arc::new(match amounts {
                         Some(values) => {
@@ -531,6 +603,7 @@ impl Document {
                         ));
                     }
                     tile_count += usize::from(current.is_none());
+                    let first_coat = !before.contains_key(&coord);
                     before.entry(coord).or_insert_with(|| current.cloned());
                     let id = ids.map_or_else(Tile::reserve_id, |v| v[0]);
                     let rgba = alpha.is_none();
@@ -541,16 +614,31 @@ impl Document {
                         }
                         None => Tile::with_id(pixels.expect("pixels"), id)?,
                     };
-                    if local && !boundary {
+                    // A non-clear destination needs the complete pressure history
+                    // of this stroke to derive the incremental source-over amount.
+                    // Once the bounded log fills, use the materialized tile instead.
+                    let overlay = cap.is_some_and(|(_,opacity)| opacity == 1.) && !shared_coverage
+                        && (first_coat || current.is_some_and(|t| {
+                            let log = t.display_dabs();
+                            log.len() < 64 && log.last().is_some_and(|d| d.shape[2] < 0.)
+                        }));
+                    if local && !boundary && (cap.is_none() || shared_coverage || overlay) {
                         let s = device_stamp.as_ref().unwrap();
                         let x = coord.x * 64;
                         let y = coord.y * 64;
                         let implicit = if on_white { u64::MAX } else { 0 };
-                        tile.record_display_dab(current, crate::DisplayDab {
+                        let history = if overlay && first_coat { None } else { current };
+                        tile.record_display_dab(history, crate::DisplayDab {
                             parent: current.map_or(implicit, |t| t.id),
                             shape: [s.center[0] - x as f32, s.center[1] - y as f32,
-                                1. / (64. * s.profile[1] * s.profile[1]), s.flow],
-                            ink: color.components(),
+                                (if overlay { -1. } else { 1. }) / (64. * s.profile[1] * s.profile[1]), s.flow],
+                            // Opaque pigment only. Negative alpha encodes a pressure
+                            // ceiling in the private display command, never in pixels.
+                            ink: cap.map_or_else(|| color.components(), |(limit, _)| {
+                                let mut ink = color.components();
+                                ink[3] = -limit;
+                                ink
+                            }),
                             bounds: [s.bounds[0].saturating_sub(x) as f32,
                                 s.bounds[1].saturating_sub(y) as f32,
                                 (s.bounds[2]-x).min(64) as f32, (s.bounds[3]-y).min(64) as f32],
@@ -558,6 +646,9 @@ impl Document {
                     }
                     let tile = Arc::new(tile);
                     self.pool.attach(&tile)?;
+                    if shared_coverage {
+                        coverage.insert(coord, Arc::clone(&tile));
+                    }
                     let previous = self.layers[index].tiles.insert(coord, tile);
                     if local && !boundary && rgba && reuse_limit > 0 {
                         page_size = reuse_limit.max(256);

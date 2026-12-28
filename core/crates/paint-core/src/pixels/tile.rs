@@ -131,6 +131,11 @@ impl Tile {
     }
     pub(crate) fn record_display_dab(&mut self, old: Option<&Arc<Tile>>, dab: DisplayDab) {
         let previous = old.map_or(&[][..], |t| t.display_dabs());
+        // A new source-over stroke can continue a pressure tile, but cannot
+        // replay its pressure commands with the source-over blend pipeline.
+        let previous = if previous.last().is_some_and(|d| (d.ink[3] < 0.) != (dab.ink[3] < 0.)) {
+            &[][..]
+        } else { previous };
         let mut log = Vec::with_capacity((previous.len() + 1).min(64));
         log.extend_from_slice(&previous[previous.len().saturating_sub(63)..]);
         log.push(dab);

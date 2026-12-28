@@ -1150,6 +1150,12 @@ impl Document {
             self.validate_wet_start(&program, brush, first, wet)?;
         }
         first.validate()?;
+        if first.tool == Tool::Mouse && first.capabilities == 0 && first.pressure == 1.
+            && wet.is_none() && brush.opacity == 1. && brush.color.alpha() == 1.
+            && matches!(brush.mode, BrushMode::Paint | BrushMode::Erase)
+        {
+            program.specialize_full_pressure_mouse();
+        }
         let path_filter = crate::brush_smoothing::PathFilter::new(program.smoothing, first)?;
         Self::validate_stroke_work(
             brush,
@@ -2920,7 +2926,7 @@ impl Document {
                         &mut stroke.before, &mut stroke.coverage, index, (x0, y0, x1, y1),
                         stroke.color_sample, erase, false, flow,
                         (!wet_smudge).then_some((pressure, stroke.brush.opacity)),
-                        None, Some(&sample), None, shape,
+                        None, false, Some(&sample), None, shape,
                     )?;
                     stroke.first_dab = false;
                     Self::commit_wet(stroke, wet)?;
@@ -3010,6 +3016,7 @@ impl Document {
                         flow,
                         (capped && !airbrush_tick).then_some((pressure, stroke.brush.opacity)),
                         airbrush_tick.then_some((stroke.brush.opacity, pressure)),
+                        !stroke.program.airbrush.enabled(),
                         None,
                         device_stamp,
                         shape,

@@ -127,7 +127,7 @@ static void strokeLatency(PaintCoreClient &client,QQuickWindow &window,QString o
     if(const int n=qEnvironmentVariableIntValue("DV_STROKE_LAYERS");n>0)r->layers=std::clamp(n,1,16);
     auto *timer=new QTimer(&client);
     timer->setTimerType(Qt::PreciseTimer);
-    QObject::connect(&window,&QQuickWindow::frameSwapped,&client,[r,&client,timer,output] {
+    QObject::connect(&window,&QQuickWindow::frameSwapped,&client,[r,&client,&window,timer,output] {
         if(r->stage<2 || r->stage>3 || !r->samples)return;
         const auto frame=r->observer->snapshot().identity;
         if(!frame.valid || frame.generation!=client.generation())return;
@@ -147,6 +147,13 @@ static void strokeLatency(PaintCoreClient &client,QQuickWindow &window,QString o
             {"first_half_unacked_p95",percentile(r->earlyPending,.95)},{"second_half_unacked_p95",percentile(r->latePending,.95)},
             {"input_ms",r->end},{"backend_after_release_ms",r->done-r->end},{"swap_after_release_ms",r->finalSwap-r->end},{"full_after_release_ms",now-r->end},
             {"gap_p95_ms",percentile(r->gaps,.95)},{"zoom",frame.zoom},{"error",client.lastError()}};
+        for(auto *canvas:window.findChildren<CanvasItem*>()){
+            if(canvas->client()!=&client || !canvas->interactive() || !canvas->isVisible())continue;
+            const auto stats=canvas->compositionStatistics();
+            for(auto key:{"pressureTiles","pressureContinued","planeTiles"})
+                report[key]=double(stats.value(key).toULongLong());
+            break;
+        }
 #ifdef Q_OS_WIN
         if(r->hz){
             // Native delivery may coalesce samples. Direct dispatch and
@@ -197,6 +204,12 @@ static void strokeLatency(PaintCoreClient &client,QQuickWindow &window,QString o
                 if(qEnvironmentVariableIsSet("DV_WINDOW_MOUSE") || qEnvironmentVariableIsSet("DV_NATIVE_HZ"))r->target=canvas;
                 canvas->observePresentation(r->observer);canvas->fitToView();canvas->update();
                 client.setBrushRadius(1000);client.setBrushSpacing(.14);client.brushLibrary()->setHardness(0);
+                if(qEnvironmentVariableIsSet("DV_PRESSURE_MASK")){
+                    const int mask=qEnvironmentVariableIntValue("DV_PRESSURE_MASK");
+                    client.brushLibrary()->setPressureSize(false);
+                    client.brushLibrary()->setPressureOpacity(mask&1);
+                    client.brushLibrary()->setPressureFlow(mask&2);
+                }
                 r->stage=2;r->clock.start();return;
             }
             return;
@@ -248,6 +261,10 @@ static void strokeLatency(PaintCoreClient &client,QQuickWindow &window,QString o
             InputSample sample;sample.position={4444.+140.*(8-std::abs((i+8)%32-16)),3333.};
             if(r->diagonal){const double t=double(i)/r->steps;sample.position=r->interior?QPointF(1800.+5288.*t,1800.+3066.*t):QPointF(8.+8872.*t,8.+6650.*t);}
             sample.pressure=1;sample.tool=PAINT_TOOL_MOUSE;sample.timestamp=r->clock.nsecsElapsed();
+            if(qEnvironmentVariableIsSet("DV_PRESSURE_SWEEP")){
+                sample.tool=PAINT_TOOL_PEN;sample.capabilities=PAINT_INPUT_PRESSURE;
+                sample.pressure=float(.25+.7*std::sin(i*3.14159265/r->steps));
+            }
             const auto start=r->clock.nsecsElapsed();
             if(r->target){
                 const auto pos=r->target->mapToScene(r->target->documentRect().topLeft()+sample.position*r->target->zoom());

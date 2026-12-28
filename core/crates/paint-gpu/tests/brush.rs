@@ -221,6 +221,8 @@ fn textured_soft_tool_timing() {
             continue;
         }
         let white = std::env::var_os("DV_TEST_WHITE").is_some();
+        let pressure_base = std::env::var_os("DV_TEST_PRESSURE_BASE").is_some();
+        if pressure_base && mode != BrushMode::Paint { continue; }
         if white && mode != BrushMode::Paint {
             continue;
         }
@@ -246,7 +248,7 @@ fn textured_soft_tool_timing() {
             )
             .unwrap();
             if white { doc.initialize_white_background().unwrap(); }
-            if mode != BrushMode::Paint || std::env::var_os("DV_TEST_WET").is_some() {
+            if pressure_base || mode != BrushMode::Paint || std::env::var_os("DV_TEST_WET").is_some() {
                 doc.begin_stroke(
                     Brush {
                         radius,
@@ -352,6 +354,10 @@ fn textured_soft_tool_timing() {
                     .unwrap(),
                 );
             }
+            if pressure_base {
+                brush.dynamics.pressure_opacity = true;
+                brush.tip.pressure_flow = true;
+            }
             if std::env::var_os("DV_SOFT").is_some() {
                 brush.texture = Default::default();
             }
@@ -403,7 +409,8 @@ fn textured_soft_tool_timing() {
                 let pos = 8 - ((step + 8) % 32 - 16i32).abs();
                 advance(
                     &mut doc,
-                    InputPoint::new(4444. + step_px * (1 + pos) as f64, 3333., 1.),
+                    InputPoint::new(4444. + step_px * (1 + pos) as f64, 3333.,
+                        if pressure_base { [0.3,0.8,0.55,0.95][(step-1) as usize%4] } else { 1. }),
                 );
                 times.push(t.elapsed());
             }

@@ -400,6 +400,18 @@ impl BrushProgram {
             .as_ref()
             .map_or(pressure, |curve| curve.response(pressure))
     }
+    // Specialize the stroke-local program only. A pressure-capable pen can
+    // start at 100% and lose pressure later, so it must retain the ledger.
+    pub(crate) fn specialize_full_pressure_mouse(&mut self) {
+        if self.opacity_pressure(1.) == Some(1.)
+            && self.speed.is_none() && self.fade.is_none() && self.distance.is_none()
+            && self.tilt.is_none() && self.direction.is_none() && self.rotation.is_none()
+            && self.tangent.is_none() && !self.transfer_jitter.active()
+            && !self.color.active() && self.dual.is_none()
+        {
+            self.pressure_opacity = false;
+        }
+    }
     pub(crate) fn opacity_pressure(&self, pressure: f32) -> Option<f32> {
         self.pressure_opacity.then(|| {
             self.opacity_response
