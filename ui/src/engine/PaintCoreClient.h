@@ -30,6 +30,7 @@ struct InputSample {
     quint32 buttons = 0, capabilities = 0, tool = 3;
     quint64 timestamp = 0;
 };
+class Replay;
 class BackendWorker;
 struct BackendConnection;
 struct BrushCatalogConnection;
@@ -38,6 +39,8 @@ struct PaintSelectionShapeEdit;
 // The only UI-facing core service. Owns no model pointers on the GUI thread.
 class PaintCoreClient final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(QObject* replay READ replay CONSTANT)
+    Replay *m_replay = nullptr;
     Q_PROPERTY(QVariantList adjustmentHistogram READ adjustmentHistogram NOTIFY stateChanged)
     Q_PROPERTY(bool adjustmentGpuPreview READ adjustmentGpuPreview NOTIFY stateChanged)
     Q_PROPERTY(bool adjustmentFailed READ adjustmentFailed NOTIFY stateChanged)
@@ -249,6 +252,7 @@ public:
     Q_INVOKABLE bool saveComputeDevice(const QString &id);
     Q_INVOKABLE bool saveStorageSettings(const QString &directory, int memoryMiB, int scratchGiB, int reserveMiB);
     Q_INVOKABLE QString localFolderPath(const QUrl &url) const { return url.toLocalFile(); }
+    QObject *replay() const;
     bool ready() const { return m_ready; }
     bool drawing() const { return m_drawing; }
     bool committedOverviewReady() const {
@@ -257,7 +261,11 @@ public:
             !liquifyBusy() && !layerMoveActive() && m_frameRevisions[1]>=m_revision;
     }
     bool closing() const { return m_closing; }
-    bool modified() const { return m_modified || (m_drawing && !m_liquifyActive); }
+    static QString recoveryDirectory();
+    void enableRecovery();
+    void adoptRecovery(const QString &path, const QString &name, std::shared_ptr<class QLockFile> lock);
+    void discardRecoveryOnClose() { m_discardRecovery = !m_recoveryOpening; }
+    bool modified() const { return m_recovered || m_modified || (m_drawing && !m_liquifyActive); }
     QString transferTask() const;
     bool fileBusy() const { return m_fileBusy; }
     QString documentName() const;
@@ -707,6 +715,13 @@ private:
     bool m_guidePreparing=false,m_submittingGuide=false;
     quint64 m_guideSequence=0;
     int m_copyKind = -1;
+    void checkpoint();
+    QString m_recoveryPath;
+    std::shared_ptr<class QLockFile> m_recoveryLock;
+    quint64 m_recoveryJob = 0, m_checkpointRevision = 0;
+    bool m_recoveryOpening = false, m_recovered = false, m_discardRecovery = false;
+    bool m_checkpointValid = false, m_recoveryWarned = false;
+    qint64 m_nextCheckpoint = 0;
     quint64 m_fileId = 0;
     int m_width = 960, m_height = 640, m_undo = 0, m_redo = 0;
     quint64 m_active = 1;

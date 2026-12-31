@@ -1,3 +1,4 @@
+#include "engine/Replay.h"
 #include "documents/DocumentManager.h"
 #include "platform/InteractionTrace.h"
 #include <QQmlEngine>
@@ -194,6 +195,7 @@ void DocumentManager::track(PaintCoreClient *client) {
     QQmlEngine::setObjectOwnership(client,QQmlEngine::CppOwnership);
     if(m_initial && client!=m_initial)client->restoreLongTaskDelay(m_initial->longTaskDelay());
     m_clients.append(client);
+    client->enableRecovery();
     connect(client, &PaintCoreClient::recentFileVisited, this,
             [this](const QUrl &url) { updateRecent(url, true); });
     connect(client,&PaintCoreClient::longTaskDelayChanged,this,[this,client]{if(m_syncProgressDelay || m_quitting)return;m_syncProgressDelay=true;for(const auto &other:m_clients)if(other && other!=client && !m_stopped.contains(other))other->restoreLongTaskDelay(client->longTaskDelay());m_syncProgressDelay=false;});
@@ -429,6 +431,44 @@ QString DocumentManager::newCanvas(int width,int height,bool transparent,const Q
     return id;
 }
 QString DocumentManager::newDocument(int width,int height,bool transparent){return create(width,height,transparent,{});}
+#include <QLockFile>
+#include <QRegularExpression>
+static bool isRecoveryName(const QString &key) {
+    static const QRegularExpression pattern("^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-[^/\\\\]+\\.dvs$");
+    return pattern.match(key).hasMatch();
+}
+
+QVariantList DocumentManager::recoveryCopies() const {
+    QVariantList result;
+    const auto root = PaintCoreClient::recoveryDirectory();
+    if (root.isEmpty()) return result;
+    for (const auto &file : QDir(root).entryInfoList({"*.dvs"}, QDir::Files|QDir::NoSymLinks, QDir::Time)) {
+        const auto key = file.fileName();
+        if (!isRecoveryName(key)) continue;
+        QLockFile lock(file.absoluteFilePath()+".lock");
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock()) continue;
+        result.append(QVariantMap{{"key",key},{"name",key.sliced(37).chopped(4)},
+            {"time",file.lastModified().toString("yyyy-MM-dd HH:mm:ss")}});
+    }
+    return result;
+}
+
+bool DocumentManager::resolveRecovery(const QString &key, bool restore) {
+    const auto root = PaintCoreClient::recoveryDirectory();
+    if (root.isEmpty() || !isRecoveryName(key)) return false;
+    const auto path = QDir(root).filePath(key);
+    auto lock = std::make_shared<QLockFile>(path+".lock");
+    lock->setStaleLockTime(0);
+    if (!lock->tryLock() || !QFileInfo(path).isFile() || QFileInfo(path).isSymLink()) return false;
+    if (!restore) return QFile::remove(path);
+    const auto id = create(1,1,true,QUrl::fromLocalFile(path));
+    auto *target = client(id);
+    if (!target) return false;
+    target->adoptRecovery(path,key.sliced(37).chopped(4),std::move(lock));
+    return true;
+}
+
 QString DocumentManager::openDocument(const QUrl &url) {
     if (url.isEmpty() || m_quitting) return {};
     const QFileInfo requested(url.toLocalFile());
@@ -476,7 +516,7 @@ bool DocumentManager::closeDocument(const QString &id,bool discard) {
     const auto host=m_documents[at].host;auto &g=m_groups[host];g.documents.removeAll(id);if(g.active==id)g.active=g.documents.value(0);
     if(g.documents.isEmpty() && host!="main")m_groups.remove(host);m_documents.removeAt(at);
     if(m_active==id){m_active.clear();if(!m_documents.isEmpty())activate(m_groups.value(host).documents.isEmpty()?m_documents.last().id:m_groups.value(host).active);else {if(m_context)m_context->setContextProperty("PaintClient",m_initial.data());emit activeChanged();}}
-    emit documentsChanged();emit groupsChanged();if(!shared)value->shutdown();return true;
+    emit documentsChanged();emit groupsChanged();if(!shared){value->discardRecoveryOnClose();value->shutdown();}return true;
 }
 void DocumentManager::shutdown() {
     if(m_quitting)return;
@@ -573,6 +613,7 @@ struct DocumentManager::LiveCapture : QEnableSharedFromThis<LiveCapture> {
 };
 
 void DocumentManager::bindOutputView(const QString &id,QQuickItem *view) {
+    if (auto *c=client(id)) static_cast<Replay*>(c->replay())->bind(view);
     if (auto capture=m_captures.value(client(id))) capture->view=view;
 }
 

@@ -32,7 +32,7 @@ pub unsafe extern "C" fn paint_session_file_submit(
             PAINT_FILE_PNG => paint_io::Format::Png,
             PAINT_FILE_JPEG => paint_io::Format::Jpeg,
             PAINT_FILE_WEBP => paint_io::Format::WebP,
-            PAINT_FILE_OPENRASTER | PAINT_FILE_DVS_COPY => paint_io::Format::OpenRaster,
+            PAINT_FILE_OPENRASTER | PAINT_FILE_DVS_COPY | PAINT_FILE_RECOVERY => paint_io::Format::OpenRaster,
             _ => return Err(ApiError::new(PAINT_UNSUPPORTED, "file format")),
         };
         if matches!(r.kind, PAINT_FILE_OPEN | PAINT_FILE_PLACE) && r.format != PAINT_FILE_AUTO {
@@ -83,7 +83,7 @@ pub unsafe extern "C" fn paint_session_file_info(
             },
         )?;
         let state = runtime::registry()?.session(core, session)?;
-        let file = state.file.lock().map_err(|_| ApiError::internal())?;
+        let file = state.file_state(job).lock().map_err(|_| ApiError::internal())?;
         if job == 0 || job != file.info.job_id {
             return Err(ApiError::new(
                 PAINT_NOT_FOUND,
@@ -104,7 +104,7 @@ pub unsafe extern "C" fn paint_session_file_cancel(
 ) -> PaintStatus {
     boundary(|| {
         let state = runtime::registry()?.session(core, session)?;
-        let file = state.file.lock().map_err(|_| ApiError::internal())?;
+        let file = state.file_state(job).lock().map_err(|_| ApiError::internal())?;
         if job == 0 || job != file.info.job_id {
             return Err(ApiError::new(
                 PAINT_NOT_FOUND,
@@ -133,7 +133,7 @@ pub unsafe extern "C" fn paint_session_file_message(
     boundary(|| unsafe {
         pointers::write(required, 0)?;
         let state = runtime::registry()?.session(core, session)?;
-        let file = state.file.lock().map_err(|_| ApiError::internal())?;
+        let file = state.file_state(job).lock().map_err(|_| ApiError::internal())?;
         if job == 0 || job != file.info.job_id {
             return Err(ApiError::new(
                 PAINT_NOT_FOUND,

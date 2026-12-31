@@ -9,6 +9,10 @@ import "../theme"
 
 ColumnLayout {
     id: root
+    function displayName(layer) {
+        return layer.id === 1 && !layer.group && !layer.mask && layer.name === "背景"
+            ? Theme.t("背景") : layer.name
+    }
     objectName: "layersPanel"
     spacing: 3
     property int panelInset: 0
@@ -201,7 +205,7 @@ ColumnLayout {
             const all=root.layerIndex.rows; const query=search.text.trim().toLowerCase()
             if(query.length>0) {
                 const byId=root.layerIndex.byId, matches={}, shown={}
-                all.forEach(function(layer){if(layer.name.toLowerCase().indexOf(query)>=0){matches[layer.id]=true;shown[layer.id]=true}})
+                all.forEach(function(layer){if(root.displayName(layer).toLowerCase().indexOf(query)>=0){matches[layer.id]=true;shown[layer.id]=true}})
                 all.forEach(function(layer){
                     let parent=layer.parent
                     while(parent && byId[parent]) {
@@ -279,8 +283,8 @@ ColumnLayout {
                     property bool renaming:false
                     property bool renameRequested:false
                     function beginRename(){if(!PaintClient.ready || PaintClient.drawing || PaintClient.liquifyActive || PaintClient.transformActive || PaintClient.fileBusy)return;renameRequested=true;tryBeginRename()}
-                    function tryBeginRename(){if(!root.editable)return;renameRequested=false;renaming=true;nameEditor.text=modelData.name;nameEditor.forceActiveFocus();nameEditor.selectAll()}
-                    function finishRename(commit){if(!renaming)return;renaming=false;if(commit && nameEditor.text.trim().length)PaintClient.renameLayer(modelData.id,nameEditor.text);root.forceActiveFocus()}
+                    function tryBeginRename(){if(!root.editable)return;renameRequested=false;renaming=true;nameEditor.text=root.displayName(modelData);nameEditor.forceActiveFocus();nameEditor.selectAll()}
+                    function finishRename(commit){if(!renaming)return;renaming=false;if(commit && nameEditor.text !== root.displayName(modelData) && nameEditor.text.trim().length)PaintClient.renameLayer(modelData.id,nameEditor.text);root.forceActiveFocus()}
                     Connections {target:PaintClient;function onStateChanged(){if(row.renameRequested)row.tryBeginRename()}}
                     Component.onCompleted: { if(!modelData.group)PaintClient.requestLayerPreview(modelData.id) }
                     Component.onDestruction: { if(!modelData.group)PaintClient.releaseLayerPreview(modelData.id) }
@@ -439,7 +443,7 @@ ColumnLayout {
                         Item {
                             id:nameCell
                             Layout.fillWidth:true;Layout.leftMargin:5;Layout.preferredHeight:20;Layout.minimumWidth:12
-                            Label {objectName:"layerName:"+row.modelData.id;anchors.fill:parent;visible:!row.renaming;text:row.modelData.name;elide:Text.ElideRight;color:row.active?Theme.strongText:Theme.text;font.pixelSize:10;font.underline:root.clippingBases[row.modelData.id]===true;verticalAlignment:Text.AlignVCenter}
+                            Label {objectName:"layerName:"+row.modelData.id;anchors.fill:parent;visible:!row.renaming;text:root.displayName(row.modelData);elide:Text.ElideRight;color:row.active?Theme.strongText:Theme.text;font.pixelSize:10;font.underline:root.clippingBases[row.modelData.id]===true;verticalAlignment:Text.AlignVCenter}
                             CompactTextField {id:nameEditor;objectName:"layerNameEditor:"+row.modelData.id;anchors.fill:parent;visible:row.renaming;horizontalAlignment:Text.AlignLeft;maximumLength:1024
                                 onAccepted:row.finishRename(true)
                                 onActiveFocusChanged:if(!activeFocus && row.renaming)row.finishRename(true)
@@ -496,7 +500,7 @@ ColumnLayout {
         }
         GlassMenuItem {objectName:"contextBlending";text:Theme.t("混合设置…");shortcutLabel:ShortcutSettings.bindings.blending;enabled:root.unlocked;onTriggered:blending.openFor(root.control)}
         MenuRule {}
-        GlassMenuItem {objectName:"contextMergeLayers";text:PaintClient.mergeLayersText;enabled:PaintClient.canMergeLayers;onTriggered:PaintClient.mergeSelectedLayers()}
+        GlassMenuItem {objectName:"contextMergeLayers";text:Theme.t(PaintClient.mergeLayersText);enabled:PaintClient.canMergeLayers;onTriggered:PaintClient.mergeSelectedLayers()}
         MenuRule {}
         GlassMenuItem {objectName:"contextClipLayers";text:root.control.clipped?Theme.t("释放剪切蒙版"):Theme.t("创建剪切蒙版");enabled:root.unlocked && root.canClip(root.control);onTriggered:PaintClient.toggleActiveClipping()}
         FilterMenu {objectName:"contextFilterLayer";clipToTarget:true;cascadeParent:layerContextMenu;enabled:root.editable && !!root.control.id}

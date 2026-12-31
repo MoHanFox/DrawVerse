@@ -7,7 +7,14 @@ struct Cohort {
     pages: Vec<Weak<Snapshot>>,
     isolated_read: Arc<AtomicBool>,
     next: OnceLock<Weak<Cohort>>,
-    stripe: [OnceLock<Result<(), String>>;2],
+    preview: Arc<PreviewBatch>,
+    probe: OnceLock<Result<(), String>>,
+}
+
+#[derive(Debug, Default)]
+struct PreviewBatch {
+    pages: Vec<Weak<Snapshot>>,
+    reader: Mutex<()>,
 }
 
 #[derive(Debug)]
@@ -41,16 +48,17 @@ impl Summary {
     }
     // Gather only requested rows, keeping one nearby stripe for unplanned probes.
     // Reads outside the cache promote to a regular full-page fault.
-    pub(super) fn read_stripe(&self, start:usize, len:usize, index:usize) -> Result<(),String> {
+    pub(super) fn read_stripe(&self, start:usize, len:usize, planned:bool) -> Result<(),String> {
         const PIXELS:usize = 4*64;
         let Some(group)=self.cohort.get() else {return Ok(())};
         let base=start/PIXELS*PIXELS;
         let stripe=15u64<<(base/64);
         if start+len>base+PIXELS {return Ok(());}
-        group.stripe[index].get_or_init(|| {
+        let pages = if planned { &group.preview.pages } else { &group.pages };
+        let gather = || {
             let mut copies=Vec::new();
             let mut gpu=None;
-            for page in group.pages.iter().filter_map(Weak::upgrade) {
+            for page in pages.iter().filter_map(Weak::upgrade) {
                 if page.wet_slots.is_none() || page.requested.load(Ordering::Acquire) {continue;}
                 let guard=page.device.lock().unwrap_or_else(|e|e.into_inner());
                 let Some((owner,Some(buffer)))=guard.as_ref() else {continue};
@@ -59,8 +67,20 @@ impl Summary {
                     let Some(tile)=slot.get().and_then(Weak::upgrade) else {continue};
                     let offset=page.physical_slot(logical) as u64*TILE;
                     let plan=tile.planned.load(Ordering::Acquire);
-                    let mask=if index==0 {plan} else {stripe};
-                    if mask==0 || mask.count_ones()>16 {continue;}
+                    let wanted = if planned { plan } else { stripe };
+                    if wanted == 0 || wanted.count_ones() > 16 { continue; }
+                    let mask = {
+                        let mut rows = tile.stripe.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut resident = rows.iter().fold(0u64, |bits, (mask, _)| bits | mask);
+                        // Evict cold chunks before computing the delta. If a chunk
+                        // overlaps the viewport its needed rows are fetched again.
+                        while (resident | wanted).count_ones() > MAX_CACHED_ROWS {
+                            let i = rows.iter().position(|(m, _)| m & wanted == 0).unwrap_or(0);
+                            resident &= !rows.remove(i).0;
+                        }
+                        wanted & !resident
+                    };
+                    if mask == 0 { continue; }
                     copies.push((tile,buffer.clone(),offset,mask));
                 }
             }
@@ -90,12 +110,15 @@ impl Summary {
                 let mut pixels=bytemuck::cast_slice::<u8,Rgba>(data);
                 for (tile,_,_,mask) in &copies {
                     let (rows,rest)=pixels.split_at(mask.count_ones() as usize*64);
-                    let _=tile.stripe[index].set((*mask,Box::from(rows)));
+                    tile.stripe.lock().unwrap_or_else(|e| e.into_inner()).push((*mask, Box::from(rows)));
                     pixels=rest;
                 }
                 Ok(())
             })
-        }).clone()
+        };
+        // Serialize probes and viewport deltas so cached masks stay disjoint.
+        let _reader = group.preview.reader.lock().unwrap_or_else(|e| e.into_inner());
+        if planned { gather() } else { group.probe.get_or_init(gather).clone() }
     }
     pub(super) fn fault(&self) -> bool {
         let Some(group) = self.cohort.get() else {
@@ -189,6 +212,14 @@ pub(super) fn batch_len<T>(pages: &[T], bytes: impl Fn(&T) -> u64) -> usize {
     pages.len()
 }
 
+pub(super) fn wet_flag_bytes(tiles: usize) -> u64 {
+    tiles.div_ceil(8) as u64 * 4
+}
+
+fn flag_bytes(page: &Snapshot) -> u64 {
+    if page.wet_slots.is_some() { wet_flag_bytes(page.live.len()) } else { page.live.len() as u64 * 4 }
+}
+
 pub(super) fn commit(gpu: &Gpu, pages: &[Arc<Snapshot>], mut carrier: Option<&wet::Ink>) -> Result<(), String> {
     let candidates: Vec<_> = pages
         .iter()
@@ -203,7 +234,7 @@ pub(super) fn commit(gpu: &Gpu, pages: &[Arc<Snapshot>], mut carrier: Option<&we
         // No candidate pages means resolve_device will read the carrier separately.
         let ink = carrier.take();
         let prefix = ink.map_or(0, |i| i.carry.size());
-        let size = prefix + batch.iter().map(|(page, _)| page.live.len() as u64 * 4).sum::<u64>();
+        let size = prefix + batch.iter().map(|(page, _)| flag_bytes(page)).sum::<u64>();
         let stage = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Stroke occupancy"),
             size,
@@ -214,7 +245,7 @@ pub(super) fn commit(gpu: &Gpu, pages: &[Arc<Snapshot>], mut carrier: Option<&we
         if let Some(i) = ink { encoder.copy_buffer_to_buffer(&i.carry,0,&stage,0,prefix); }
         let mut offset = prefix;
         for (page, s) in batch {
-            let len = page.live.len() as u64 * 4;
+            let len = flag_bytes(page);
             let flags = s.flags.lock().unwrap_or_else(|e| e.into_inner());
             encoder.copy_buffer_to_buffer(
                 flags.as_ref().ok_or("missing occupancy buffer")?,
@@ -227,34 +258,64 @@ pub(super) fn commit(gpu: &Gpu, pages: &[Arc<Snapshot>], mut carrier: Option<&we
         }
         gpu.queue.submit([encoder.finish()]);
         gpu.submissions.fetch_add(1, Ordering::Relaxed);
-        gpu.read_mapped(&stage, size, |data| {
-            let (saved, occupancy) = data.split_at(prefix as usize);
-            if let Some(i) = ink { let _ = i.retained.set(bytemuck::cast_slice(saved).to_vec()); }
-            let mut flags = bytemuck::cast_slice::<u8, u32>(occupancy).iter();
+        // Build cohorts while the GPU maps occupancy. Publish only on success.
+        gpu.read_mapped_overlap(&stage, size, || {
+            let mut groups = Vec::new();
             let mut previous: Option<Arc<Cohort>> = None;
             let isolated_read = Arc::new(AtomicBool::new(false));
             let mut remaining = batch;
+            let mut preview = Arc::new(PreviewBatch::default());
+            let mut preview_left = 0;
             while !remaining.is_empty() {
-                let n = batch_len(remaining, |(p, _)| {
+                // At most 16 of 64 rows per tile. Keep the same staging budget
+                // as dense reads while sharing one map across several cohorts.
+                if preview_left == 0 {
+                    preview_left = batch_len(remaining, |(p, _)| {
+                        // Logical slots include tiles discarded by GPU compaction.
+                        if p.wet_slots.is_some() { p.bytes.load(Ordering::Acquire) / 4 } else { 0 }
+                    });
+                    preview = Arc::new(PreviewBatch {
+                        pages: remaining[..preview_left].iter()
+                            .filter(|(p, _)| p.wet_slots.is_some())
+                            .map(|(p, _)| Arc::downgrade(p)).collect(),
+                        reader: Mutex::new(()),
+                    });
+                }
+                let n = batch_len(&remaining[..preview_left], |(p, _)| {
                     let bytes = p.bytes.load(Ordering::Acquire);
                     if p.wet_slots.is_some() { bytes } else { 4 * bytes }
                 });
                 let (group, rest) = remaining.split_at(n);
+                preview_left -= n;
                 remaining = rest;
                 let peers = Arc::new(Cohort {
                     pages: group.iter().map(|(page, _)| Arc::downgrade(page)).collect(),
                     isolated_read: isolated_read.clone(),
                     next: OnceLock::new(),
-                    stripe: Default::default(),
+                    preview: preview.clone(),
+                    probe: OnceLock::new(),
                 });
                 if let Some(prev) = previous.replace(peers.clone()) {
                     let _ = prev.next.set(Arc::downgrade(&peers));
                 }
+                groups.push((group, peers));
+            }
+            groups
+        }, |data, groups| {
+            let (saved, occupancy) = data.split_at(prefix as usize);
+            if let Some(i) = ink { let _ = i.retained.set(bytemuck::cast_slice(saved).to_vec()); }
+            let mut flags = bytemuck::cast_slice::<u8, u32>(occupancy).iter();
+            for (group, peers) in groups {
                 for (page, s) in group {
                     let mut bits = [0u64; 3];
+                    let mut word = 0u32;
                     for i in 0..page.live.len() {
-                        let value = *flags.next().ok_or("short occupancy read")?;
+                        if page.wet_slots.is_none() || i % 8 == 0 {
+                            word = *flags.next().ok_or("short occupancy read")?;
+                        }
+                        let value = word;
                         if page.wet_slots.is_some() {
+                            word >>= 4;
                             for (plane, mask) in bits.iter_mut().enumerate() {
                                 *mask |= u64::from((value >> plane) & 1) << i;
                             }

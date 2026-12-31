@@ -232,6 +232,8 @@ pub trait WetDeviceInk: Debug + Send + Sync {
     fn read(&self, deposit: bool) -> Result<Vec<Rgba>, String>;
 }
 pub type WetHandle = Arc<dyn WetDeviceInk>;
+pub type CommitWake = Box<dyn FnOnce() + Send>;
+pub type CoverageCompletion = std::sync::mpsc::Receiver<Result<(), String>>;
 pub struct WetMixInput<'a> {
     pub prior: Option<&'a WetHandle>,
     pub initial: &'a [Rgba],
@@ -248,6 +250,9 @@ pub struct WetGrid<'a> {
 }
 
 pub trait Executor: Debug + Send + Sync {
+    fn queue_coverage(&self, _id: u64, _ink: Option<WetHandle>, _temporary: Box<dyn Send>, _wake: Option<CommitWake>) -> Option<CoverageCompletion> {
+        None
+    }
     fn wet_stamp(&self, _stamp:&Stamp<'_>, _grid:&WetGrid<'_>, _tiles:&[StampTile],
         _fetch:&dyn Fn(usize,usize)->Option<Vec<Rgba>>)
         ->Option<Vec<(PendingCoverage,Option<PendingCoverage>)>> { None }

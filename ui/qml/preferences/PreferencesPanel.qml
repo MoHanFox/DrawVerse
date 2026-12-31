@@ -18,6 +18,7 @@ SettingsDialog {
         { name:Theme.t("历史"), icon:"history", page:1 },
         { name:Theme.t("界面"), icon:"dock", page:2 },
         { name:Theme.t("偏好"), label:Theme.t("手绘板与笔刷"), icon:"brush", page:3 },
+        { name:Theme.english?"Instant Replay":"即时回放", icon:"history", page:6 },
         { name:Theme.english?"About":"关于", icon:"about", page:5 }
     ]
     onSectionChanged: viewport.contentY = 0
@@ -148,6 +149,31 @@ SettingsDialog {
                         id: pane
                         x: 12; y: 10; width: viewport.width - 24
                         spacing: 0
+                        ColumnLayout {
+                            visible: root.section === 6
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Heading { text: Theme.english?"Instant Replay":"即时回放" }
+                            CompactCheckBox {
+                                text: Theme.english?"Record this canvas and new documents":"录制当前画布，并默认录制新文档"
+                                checked: PaintClient.replay.recording
+                                onClicked: PaintClient.replay.setDefaultRecording(checked)
+                            }
+                            Note { text: Theme.english?"Only the canvas is recorded. The replay folder is stored next to the saved project.":"仅录制画布内容。保存工程后，回放文件夹位于工程旁边。关闭录制会保留已有记录。" }
+                            Rule {}
+                            Heading { text: Theme.english?"Recording resolution":"录制分辨率" }
+                            Option {
+                                model: ["720p","1080p","1440p","2160p"]
+                                currentIndex: [720,1080,1440,2160].indexOf(PaintClient.replay.resolution)
+                                onActivated: i => PaintClient.replay.resolution=[720,1080,1440,2160][i]
+                            }
+                            Note { text: Theme.english?"Fit within the selected frame without upscaling. Higher resolutions use more storage.":"按画布比例适配所选尺寸，小图不会放大。分辨率越高，占用的磁盘空间越大。" }
+                            SettingsButton {
+                                text: Theme.english?"Open replay folder":"打开回放文件夹"
+                                enabled: !PaintClient.replay.gpuMode && PaintClient.replay.count>0
+                                onClicked: Qt.openUrlExternally(PaintClient.replay.directory)
+                            }
+                        }
                         ColumnLayout {
                             visible: root.section === 0
                             Layout.fillWidth: true; spacing: 10

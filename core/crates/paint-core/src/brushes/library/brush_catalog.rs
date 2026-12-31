@@ -54,6 +54,10 @@ impl Default for BrushSettings {
 }
 impl BrushSettings {
     pub fn prepare_stamp(&self) {
+        // Start the shared tile workers during large preset preparation.
+        if self.diameter >= 256. {
+            let _ = rayon::current_num_threads();
+        }
         let prepare = |d: &crate::BrushDynamics| {
             let _ = d.size.compile();
             let _ = d.flow.compile();

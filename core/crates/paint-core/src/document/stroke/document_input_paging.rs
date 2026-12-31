@@ -22,6 +22,7 @@ enum Kind {
 }
 #[derive(Debug)]
 pub(super) struct PendingInput {
+    commit: Option<std::sync::Mutex<paint_ops::CoverageCompletion>>,
     kind: Kind,
     dispatched: bool,
     work: InputScheduleWork,
@@ -113,6 +114,7 @@ impl Document {
         self.stroke.as_mut().expect("validated stroke").path_filter = filter;
         self.pending_input = Some(PendingInput {
             kind: Kind::Input(Box::new(schedule)),
+            commit: None,
             dispatched: false,
             work: InputScheduleWork::default(),
         });
@@ -151,6 +153,7 @@ impl Document {
         }
         self.pending_input = Some(PendingInput {
             kind: Kind::Finish(events),
+            commit: None,
             dispatched: false,
             work: InputScheduleWork::default(),
         });
@@ -162,12 +165,30 @@ impl Document {
         &mut self,
         budget: InputScheduleBudget,
     ) -> Result<StrokePageResult> {
+        self.continue_stroke_page_with_wake(budget, None)
+    }
+    pub fn stroke_commit_pending(&self) -> bool {
+        self.pending_input.as_ref().is_some_and(|p| p.commit.is_some())
+    }
+    pub fn continue_stroke_page_with_wake(
+        &mut self, budget: InputScheduleBudget, wake: Option<paint_ops::CommitWake>,
+    ) -> Result<StrokePageResult> {
         let mut pending = self
             .pending_input
             .take()
             .ok_or(Error::InvalidArgument("no pending stroke input"))?;
         let mut stroke = self.stroke.take().ok_or(Error::NoStroke)?;
-        let result = self.execute_stroke_page(&mut stroke, &mut pending, budget);
+        let committed = pending.commit.is_some();
+        let result = if let Some(ticket) = &pending.commit {
+            use std::sync::mpsc::TryRecvError;
+            match ticket.lock().unwrap_or_else(|e| e.into_inner()).try_recv() {
+                Ok(result) => result.map(|_| true).map_err(Error::Storage),
+                Err(TryRecvError::Empty) => Ok(false),
+                Err(TryRecvError::Disconnected) => Err(Error::Storage("GPU commit worker stopped".into())),
+            }
+        } else {
+            self.execute_stroke_page(&mut stroke, &mut pending, budget)
+        };
         match result {
             Err(error) => {
                 self.restore_stroke(&stroke);
@@ -179,9 +200,21 @@ impl Document {
                 Ok(StrokePageResult::Pending)
             }
             Ok(true) => {
+                // Outline rendering may still produce new versions. Keep that path
+                // synchronous until the final outline has been rendered.
+                if !committed && matches!(pending.kind, Kind::Finish(_)) && stroke.outline.is_none() {
+                    let temporary = Box::new(std::mem::take(&mut stroke.coverage));
+                    let ink = stroke.wet.as_ref().and_then(|w| w.carrier.device.clone());
+                    if let Some(ticket) = self.compute.queue_coverage(stroke.gpu_stroke_id, ink, temporary, wake) {
+                        pending.commit = Some(std::sync::Mutex::new(ticket));
+                        self.stroke = Some(stroke);
+                        self.pending_input = Some(pending);
+                        return Ok(StrokePageResult::Pending);
+                    }
+                }
                 self.stroke = Some(stroke);
                 if matches!(pending.kind, Kind::Finish(_)) {
-                    let (changed, wet_ink) = self.finish_stroke_with_end(false)?;
+                    let (changed, wet_ink) = self.finalize_stroke(false, committed)?;
                     Ok(StrokePageResult::StrokeComplete { changed, wet_ink })
                 } else {
                     self.publish_outline()?;

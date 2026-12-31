@@ -1,3 +1,4 @@
+#include "engine/Replay.h"
 #include "platform/UiResources.h"
 #include "platform/MemoryBudget.h"
 #include "canvas/CanvasItem.h"
@@ -108,6 +109,62 @@ class UiTests final : public QObject {
     QTemporaryDir m_preferences;
 private slots:
 
+    void replayRoundTrip() {
+        QTemporaryDir temp;
+        PaintCoreClient client(nullptr,temp.filePath("replay.ini"));
+        WorkspaceManager workspace(temp.filePath("layout.ini"));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("PaintClient",&client);
+        engine.rootContext()->setContextProperty("Workspace",&workspace);
+        engine.setInitialProperties({{"createInitialDocument",true}});
+        engine.load(QUrl("qrc:/qml/app/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        client.newDocument(320,240);
+        QTRY_COMPARE(client.documentWidth(),320);
+        QTRY_VERIFY(!client.layerEditBusy());
+        const auto url=QUrl::fromLocalFile(temp.filePath("sample.dvs"));
+        auto *r=static_cast<Replay*>(client.replay());
+        r->setRecording(true);
+        QTRY_VERIFY_WITH_TIMEOUT(r->count()>0,10000);
+        const int first=r->count();
+        client.setBrushColor(Qt::red);
+        client.setBrushRadius(24);
+        QVERIFY(client.beginStroke({{100,100},1}));
+        client.endStroke();
+        QTRY_VERIFY_WITH_TIMEOUT(r->count()>first,10000);
+        r->setRecording(false);
+        QTRY_VERIFY(!r->busy());
+        const int saved=r->count();
+        QVERIFY(client.saveDocument(url));
+        QTRY_COMPARE(client.documentUrl(),url);
+        QTRY_COMPARE(r->count(),saved);
+        QCOMPARE(r->directory().toLocalFile(),url.toLocalFile()+".replay");
+        auto *player=engine.rootObjects().first()->findChild<QObject*>("instantReplay");
+        QVERIFY(player);
+        QVERIFY(QMetaObject::invokeMethod(player,"open"));
+        QTRY_VERIFY(player->property("visible").toBool());
+        QCOMPARE(player->property("total").toInt(),saved);
+        QVERIFY(QMetaObject::invokeMethod(player,"close"));
+        client.newDocument(128,128);
+        QTRY_COMPARE(client.documentWidth(),128);
+        QTRY_COMPARE(r->count(),0);
+        QVERIFY(client.openDocument(url));
+        QTRY_COMPARE(client.documentUrl(),url);
+        QTRY_COMPARE(r->count(),saved);
+        QVERIFY(QImage(r->frameAt(0).toLocalFile())!=QImage(r->frameAt(r->count()-1).toLocalFile()));
+#ifdef Q_OS_WIN
+        const auto out=temp.filePath("replay.mp4");
+        r->exportVideo(QUrl::fromLocalFile(out),30,0,0);
+        QTRY_VERIFY_WITH_TIMEOUT(!r->busy(),15000);
+        QCOMPARE(r->error(),QString());
+        QFile file(out);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.read(8).mid(4),QByteArray("ftyp"));
+#endif
+        r->clear();
+        QTRY_COMPARE(r->count(),0);
+    }
     void largeCanvasTransformContinuous_data() {
         QTest::addColumn<int>("fixture");QTest::addColumn<bool>("warp");
         for(bool warp:{false,true})for(int fixture=0;fixture<6;++fixture)

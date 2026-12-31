@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(DrawVerseUI LANGUAGES CXX)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Test ShaderTools)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Concurrent Gui Qml Quick QuickControls2 Test ShaderTools)
 set(CMAKE_AUTOMOC ON)
 
 add_library(drawverse_ui STATIC
@@ -13,6 +13,8 @@ add_library(drawverse_ui STATIC
     src/platform/ShortcutSettings.h src/platform/ShortcutSettings.h src/platform/UiResources.h src/platform/UiScale.h
     src/platform/MenuSurface.h src/platform/MenuSurface.cpp
     src/platform/MenuBlurLayer.h src/platform/MenuBlurLayer.cpp
+    src/canvas/ReplayItem.h src/canvas/ReplayItem.cpp
+    src/engine/Replay.h src/engine/Replay.cpp src/engine/ReplayVideo.cpp
     src/engine/PaintCoreClient.h src/engine/PaintCoreClient.cpp
     src/engine/CompositionPacket.h src/engine/CompositionPacket.cpp
     src/canvas/CompositionNode.h src/canvas/CompositionNode.cpp
@@ -28,16 +30,16 @@ add_library(drawverse_ui STATIC
 target_compile_features(drawverse_ui PUBLIC cxx_std_20)
 target_include_directories(drawverse_ui PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(drawverse_ui PUBLIC Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2
-    PRIVATE drawverse_ffi_static)
+    PRIVATE Qt6::Concurrent drawverse_ffi_static)
 if(WIN32)
-    target_link_libraries(drawverse_ui PRIVATE dwmapi windowsapp CoreMessaging Qt6::GuiPrivate)
+    target_link_libraries(drawverse_ui PRIVATE mfplat mfreadwrite mfuuid ole32 dwmapi windowsapp CoreMessaging Qt6::GuiPrivate)
 endif()
 
 
 
 # Keep the resource manifest and its rebuild dependencies in one place.
 set(_drawverse_ui_resources
-    qml/app/Main.qml qml/app/NewCanvasDialog.qml qml/app/WelcomeScreen.qml qml/app/WorkspaceStatusBar.qml
+    qml/app/Main.qml qml/app/ReplayWindow.qml qml/app/NewCanvasDialog.qml qml/app/WelcomeScreen.qml qml/app/WorkspaceStatusBar.qml
     qml/workspace/DockWorkspace.qml qml/workspace/DockTile.qml qml/workspace/DockDivider.qml qml/workspace/DockEdgePreview.qml qml/workspace/DockHintWindow.qml qml/workspace/FloatingPanel.qml qml/workspace/PanelGroup.qml qml/workspace/PanelFlyout.qml qml/workspace/PanelContent.qml
     qml/documents/DocumentArea.qml qml/documents/DocumentWindow.qml
     qml/canvas/ShapeAssist.qml qml/canvas/DrawingAssist.qml qml/canvas/CanvasPane.qml qml/canvas/TextCanvas.qml qml/tools/SharedColorPicker.qml qml/tools/TextOptionsBar.qml qml/canvas/CanvasResizeOverlay.qml qml/canvas/TaskProgressOverlay.qml qml/canvas/SelectionPresentation.qml qml/canvas/AdaptiveCursor.qml qml/canvas/TransformOverlay.qml qml/canvas/TransparencyGrid.qml qml/canvas/EyedropperRing.qml

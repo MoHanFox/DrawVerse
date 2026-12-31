@@ -233,7 +233,8 @@ fn textured_soft_tool_timing() {
         if std::env::var_os("DV_TEST_WET").is_some() && mode == BrushMode::Erase {
             continue;
         }
-        let gpu = Arc::new(paint_gpu::Accelerated::new("auto"));
+        let cold = std::env::var_os("DV_TEST_COLD").is_some();
+        let executor = Arc::new(paint_gpu::Accelerated::new(if cold { "cpu" } else { "auto" }));
         let mut baseline: Option<Vec<Pixel>> = None;
         let radius = if std::env::var_os("DV_TEST_5000").is_some() {
             2500.
@@ -272,10 +273,19 @@ fn textured_soft_tool_timing() {
                     doc.end_stroke().unwrap();
                 }
             }
+            let startup = Instant::now();
+            let gpu = if cold && !reference {
+                let fresh = Arc::new(paint_gpu::Accelerated::new("auto"));
+                eprintln!("fresh device={:?}", startup.elapsed());
+                fresh
+            } else {
+                executor.clone()
+            };
             if !reference {
                 doc.set_compute_executor(gpu.clone()).unwrap();
             }
             let mut brush = BrushDefinition {
+                airbrush: Airbrush::new(std::env::var_os("DV_TEST_AIRBRUSH").is_some(), 50.).unwrap(),
                 brush: Brush {
                     mode,
                     radius,
@@ -399,6 +409,31 @@ fn textured_soft_tool_timing() {
                 }
             };
             if !reference { eprintln!("device={} diameter={} colored={colored} hardness={hardness} diagonal={diagonal} pressure={pressure_base}",gpu.status(),radius*2.); }
+            if let Ok(repeat) = std::env::var("DV_REPEAT_STROKE") {
+                if reference { continue; }
+                for i in 0..repeat.parse::<usize>().unwrap() {
+                    if std::env::var_os("DV_ALTERNATE").is_some() {
+                        brush.brush.mode = if i % 2 == 0 { BrushMode::Paint } else { BrushMode::Erase };
+                        brush.airbrush = Airbrush::new(i % 2 == 1, 50.).unwrap();
+                    }
+                    let stats = gpu.readback_stats();
+                    let t = Instant::now();
+                    doc.begin_brush_stroke(brush.clone(), point(0, 1.)).unwrap();
+                    let down = t.elapsed();
+                    for step in 1..=12 {
+                        doc.begin_stroke_input(point(step, [0.3,0.8,0.55,0.95][step as usize%4])).unwrap();
+                        while doc.stroke_input_pending() {
+                            doc.continue_stroke_page(InputScheduleBudget::default()).unwrap();
+                        }
+                    }
+                    let moved = t.elapsed();
+                    doc.end_stroke().unwrap();
+                    let after = gpu.readback_stats();
+                    eprintln!("pass {i} down={down:?} move={:?} end={:?} waits={} MiB={}",
+                        (moved-down)/12, t.elapsed()-moved, after.0-stats.0,(after.1-stats.1)>>20);
+                }
+                return;
+            }
             let first = point(0, 1.);
             if wet {
                 let ink = paint_core::WetCarrier::new(
@@ -417,6 +452,7 @@ fn textured_soft_tool_timing() {
                 }
             };
             let down = start.elapsed();
+            if cold && !reference { eprintln!("device through first dab={:?}", startup.elapsed()); }
             advance(&mut doc, point(1, 1.));
             let elapsed = start.elapsed();
             let initial_uploads = gpu.material_uploads();
@@ -462,7 +498,30 @@ fn textured_soft_tool_timing() {
             );
             let finish_start=gpu.readback_stats();
             let finish=Instant::now();
-            if wet {
+            if wet && std::env::var_os("DV_TEST_ASYNC_END").is_some() {
+                doc.begin_stroke_finish().unwrap();
+                let mut pending = false;
+                let (notify, ready) = std::sync::mpsc::channel();
+                loop {
+                    let sender = notify.clone();
+                    let wake = Box::new(move || { let _ = sender.send(()); });
+                    match doc.continue_stroke_page_with_wake(InputScheduleBudget::default(), Some(wake)).unwrap() {
+                        paint_core::StrokePageResult::Pending => {
+                            if doc.stroke_commit_pending() {
+                                eprintln!("finish yielded after {:?}", finish.elapsed());
+                                pending = true;
+                                ready.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+                            }
+                        }
+                        paint_core::StrokePageResult::StrokeComplete { changed, wet_ink } => {
+                            assert!(changed && wet_ink.is_some());
+                            assert!(reference || pending);
+                            break;
+                        }
+                        _ => panic!("unexpected input completion"),
+                    }
+                }
+            } else if wet {
                 assert!(doc.end_wet_brush_stroke().unwrap().0);
             } else {
                 assert!(doc.end_stroke().unwrap());
@@ -514,6 +573,24 @@ fn textured_soft_tool_timing() {
                 if !reference {
                     assert!(sampled.1-stats.1 < 64*1024*1024, "sparse reads expanded full pages");
                     assert_eq!(gpu.readback_stats().1,sampled.1,"redo refetched sampled pixels");
+                }
+                // Change zoom, then return to the original viewport without refetching.
+                let snapshot = doc.snapshot();
+                for step in [23, 29, 31, 37, 41, 19] {
+                    let before = gpu.readback_stats();
+                    let xs: Vec<u32> = (0..8888).step_by(step).collect();
+                    let ys: Vec<u32> = (2..6666).step_by(step).collect();
+                    snapshot.plan_sampled_rows(&xs, &ys);
+                    for y in ys {
+                        samples.extend(snapshot.read_sampled_row(&xs, y).unwrap());
+                    }
+                    if !reference {
+                        let after = gpu.readback_stats();
+                        let bytes = after.1 - before.1;
+                        eprintln!("zoom step={step} bytes={bytes} waits={}", after.0-before.0);
+                        assert!(bytes < 24*1024*1024, "zoom caused full-page promotion");
+                        if step == 19 { assert_eq!(bytes, 0, "returning zoom refetched rows"); }
+                    }
                 }
                 // Exercise both cached rows and full-page promotion away from tile origins.
                 for i in 1..=48 {

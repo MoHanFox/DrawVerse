@@ -112,6 +112,7 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>, @builtin(local_invocation_i
     workgroupBarrier();
     if lane==0u {
         let flags=atomicLoad(&modified);
-        if flags!=0u { atomicOr(&changed[id.z],flags); }
+        // Eight independent 4-bit fields per word, matching Summary::commit.
+        if flags!=0u { atomicOr(&changed[id.z >> 3u], flags << ((id.z & 7u)*4u)); }
     }
 }

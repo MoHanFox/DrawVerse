@@ -98,6 +98,54 @@ class GpuCompositionTests final : public QObject {
     Q_OBJECT
 private slots:
     void initTestCase(){initializeDrawVerseUiResources();qputenv("DRAWVERSE_GPU_COMPOSITION","1");qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");}
+    void replayWithoutCapture(){
+        qunsetenv("DRAWVERSE_CPU_DISPLAY_REFERENCE");
+        auto restore=qScopeGuard([]{qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");});
+        QTemporaryDir temp;
+        PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        client.newDocument(384,256);
+        QTRY_VERIFY(client.documentWidth()==384 && !client.layerEditBusy());
+        QQuickWindow window;
+        window.resize(384,256);
+        auto *canvas=new CanvasItem(window.contentItem());
+        canvas->setSize({384,256});
+        canvas->setClient(&client);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        canvas->actualSize();
+        QTRY_VERIFY(client.compositionPacket());
+        auto *r=static_cast<Replay*>(client.replay());
+        r->setGpuMode(true);
+        r->setRecording(true);
+        QTRY_COMPARE(r->count(),1);
+        client.setBrushColor(Qt::red);
+        client.setBrushRadius(48);
+        const auto undo=client.undoDepth();
+        QVERIFY(client.beginStroke({{192,128},1}));
+        client.endStroke();
+        QTRY_COMPARE(client.undoDepth(),undo+1);
+        QTRY_VERIFY(r->count()>1 && r->packetAt(r->count()-1)->info.key.revision==client.revision());
+        r->setRecording(false);
+        QVERIFY(!r->frameAt(0).isValid());
+        auto *player=new ReplayItem(window.contentItem());
+        player->setSize({384,256});
+        player->setRecorder(r);
+        player->setZ(10);
+        QSignalSpy failures(player,&ReplayItem::unavailable);
+        auto center=[&]{
+            auto image=window.grabWindow();
+            return image.pixelColor(image.width()/2,image.height()/2);
+        };
+        QTRY_VERIFY(center().green()>240);
+        player->setIndex(r->count()-1);
+        QTRY_VERIFY(center().green()<160 && center().red()>200);
+        player->setIndex(0);
+        QTRY_VERIFY(center().green()>240);
+        QCOMPARE(failures.size(),0);
+        r->clear();
+        QCOMPARE(r->count(),0);
+    }
     void residentInk_data(){
         QTest::addColumn<bool>("white");
         QTest::addColumn<bool>("pressure");
@@ -814,7 +862,7 @@ private slots:
         const auto restore=qScopeGuard([]{qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");});
         QTemporaryDir temp;PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
         QTRY_VERIFY(client.ready() && client.brushLibraryReady());
-        client.initializeCanvasMetadata("large",300);client.newDocument(width,height);
+        client.initializeCanvasMetadata("large",300,32);client.newDocument(width,height);
         QTRY_VERIFY(client.documentWidth()==width && !client.layerEditBusy());
         QCOMPARE(client.documentDpi(),300);
         const bool selected=QByteArray(QTest::currentDataTag())=="selected";
@@ -906,6 +954,13 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(ready(),15000);QTest::qWait(250);
         }
         const auto undo=client.undoDepth();
+        auto *recorder=static_cast<Replay*>(client.replay());
+        const auto capture=qgetenv("DV_BENCH_REPLAY");
+        if(!capture.isEmpty()) {
+            recorder->setGpuMode(capture=="gpu");
+            recorder->setRecording(true);
+            QTRY_VERIFY(recorder->count()>0);
+        }
         InputSample input;input.position={width/2.-1120,height/2.};input.pressure=1.;
         QElapsedTimer clock;clock.start();quint64 seen=client.revision();int updates=0;qint64 last=0,maxGap=0;
         if(combined){
@@ -950,6 +1005,11 @@ private slots:
             client.endStroke();
             while(clock.elapsed()<10000 && (client.undoDepth()!=undo+1 || !ready())){
                 QTest::qWait(1);sample();
+            }
+            if(!capture.isEmpty()) {
+                qInfo()<<"replay frames"<<recorder->count()<<"ms"<<clock.elapsed();
+                recorder->setRecording(false);
+                QVERIFY(recorder->count()>1);
             }
             qInfo()<<"combined error"<<client.lastError()<<client.drawing()<<client.undoDepth();
             qInfo()<<"combined ms first/max/total"<<first/1e6<<peak/1e6<<clock.elapsed()<<"updates"<<gaps.size()+1<<"max input gap ms"<<maxInputGap/1e6;

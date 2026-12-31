@@ -33,6 +33,8 @@ public:
     Q_INVOKABLE bool revealRecent(const QUrl &url);
     explicit DocumentManager(QObject *parent=nullptr);
     Q_INVOKABLE void configure(PaintCoreClient *initial,QObject *root,bool createInitialDocument=false);
+    Q_INVOKABLE QVariantList recoveryCopies() const;
+    Q_INVOKABLE bool resolveRecovery(const QString &key, bool restore);
     QVariantList documents() const;
     QVariantList windows() const;
     QString activeId() const {return m_active;}

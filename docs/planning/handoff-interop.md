@@ -24,3 +24,8 @@ $env:DV_REQUIRE_SHARED_INK='1'
 ## 边界与下一步
 
 此改动覆盖同一进程中 D3D11 合成设备之间的只读笔尖和纸纹。wgpu 在 Vulkan 或 DX12 上使用 storage buffer，Qt 以 D3D11 图集采样。二者之间依然传递笔触指令和必要的恢复数据。下一步须在计算设备创建时协商外部内存与同步原语、校验适配器 LUID、定义生产/消费帧版本与资源失效策略。切勿把 wgpu 借用的设备指针直接传给不同线程或 QRhi。
+
+## D3D11 未完成材质的跨队列等待
+
+生产端使用可共享 fence，先 Signal 和 Flush 再发布。消费端在注册表锁外检查，已完成直接导入，同设备依赖立即上下文顺序，其他同 LUID 设备可导入 fence 并提交 GPU Wait。临时 NT 句柄在 OpenSharedFence 后关闭。失败沿用本地上传。仅涉及只读笔尖与纸纹，不含 Vulkan / DX12 到 D3D11 的画布图块。
+.tools/tinterop3.txt 两项 2000 px 纹理画笔与橡皮均通过，各一次上传、一次导入、镜像零上传。测试未强制触发 fence 未完成的时序。测试程序需使用最新 paint_ffi.dll，build/bin/Release 同名旧库会干扰运行。

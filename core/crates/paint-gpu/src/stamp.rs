@@ -1,6 +1,8 @@
 use super::*;
 mod wet;
+pub(super) type WetPipelines = (wgpu::ComputePipeline, wgpu::ComputePipeline, wgpu::ComputePipeline);
 mod summary;
+const MAX_CACHED_ROWS: u32 = 52;
 use paint_ops::{Stamp, StampResult, StampTile};
 use wgpu::BufferUsages as U;
 const PAPER_BYTES: u64 = 2048 * 2048 * 4;
@@ -95,7 +97,12 @@ struct SnapshotTile {
     page: Arc<Snapshot>,
     values: OnceLock<Arc<Vec<f32>>>,
     planned: AtomicU64,
-    stripe: [OnceLock<(u64, Box<[Rgba]>)>;2],
+    stripe: Mutex<Vec<(u64, Box<[Rgba]>)>>,
+}
+impl Cache {
+    pub(super) fn has_snapshots(&self, id: u64) -> bool {
+        self.snapshots.iter().rev().filter_map(Weak::upgrade).any(|p| p.stroke_id == id)
+    }
 }
 impl Drop for Snapshot {
     fn drop(&mut self) {
@@ -285,7 +292,7 @@ impl Snapshot {
 }
 impl paint_ops::CoveragePage for SnapshotTile {
     fn plan_rgba_rows(&self, mask:u64) {
-        if self.page.wet_slots.is_some() && self.stripe[0].get().is_none() {
+        if self.page.wet_slots.is_some() && self.values.get().is_none() {
             self.planned.store(mask,Ordering::Release);
         }
     }
@@ -294,18 +301,21 @@ impl paint_ops::CoveragePage for SnapshotTile {
             || start >= 4096 || out.len() > 4096-start {return Ok(false);}
         if start%64 + out.len()>64 {return Ok(false);}
         let bit=1u64<<(start/64);
-        for (index,cache) in self.stripe.iter().enumerate() {
-            if cache.get().is_none() {
-                if index==0 && self.planned.load(Ordering::Acquire)&bit==0 {continue;}
-                if let Some(summary)=&self.page.summary {
-                    summary.read_stripe(start, out.len(),index)?;
-                }
-            }
-            let Some((mask,data))=cache.get() else {continue};
-            if mask & bit == 0 {continue;}
-            let offset=(mask & (bit-1)).count_ones() as usize*64 + start%64;
-            out.copy_from_slice(&data[offset..offset+out.len()]);
-            return Ok(true);
+        let lookup = |dst: &mut [Rgba]| {
+            let rows = self.stripe.lock().unwrap_or_else(|e| e.into_inner());
+            let Some((mask, data)) = rows.iter().find(|(mask, _)| mask & bit != 0) else {
+                return false;
+            };
+            let offset = (mask & (bit - 1)).count_ones() as usize * 64 + start % 64;
+            dst.copy_from_slice(&data[offset..offset + dst.len()]);
+            true
+        };
+        if lookup(out) { return Ok(true); }
+        if let Some(summary) = &self.page.summary {
+            // Never hold a tile lock while waiting for a batch.
+            let planned = self.planned.load(Ordering::Acquire) & bit != 0;
+            summary.read_stripe(start, out.len(), planned)?;
+            return Ok(lookup(out));
         }
         Ok(false)
     }
@@ -405,7 +415,31 @@ impl Gpu {
                     cache.atlas = Some(atlas);
                     cache.warm_lease = Some(lease);
                 }
+                // Stage one scalar page off the input thread. Stop if drawing
+                // already took the warm lease. Reuse the normal bounded pool.
+                if let Ok(cache) = gpu.stamps.try_lock() {
+                    let pool = cache.pool.clone();
+                    let lease = cache.warm_lease.as_ref().map(Arc::downgrade);
+                    drop(cache);
+                    for _ in 0..SCALAR_PAGE / SNAPSHOT_TILES {
+                        if lease.as_ref().is_none_or(|l| l.strong_count() == 0)
+                            || gpu.failed.load(Ordering::Acquire) { break; }
+                        pool.recycle(gpu.snapshot_buffer(SNAPSHOT_BYTES));
+                    }
+                }
+                // Compilation must not hold the atlas lock or allocate wet planes.
+                if !gpu.failed.load(Ordering::Acquire) {
+                    let _ = gpu.prepare_wet_pipelines();
+                }
             });
+    }
+    fn snapshot_buffer(&self, size: u64) -> wgpu::Buffer {
+        self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Stroke coverage version"),
+            size,
+            usage: U::COPY_DST | U::COPY_SRC,
+            mapped_at_creation: false,
+        })
     }
     pub(super) fn material_uploads(&self) -> u64 {
         let cache = self.stamps.lock().unwrap_or_else(|e| e.into_inner());
@@ -1069,15 +1103,12 @@ impl Gpu {
             });
             for (j, chunk) in tiles.chunks((SNAPSHOT_BYTES / tile_bytes) as usize).enumerate() {
                 let size=chunk.len() as u64 * tile_bytes;
-                let buffer=pool.take(size).unwrap_or_else(|| self.device.create_buffer(&wgpu::BufferDescriptor{
-                    label:Some("Stroke coverage version"),size,
-                    usage:U::COPY_DST|U::COPY_SRC,mapped_at_creation:false,
-                }));
+                let buffer = pool.take(size).unwrap_or_else(|| self.snapshot_buffer(size));
                 encoder.copy_buffer_to_buffer(&b[6],(if project {offset} else {0})+j as u64*SNAPSHOT_BYTES,&buffer,0,size);
                 let page=Arc::new(Snapshot{
                     stroke_id: s.stroke_id,
                     wet_slots: None,
-                    summary: occupancy.as_ref().filter(|_|chunk.iter().all(|tile|tile.implicit_coat)).map(|flags| summary::Summary::new(flags, (j*SNAPSHOT_TILES*4) as u64)),
+                    summary: occupancy.as_ref().filter(|_| chunk.iter().all(|tile|tile.implicit_coat)).map(|flags| summary::Summary::new(flags, (j*SNAPSHOT_TILES*4) as u64)),
                     live:(0..chunk.len()).map(|_|OnceLock::new()).collect(),device:Mutex::new(Some((gpu.clone(),Some(buffer)))),
                     bytes:AtomicU64::new(size), pool:Arc::downgrade(pool), smear, tile_bytes,
                     requested:AtomicBool::new(false),host:OnceLock::new()});

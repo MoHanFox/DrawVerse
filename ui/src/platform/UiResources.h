@@ -4,6 +4,7 @@
 #include <QGuiApplication>
 #include <qqml.h>
 #include "ShortcutSettings.h"
+#include "canvas/ReplayItem.h"
 
 
 inline void initializeDrawVerseUiResources() {
@@ -22,6 +23,8 @@ inline void initializeDrawVerseUiResources() {
     uiFont.setFamilies(families);
     QGuiApplication::setFont(uiFont);
 #endif
+    static const int replayType=qmlRegisterType<ReplayItem>("DrawVerse",1,0,"ReplaySurface");
+    Q_UNUSED(replayType);
     static const int shortcutType=qmlRegisterSingletonType<ShortcutSettings>("DrawVerse",1,0,"ShortcutSettings",[](QQmlEngine *,QJSEngine *) -> QObject * {return new ShortcutSettings;});
     Q_UNUSED(shortcutType);
     Q_INIT_RESOURCE(ui_resources);

@@ -119,7 +119,7 @@ struct SharedInkResource {
         ComPtr<ID3D11DeviceContext> immediate;
         device->GetImmediateContext(&immediate);
         if(!immediate || FAILED(immediate.As(&context)) || FAILED(device->QueryInterface(IID_PPV_ARGS(&modern))) ||
-           FAILED(modern->CreateFence(0,D3D11_FENCE_FLAG_NONE,IID_PPV_ARGS(&ready))))return false;
+           FAILED(modern->CreateFence(0,D3D11_FENCE_FLAG_SHARED,IID_PPV_ARGS(&ready))))return false;
         if(!mask.create(device,DXGI_FORMAT_R8_UNORM,mat.width,mat.height,mat.mask,1) ||
            !paper.create(device,DXGI_FORMAT_R32_FLOAT,mat.periodX,mat.periodY,mat.paper,4))return false;
         // Only publish after scheduling the initial writes. Readers never
@@ -129,6 +129,24 @@ struct SharedInkResource {
         producer=device;
         lease=source;
         return true;
+    }
+    bool orderRead(ID3D11Device *device) const {
+        const auto value=ready->GetCompletedValue();
+        if(value==1)return true;
+        if(value!=0)return false; // Removed device.
+        if(device==producer.Get())return true; // Same immediate queue.
+        ComPtr<ID3D11Device5> consumer;
+        ComPtr<ID3D11DeviceContext> immediate;
+        ComPtr<ID3D11DeviceContext4> context;
+        device->GetImmediateContext(&immediate);
+        if(!immediate || FAILED(immediate.As(&context)) ||
+           FAILED(device->QueryInterface(IID_PPV_ARGS(&consumer))))return false;
+        HANDLE handle=nullptr;
+        if(FAILED(ready->CreateSharedHandle(nullptr,GENERIC_ALL,nullptr,&handle)))return false;
+        ComPtr<ID3D11Fence> imported;
+        const auto opened=consumer->OpenSharedFence(handle,IID_PPV_ARGS(&imported));
+        CloseHandle(handle);
+        return SUCCEEDED(opened) && SUCCEEDED(context->Wait(imported.Get(),1));
     }
     static std::shared_ptr<SharedInkResource> acquire(ID3D11Device *device,
             const std::shared_ptr<const CompositionTileData> &source,bool &created){
@@ -140,17 +158,21 @@ struct SharedInkResource {
            FAILED(adapterObject->GetDesc(&desc)))return {};
         static std::mutex registryMutex;
         static std::vector<std::weak_ptr<SharedInkResource>> registry;
+        std::shared_ptr<SharedInkResource> match;
         {
             std::lock_guard lock(registryMutex);
             std::erase_if(registry,[](const auto &w){return w.expired();});
             for(auto &weak:registry){
                 auto p=weak.lock();
                 if(p && p->adapter.HighPart==desc.AdapterLuid.HighPart && p->adapter.LowPart==desc.AdapterLuid.LowPart &&
-                   sameInkResources(p->lease->material,source->material) && p->ready->GetCompletedValue()==1)
-                    return p;
+                   sameInkResources(p->lease->material,source->material)){
+                    match=std::move(p);
+                    break;
+                }
             }
         }
         // Never hold a process-wide lock during a driver call or allocation.
+        if(match && match->orderRead(device))return match;
         auto result=std::make_shared<SharedInkResource>();
         result->adapter=desc.AdapterLuid;
         if(!result->initialize(device,source))return {};

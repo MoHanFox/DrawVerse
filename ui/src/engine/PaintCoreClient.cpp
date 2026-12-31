@@ -1,3 +1,4 @@
+#include "Replay.h"
 #include "platform/InteractionTrace.h"
 #include "platform/TabletInput.h"
 #include "platform/MemoryBudget.h"
@@ -1182,7 +1183,9 @@ public:
     bool m_stopped = false;
 };
 
+QObject *PaintCoreClient::replay() const { return m_replay; }
 PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,std::shared_ptr<BrushCatalogConnection> brushCatalog) : QObject(parent), m_settingsFile(settingsFile), m_connection(std::make_shared<BackendConnection>()),m_brushCatalogConnection(brushCatalog?std::move(brushCatalog):std::make_shared<BrushCatalogConnection>()) {
+    m_replay = new Replay(this);
     {auto settings=m_settingsFile.isEmpty()?std::make_unique<QSettings>(QSettings::IniFormat,QSettings::UserScope,"DrawVerse","DrawVerse"):std::make_unique<QSettings>(m_settingsFile,QSettings::IniFormat);m_longTaskDelay=std::clamp(settings->value("performance/taskProgressDelayMs",1000).toInt(),0,10000);}
     {
         const auto values=renderSettings();
@@ -1581,6 +1584,7 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         if(packet && packet->info.key.document_generation==m_generation &&
            (!m_compositionPacket || packet->info.key.revision>=m_compositionPacket->info.key.revision))m_compositionPacket=std::move(packet);
         else if(!m_compositionFallback.isEmpty())m_compositionPacket.reset();
+        if(m_replay->gpuMode())m_replay->capture(m_compositionPacket);
         refreshCpuDisplayDemand();
         emit frameChanged();
     });
@@ -1610,10 +1614,20 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         const bool success = info.state == PAINT_FILE_SUCCEEDED;
         if (success && info.result_generation == m_generation) {
             if (info.kind == PAINT_FILE_OPEN) {
-                m_sourceUrl = m_fileUrl;
-                m_documentUrl = (info.format == PAINT_FILE_OPENRASTER || info.format==PAINT_FILE_PSD) ? m_fileUrl : QUrl{};
-                emit recentFileVisited(m_fileUrl);
+                if (m_recoveryOpening) {
+                    m_recoveryOpening = false;
+                    m_recovered = true;
+                    m_checkpointValid = true;
+                    m_checkpointRevision = m_revision;
+                    m_sourceUrl.clear();
+                    m_documentUrl.clear();
+                } else {
+                    m_sourceUrl = m_fileUrl;
+                    m_documentUrl = (info.format == PAINT_FILE_OPENRASTER || info.format==PAINT_FILE_PSD) ? m_fileUrl : QUrl{};
+                    emit recentFileVisited(m_fileUrl);
+                }
             } else if (info.kind==PAINT_FILE_SAVE && (info.format == PAINT_FILE_OPENRASTER || info.format==PAINT_FILE_PSD)) {
+                m_recovered = false;
                 m_documentUrl = m_fileUrl;
                 m_sourceUrl = m_fileUrl;
                 emit recentFileVisited(m_fileUrl);
@@ -2747,6 +2761,10 @@ void PaintCoreClient::strokeTo(const InputSample &s) {
     if(!m_drawing || m_dropStroke)return;
     InputSample adjusted=s;
     if(m_airbrushEnabled && adjusted.timestamp<m_airbrushTimestamp)adjusted.timestamp=m_airbrushTimestamp;
+    // Moving erasers already deposit spaced dabs. Spray only on dwell.
+    if (m_airbrushEnabled && (m_eraser || adjusted.tool == PAINT_TOOL_ERASER)
+        && adjusted.position != m_airbrushSample.position)
+        m_airbrushTimer->start();
     m_airbrushSample=adjusted;
     if(m_liquifyActive){m_liquifyPending=adjusted;m_hasLiquifyPending=true;flushLiquifyInput();}
     else submit(Move,adjusted);
@@ -3430,6 +3448,105 @@ void PaintCoreClient::newDocument(int w, int h) {
         m_documentUrl = {}; m_sourceUrl = {}; emit stateChanged();
     }
 }
+#include <QStandardPaths>
+#include <QLockFile>
+#include <QRegularExpression>
+#include <QUuid>
+#include <QDir>
+#include <QDateTime>
+
+QString PaintCoreClient::recoveryDirectory() {
+    const auto root = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    return root.isEmpty() ? QString() : QDir(root).filePath("Recovery");
+}
+
+void PaintCoreClient::enableRecovery() {
+    auto *timer = new QTimer(this);
+    connect(timer, &QTimer::timeout, this, &PaintCoreClient::checkpoint);
+    connect(this, &PaintCoreClient::stopped, timer, [this,timer] {
+        timer->stop();
+        // Shutdown joins file workers. Never race the final atomic rename.
+        if (m_discardRecovery && m_recoveryLock) QFile::remove(m_recoveryPath);
+        m_recoveryLock.reset();
+    });
+    timer->start(5000);
+}
+
+void PaintCoreClient::adoptRecovery(const QString &path, const QString &name, std::shared_ptr<QLockFile> lock) {
+    m_recoveryPath = path;
+    m_recoveryLock = std::move(lock);
+    m_recoveryOpening = true;
+    m_untitledName = name;
+}
+
+void PaintCoreClient::checkpoint() {
+    if (m_closing || m_recoveryOpening) return;
+    auto warn = [this] {
+        if (!m_recoveryWarned) showError(QStringLiteral("无法写入恢复副本，请检查磁盘空间和权限并手动保存。"));
+        m_recoveryWarned = true;
+    };
+    if (m_recoveryJob) {
+        auto info = dto<PaintFileJobInfo>();
+        PaintStatus status;
+        {
+            QMutexLocker guard(&m_connection->mutex);
+            if (!m_connection->session) return;
+            status = paint_session_file_info(m_connection->core,m_connection->session,m_recoveryJob,&info);
+        }
+        if (status == PAINT_OK && info.state < PAINT_FILE_SUCCEEDED) return;
+        m_recoveryJob = 0;
+        if (status == PAINT_OK && info.state == PAINT_FILE_SUCCEEDED) {
+            m_checkpointRevision = info.source_revision;
+            m_checkpointValid = true;
+            m_recoveryWarned = false;
+        } else if (info.status == PAINT_BUSY) m_nextCheckpoint = 0;
+        else warn();
+    }
+    if (!m_ready || m_fileBusy || m_drawing || layerEditBusy() || m_pendingMutation ||
+        m_liquifyActive || m_transformActive || m_adjustmentActive) return;
+    if (!modified()) {
+        if (m_checkpointValid && m_recoveryLock && QFile::remove(m_recoveryPath)) {
+            m_checkpointValid = false;
+            m_nextCheckpoint = 0;
+        }
+        return;
+    }
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    if ((m_checkpointValid && m_checkpointRevision == m_revision) || now < m_nextCheckpoint) return;
+    m_nextCheckpoint = now + 60000;
+    if (!m_recoveryLock) {
+        const auto dir = recoveryDirectory();
+        if (dir.isEmpty() || !QDir().mkpath(dir)) return warn();
+        auto name = documentName().left(80);
+        name.replace(QRegularExpression(R"([\\/:*?"<>|\x00-\x1f])"), "_");
+        m_recoveryPath = QDir(dir).filePath(QUuid::createUuid().toString(QUuid::WithoutBraces)
+                                            + "-" + name + ".dvs");
+        auto lock = std::make_shared<QLockFile>(m_recoveryPath + ".lock");
+        lock->setStaleLockTime(0);
+        if (!lock->tryLock()) return warn();
+        m_recoveryLock = std::move(lock);
+    }
+    auto request = dto<PaintFileRequest>();
+    request.kind = PAINT_FILE_SAVE;
+    request.format = PAINT_FILE_RECOVERY;
+    request.quality = 100;
+    request.document_generation = m_generation;
+    for (auto &channel : request.linear_background) channel = 1;
+    const auto bytes = m_recoveryPath.toUtf8();
+    request.path = reinterpret_cast<const uint8_t *>(bytes.constData());
+    request.path_length = bytes.size();
+    uint64_t job = 0;
+    PaintStatus status;
+    {
+        QMutexLocker guard(&m_connection->mutex);
+        if (!m_connection->session) return;
+        status = paint_session_file_submit(m_connection->core,m_connection->session,&request,&job);
+    }
+    if (status == PAINT_OK) m_recoveryJob = job;
+    else if (status == PAINT_BUSY) m_nextCheckpoint = 0;
+    else warn();
+}
+
 QString PaintCoreClient::documentName() const {
     return m_sourceUrl.isEmpty() ? (m_untitledName.isEmpty()?QStringLiteral("未命名"):m_untitledName) : QFileInfo(m_sourceUrl.toLocalFile()).fileName();
 }

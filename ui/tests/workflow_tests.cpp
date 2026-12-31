@@ -18,6 +18,9 @@
 #include <QQmlComponent>
 #include <QQuickStyle>
 #include <QTemporaryDir>
+#include <QProcess>
+#include <cstdlib>
+#include <QUuid>
 #include <QSettings>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -64,6 +67,98 @@ signals:
 
 class WorkflowTests : public QObject {
     Q_OBJECT
+private slots:
+    void crashRecoveryRoundTrip_data() {
+        QTest::addColumn<bool>("named");
+        QTest::newRow("untitled") << false;
+        QTest::newRow("existing") << true;
+    }
+    void crashRecoveryRoundTrip() {
+        QFETCH(bool,named);
+        const auto org = QCoreApplication::organizationName();
+        QCoreApplication::setOrganizationName("DrawVerseTests");
+        auto restoreOrg = qScopeGuard([&]{ QCoreApplication::setOrganizationName(org); });
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto originalName = QCoreApplication::applicationName();
+        QCoreApplication::setApplicationName(QUuid::createUuid().toString(QUuid::WithoutBraces));
+        auto restoreName = qScopeGuard([&]{ QCoreApplication::setApplicationName(originalName); });
+        const auto child = qEnvironmentVariable("DV_TEST_RECOVERY_CHILD");
+        if (!child.isEmpty()) {
+            QCoreApplication::setApplicationName(child);
+            createCrashSnapshot(qEnvironmentVariable("DV_RECOVERY_TEST_DIR"),named);
+            return;
+        }
+        QProcess writer;
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert("DV_TEST_RECOVERY_CHILD", QCoreApplication::applicationName());
+        env.insert("DV_RECOVERY_TEST_DIR",temp.path());
+        writer.setProcessEnvironment(env);
+        writer.start(QCoreApplication::applicationFilePath(), {"crashRecoveryRoundTrip:"+QString::fromLatin1(QTest::currentDataTag()), "-o", temp.filePath("child.log")+",txt"});
+        QVERIFY(writer.waitForFinished(25000));
+        QCOMPARE(writer.exitCode(), 83);
+        QDir folder(PaintCoreClient::recoveryDirectory());
+        recoverAndSave(temp,folder);
+        if (named) {
+            QFile source(temp.filePath("original.dvs")), expected(temp.filePath("expected.dvs"));
+            QVERIFY(source.open(QIODevice::ReadOnly) && expected.open(QIODevice::ReadOnly));
+            QCOMPARE(source.readAll(),expected.readAll());
+        }
+    }
+private:
+    void createCrashSnapshot(const QString &dir, bool named) {
+        PaintCoreClient first(nullptr,QDir(dir).filePath("first.ini"));
+        first.enableRecovery();
+        QTRY_VERIFY(first.ready());
+        first.newTransparentDocument(64,48);
+        QTRY_COMPARE(first.documentWidth(),64);
+        if (named) {
+            const auto path = QDir(dir).filePath("original.dvs");
+            QVERIFY(first.saveDocument(QUrl::fromLocalFile(path)));
+            QTRY_VERIFY(!first.fileBusy() && !first.modified());
+            QVERIFY(QFile::copy(path,QDir(dir).filePath("expected.dvs")));
+        }
+        first.addDefaultLayer();
+        QTRY_COMPARE(first.layers().size(),2);
+        QDir folder(PaintCoreClient::recoveryDirectory());
+        QTRY_COMPARE_WITH_TIMEOUT(folder.entryList({"*.dvs"},QDir::Files).size(),1,15000);
+        QVERIFY(first.modified());
+        QCOMPARE(first.documentUrl().isEmpty(),!named);
+        DocumentManager manager;
+        QVERIFY(manager.recoveryCopies().isEmpty());
+        // Bypass all Qt and engine cleanup, including the recovery lock destructor.
+        std::_Exit(83);
+    }
+    void recoverAndSave(const QTemporaryDir &temp, const QDir &folder) {
+        PaintCoreClient initial(nullptr,temp.filePath("next.ini"));
+        WorkspaceManager workspace(temp.filePath("layout.ini"));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("PaintClient",&initial);
+        engine.rootContext()->setContextProperty("Workspace",&workspace);
+        engine.load(QUrl("qrc:/qml/app/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *root = engine.rootObjects().first();
+        auto *manager = root->findChild<DocumentManager*>("documentManager");
+        auto *dialog = root->findChild<QObject*>("recoveryDialog");
+        QVERIFY(manager && dialog);
+        QTRY_VERIFY_WITH_TIMEOUT(dialog->property("opened").toBool(),15000);
+        auto *restore = dialog->findChild<QObject*>("recoverCopy");
+        QVERIFY(restore && QMetaObject::invokeMethod(restore,"clicked"));
+        auto *copy = manager->activeClient();
+        QVERIFY(copy && copy != &initial);
+        QTRY_VERIFY_WITH_TIMEOUT(copy->documentWidth()==64 || !copy->lastError().isEmpty(),10000);
+        QVERIFY2(copy->lastError().isEmpty(), qPrintable(copy->lastError()));
+        QTRY_VERIFY(copy->modified() && !copy->fileBusy());
+        QCOMPARE(copy->layers().size(),2);
+        QVERIFY(copy->documentUrl().isEmpty());
+        QVERIFY(copy->sourceUrl().isEmpty());
+        QVERIFY(copy->saveDocument(QUrl::fromLocalFile(temp.filePath("saved.dvs"))));
+        QTRY_VERIFY(!copy->fileBusy() && !copy->modified());
+        QTRY_VERIFY_WITH_TIMEOUT(folder.entryList({"*.dvs"},QDir::Files).isEmpty(),12000);
+        QSignalSpy done(manager,&DocumentManager::stopped);
+        manager->shutdown();
+        QTRY_VERIFY(!done.isEmpty());
+    }
 private slots:
     void panelRowsPreserveIdentityAndViewport() {
         QQmlEngine engine;

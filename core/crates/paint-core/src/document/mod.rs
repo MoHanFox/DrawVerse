@@ -211,6 +211,7 @@ struct Stroke {
     airbrush_last_ns: u64,
     paper_cache: Option<([u32; 2], Arc<Vec<f32>>)>,
     airbrush_tick: bool,
+    sprayed: bool,
     speed: f32,
     fade_index: u32,
     dual_coverage: BTreeMap<TileCoord, Arc<Tile>>,
@@ -1242,6 +1243,7 @@ impl Document {
             airbrush_last_ns: first.timestamp_ns,
             paper_cache: None,
             airbrush_tick: false,
+            sprayed: false,
             speed: 0.,
             fade_index: 0,
             dual_coverage: BTreeMap::new(),
@@ -1377,6 +1379,7 @@ impl Document {
         stroke.last = point;
         stroke.airbrush_last_ns = point.timestamp_ns;
         stroke.airbrush_tick = true;
+        stroke.sprayed = true;
         stroke.speed = 0.;
         let mut changed = false;
         if secondary {
@@ -1729,6 +1732,9 @@ impl Document {
         &mut self,
         render_end: bool,
     ) -> Result<(bool, Option<crate::WetInk>)> {
+        self.finalize_stroke(render_end, false)
+    }
+    fn finalize_stroke(&mut self, render_end: bool, coverage_ready: bool) -> Result<(bool, Option<crate::WetInk>)> {
         // The visible filtered endpoint is authoritative. Releasing the pen must not
         // synthesize input, release stabilizer distance, or raise pressure to the raw value.
         let mut stroke = self.stroke.take().ok_or(Error::NoStroke)?;
@@ -1798,7 +1804,9 @@ impl Document {
         let mut changes = Vec::new();
         let result = (|| -> Result<()> {
             let ink = stroke.wet.as_ref().and_then(|w| w.carrier.device.as_ref());
-            self.compute.finish_coverage(stroke.gpu_stroke_id, ink).map_err(crate::Error::Storage)?;
+            if !coverage_ready {
+                self.compute.finish_coverage(stroke.gpu_stroke_id, ink).map_err(crate::Error::Storage)?;
+            }
             if let Some(wet) = &mut stroke.wet { wet.carrier.resolve_device()?; }
             for (coord, before) in &stroke.before {
                 let layer=&self.layers[index];
@@ -3071,7 +3079,9 @@ impl Document {
                         flow,
                         (capped && !airbrush_tick).then_some((pressure, stroke.brush.opacity)),
                         airbrush_tick.then_some((stroke.brush.opacity, pressure)),
-                        !stroke.program.airbrush.enabled(),
+                        // Motion uses a stable erase plane until the first timed
+                        // spray changes the surface outside the pressure ledger.
+                        !stroke.program.airbrush.enabled() || (erase && !stroke.sprayed),
                         None,
                         device_stamp,
                         shape,

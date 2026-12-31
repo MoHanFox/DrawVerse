@@ -253,6 +253,7 @@ struct Ingress {
 }
 pub(crate) struct Session {
     pub file: Arc<Mutex<crate::file_job::FileState>>,
+    recovery: Arc<Mutex<crate::file_job::FileState>>,
     file_pool: Arc<TaskPool>,
     shared: Arc<Shared>,
     sender: SerialSender<Command>,
@@ -270,6 +271,7 @@ struct RenderJob {
 struct Engine {
     committed_strokes: Arc<VecDeque<u64>>,
     files: crate::file_job::FileService,
+    recovery: crate::file_job::FileService,
     document: Document,
     active_input: Option<input_paging::Active>,
     deferred: VecDeque<Command>,
@@ -357,7 +359,12 @@ impl Session {
         let pool = Arc::new(TaskPool::new(2, 8).map_err(task_error)?);
         let file_pool = Arc::new(TaskPool::new(1, 1).map_err(task_error)?);
         let file = Arc::new(Mutex::new(crate::file_job::FileState::default()));
+        // Isolate background copies from interactive file job IDs.
+        let mut recovery_state = crate::file_job::FileState::default();
+        recovery_state.info.job_id = 1 << 63;
+        let recovery = Arc::new(Mutex::new(recovery_state));
         let mut engine = Engine {
+            recovery: crate::file_job::FileService::new(recovery.clone(), file_pool.clone()),
             files: crate::file_job::FileService::new(Arc::clone(&file), Arc::clone(&file_pool)),
             document,
             active_input: None,
@@ -384,18 +391,17 @@ impl Session {
             failed_views: std::array::from_fn(|_| None),
         };
         engine.default_view();
-        let mut service_after_batch = false;
         let worker =
             SerialWorker::<Command>::spawn_parkable(4096, Duration::from_millis(8), move |command, token| {
                 if token.is_cancelled() {
                     return (SerialProgress::default(), true);
                 }
+                let service_after_batch = command.is_some();
                 if let Some(command) = command {
                     // Drain the FIFO before servicing a burst. Page continuations
                     // retain their existing publication and cancellation guards.
                     // Even eager metadata publications (e.g. visibility)
                     // need a render pass before we park.
-                    service_after_batch = true;
                     let moving = matches!(command.operation, Operation::Move(..));
                     engine.receive(command);
                     // Give an incoming sample one page of processing immediately.
@@ -411,7 +417,6 @@ impl Session {
                         engine.next_service = Instant::now() + Duration::from_millis(8);
                     }
                 } else {
-                    service_after_batch = false;
                     engine.resume_input();
                     if (engine.active_input.is_none() && engine.deferred.is_empty())
                         || Instant::now() >= engine.next_service
@@ -421,12 +426,13 @@ impl Session {
                     }
                 }
                 let progress = SerialProgress {
-                    ready: service_after_batch || engine.active_input.is_some() || !engine.deferred.is_empty(),
+                    ready: service_after_batch || (!engine.document.stroke_commit_pending()
+                        && (engine.active_input.is_some() || !engine.deferred.is_empty())),
                     retained: engine.deferred.len() + usize::from(engine.active_input.is_some()),
                 };
                 // File IO has a separate completion channel. Keep its service
                 // deadline only while a job is outstanding.
-                let idle = !engine.dirty && !engine.files.running() && !engine.retry_render;
+                let idle = !engine.dirty && !engine.files.running() && !engine.recovery.running() && !engine.retry_render;
                 (progress, idle)
             })
             .map_err(|error| ApiError::new(PAINT_INTERNAL_ERROR, error.to_string()))?;
@@ -434,6 +440,7 @@ impl Session {
         worker.sender().request_service();
         Ok(Self {
             file,
+            recovery,
             file_pool,
             shared,
             sender: worker.sender(),
@@ -450,6 +457,7 @@ impl Session {
     }
     pub fn stop(&self) {
         self.shared.composition.close();
+        self.recovery.lock().unwrap_or_else(|e| e.into_inner()).cancel.cancel();
         self.file
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -462,18 +470,19 @@ impl Session {
         self.pool.shutdown();
         self.file_pool.shutdown();
     }
+    pub fn file_state(&self, job: u64) -> &Mutex<crate::file_job::FileState> {
+        if job >> 63 != 0 { &self.recovery } else { &self.file }
+    }
     pub fn submit_file(&self, request: crate::file_job::Request) -> ApiResult<u64> {
         if request.generation != self.shared.generation.load(Ordering::Acquire) {
             return Err(ApiError::new(PAINT_BUSY, "stale file document generation"));
         }
-        let id = self
-            .file
-            .lock()
+        let state = if request.format == PAINT_FILE_RECOVERY { &self.recovery } else { &self.file };
+        let id = state.lock()
             .map_err(|_| ApiError::internal())?
             .reserve(&request)?;
         if let Err(error) = self.submit(Operation::File(request)) {
-            self.file
-                .lock()
+            state.lock()
                 .map_err(|_| ApiError::internal())?
                 .finish(Some(error.clone()), 0, 0);
             return Err(error);
@@ -1596,6 +1605,17 @@ impl Engine {
         }
     }
     fn apply(&mut self, operation: Operation, sequence: u64) -> ApiResult<()> {
+        if matches!(&operation, Operation::File(r) if r.format == PAINT_FILE_RECOVERY) {
+            if let Operation::File(request) = operation {
+                if self.document.adjustment_active() || self.document.layer_move_active() {
+                    self.recovery.state.lock().unwrap_or_else(|e| e.into_inner()).finish(
+                        Some(ApiError::new(PAINT_BUSY, "preview active")), self.generation, self.document.revision());
+                } else {
+                    self.recovery.start(request, &self.document, self.generation);
+                }
+            }
+            return Ok(());
+        }
         if self.document.transform_active()
             && !matches!(
                 operation,
@@ -2271,6 +2291,7 @@ impl Engine {
         if !self.document.stroke_page_ready_for_publication() {
             return;
         }
+        let _ = self.recovery.poll(self.generation, self.document.revision(), self.document.stroke_active(), None);
         if let Some((document, clear_modified)) = self.files.poll(
             self.generation,
             self.document.revision(),

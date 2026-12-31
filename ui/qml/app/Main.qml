@@ -16,6 +16,7 @@ import "../windows"
 import "../workspace"
 
 ApplicationWindow {
+    ReplayWindow { id: replayWindow }
     BlendingWindow {id:blendingWindow;transientParent:root}
     AdjustmentWindow {id:adjustmentWindow;transientParent:root}
     Connections {
@@ -546,7 +547,7 @@ ApplicationWindow {
                 Action {objectName:"rasterizeImageAction";text:Theme.t("栅格化图片");enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.activeImage && !root.editing && !PaintClient.fileBusy && !PaintClient.drawing);onTriggered:PaintClient.rasterizeImage()}
                 Action { text: Theme.t("新建图层"); icon.name: "plus"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.addDefaultLayer() }
                 Action {objectName:"duplicateLayersAction";text:Theme.t("复制图层");enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy && !PaintClient.fileBusy);onTriggered:PaintClient.duplicateSelectedLayers()}
-                Action {objectName:"mergeLayersAction";text:PaintClient.mergeLayersText;enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.canMergeLayers);onTriggered:PaintClient.mergeSelectedLayers()}
+                Action {objectName:"mergeLayersAction";text:Theme.t(PaintClient.mergeLayersText);enabled: !root.canvasAdjusting && root.workspaceVisible && (PaintClient.canMergeLayers);onTriggered:PaintClient.mergeSelectedLayers()}
                 Action { text: Theme.t("删除图层"); icon.name: "trash"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && PaintClient.layers.length>0); onTriggered: PaintClient.requestSelectedLayerRemoval() }
                 MenuRule {}
                 Action { objectName:"newLayerGroupAction";text: Theme.t("新建组"); icon.name: "folder"; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.layerEditBusy); onTriggered: PaintClient.groupSelectedLayers(Theme.t("组")) }
@@ -634,7 +635,7 @@ ApplicationWindow {
                     onTriggered:toolsMenu.guides.shapes.config.enabled=!toolsMenu.guides.shapes.config.enabled }
                 Action {text:Theme.t("设置");icon.name:"settings";enabled:!!toolsMenu.guides?.available;onTriggered:toolsMenu.guides.shapes.settingsOpen=true}
             }
-            Action { text:Theme.t("即时回放（待支持）"); enabled:false }
+            Action { text:Theme.english?"Instant Replay":"即时回放"; enabled:root.workspaceVisible && PaintClient.ready && !root.editing; onTriggered:replayWindow.open() }
         }
         GlassMenu {
             topLevel:true
@@ -1078,6 +1079,66 @@ ApplicationWindow {
                     enabled:layoutDialog.confirming || (!!layoutName.text.trim() && layoutName.text.trim()!==layoutDialog.original)
                     onClicked:layoutDialog.submit()
                 }
+            }
+        }
+    }
+    Timer {
+        interval: 350
+        running: root.startupReady && !root.createInitialDocument && !recoveryDialog.checked
+        onTriggered: {
+            recoveryDialog.checked = true
+            recoveryDialog.copies = documents.recoveryCopies()
+            if (recoveryDialog.copies.length) recoveryDialog.open()
+        }
+    }
+    Dialog {
+        id: recoveryDialog
+        objectName: "recoveryDialog"
+        property bool checked: false
+        property bool deleting: false
+        property var copies: []
+        property int current: 0
+        readonly property var entry: copies[current] || ({})
+        function advance() {
+            deleting = false
+            if (current + 1 < copies.length) ++current
+            else close()
+        }
+        modal: true; focus: true; anchors.centerIn: parent
+        width: Math.min(450, root.width - 24); padding: 20
+        closePolicy: Popup.CloseOnEscape
+        header: null
+        Overlay.modal: Rectangle { color: "#38000000" }
+        background: Rectangle { color: Theme.surface; radius: 9; border.color: Theme.controlEdge }
+        contentItem: ColumnLayout {
+            spacing: 12
+            RowLayout {
+                Rectangle {
+                    implicitWidth: 34; implicitHeight: 34; radius: 6; color: Theme.hover
+                    Icon { anchors.centerIn: parent; name: "saveFile"; width: 20; height: 20; color: Theme.strongText }
+                }
+                Label { text: Theme.t("恢复未保存的画布"); font: Theme.dialogTitleFont; color: Theme.strongText; Layout.fillWidth: true }
+                Label { text: (recoveryDialog.current + 1) + " / " + recoveryDialog.copies.length; color: Theme.text }
+            }
+            Label { text: recoveryDialog.entry.name || ""; textFormat: Text.PlainText; color: Theme.strongText; elide: Text.ElideMiddle; Layout.fillWidth: true }
+            Label { text: recoveryDialog.entry.time || ""; color: Theme.text }
+            Label { text: recoveryDialog.deleting ? Theme.t("永久删除这个恢复副本？此操作无法撤销。") : Theme.t("恢复后将打开独立副本，保存时可选择新位置。"); color: Theme.text; wrapMode: Text.Wrap; Layout.fillWidth: true }
+            Rectangle { Layout.fillWidth: true; height: 1; color: Theme.controlEdge }
+            RowLayout {
+                Layout.fillWidth: true
+                SettingsButton { text: recoveryDialog.deleting ? Theme.t("取消") : Theme.t("删除副本"); onClicked: recoveryDialog.deleting = !recoveryDialog.deleting }
+                SettingsButton { visible: recoveryDialog.deleting; text: Theme.t("确认删除"); onClicked: {
+                    if (!documents.resolveRecovery(recoveryDialog.entry.key, false))
+                        root.reportFileNotice(Theme.t("无法删除恢复副本"))
+                    recoveryDialog.advance()
+                } }
+                SettingsButton { visible: !recoveryDialog.deleting; text: Theme.t("稍后处理"); onClicked: recoveryDialog.advance() }
+                Item { Layout.fillWidth: true }
+                SettingsButton { objectName: "recoverCopy"; visible: !recoveryDialog.deleting; text: Theme.t("恢复副本"); primary: true; onClicked: {
+                    if (!documents.resolveRecovery(recoveryDialog.entry.key, true))
+                        root.reportFileNotice(Theme.t("无法打开恢复副本"))
+                    recoveryDialog.advance()
+                } }
             }
         }
     }

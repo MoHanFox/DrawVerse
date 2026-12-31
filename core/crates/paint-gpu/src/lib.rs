@@ -67,6 +67,8 @@ pub struct Gpu {
     blur_cache: Mutex<Option<blur::Cache>>,
     tip_cache: Mutex<tip::Cache>,
     stamps: Mutex<stamp::Cache>,
+    wet_pipelines: std::sync::OnceLock<Option<stamp::WetPipelines>>,
+    commits: OnceLock<std::sync::mpsc::SyncSender<CommitJob>>,
     sources: Mutex<SourceCache>,
     wide_pages: bool,
     discrete: bool,
@@ -208,6 +210,8 @@ impl Gpu {
             blur_cache: Mutex::new(None),
             tip_cache: Mutex::new(tip::Cache::default()),
             stamps: Default::default(),
+            wet_pipelines: Default::default(),
+            commits: Default::default(),
             sources: Mutex::new(SourceCache::default()),
             discrete: adapter.adapter.get_info().device_type == wgpu::DeviceType::DiscreteGpu,
             wide_pages: std::env::var_os("DV_LEGACY_STAMP_PAGES").is_none(),
@@ -368,13 +372,20 @@ impl Gpu {
     }
     fn read_mapped<T>(&self, readback:&wgpu::Buffer,output_size:u64,
         consume: impl FnOnce(&[u8])->Result<T,String>)->Result<T,String>{
-        let started = std::time::Instant::now();
+        self.read_mapped_overlap(readback, output_size, || (), |data, ()| consume(data))
+    }
+
+    fn read_mapped_overlap<T, P>(&self, readback: &wgpu::Buffer, output_size: u64,
+        prepare: impl FnOnce() -> P,
+        consume: impl FnOnce(&[u8], P) -> Result<T, String>) -> Result<T, String> {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         readback
             .slice(..output_size)
             .map_async(wgpu::MapMode::Read, move |r| {
                 let _ = send.send(r);
             });
+        let prepared = prepare();
+        let started = std::time::Instant::now();
         // Poll with a finite timeout; device loss cannot hold a document actor forever.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -401,7 +412,7 @@ impl Gpu {
         self.sync_reads.fetch_add(1, Ordering::Relaxed);
         self.mapped_bytes.fetch_add(output_size, Ordering::Relaxed);
         let mapped = readback.slice(..output_size).get_mapped_range();
-        let result = consume(&mapped);
+        let result = consume(&mapped, prepared);
         drop(mapped);
         readback.unmap();
         if self.failed.load(Ordering::Acquire) {
@@ -419,6 +430,7 @@ pub struct Accelerated {
     reason: Mutex<String>,
     disabled: AtomicBool,
 }
+type CommitJob = (Arc<Gpu>, u64, Option<paint_ops::WetHandle>, std::sync::mpsc::Sender<Result<(), String>>, Box<dyn Send>, Option<paint_ops::CommitWake>);
 impl Accelerated {
     pub fn new(id: &str) -> Self {
         match Gpu::open(id) {
@@ -478,6 +490,29 @@ impl Executor for Accelerated {
         self.gpu.as_ref()?.mix_wet(input, fetch)
     }
 
+    fn queue_coverage(&self, id: u64, ink: Option<paint_ops::WetHandle>, temporary: Box<dyn Send>, wake: Option<paint_ops::CommitWake>) -> Option<paint_ops::CoverageCompletion> {
+        let gpu = self.gpu.as_ref()?;
+        if !gpu.stamps.lock().ok()?.has_snapshots(id) { return None; }
+        let queue = gpu.commits.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<CommitJob>(4);
+            let _ = std::thread::Builder::new().name("gpu-stroke-commit".into()).spawn(move || {
+                for (gpu, id, ink, done, temporary, wake) in rx {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        // Discard the transient pressure planes before enumerating
+                        // the final versions, without stalling the input actor.
+                        drop(temporary);
+                        gpu.finish_snapshots(id, ink.as_ref())
+                    })).unwrap_or_else(|_| Err("GPU stroke commit failed".into()));
+                    let _ = done.send(result);
+                    if let Some(wake) = wake { wake(); }
+                }
+            });
+            tx
+        });
+        let (done, result) = std::sync::mpsc::channel();
+        queue.try_send((gpu.clone(), id, ink, done, temporary, wake)).ok()?;
+        Some(result)
+    }
     fn finish_coverage(&self, stroke_id:u64, ink:Option<&paint_ops::WetHandle>) -> Result<(),String> {
         self.gpu.as_ref().map_or(Ok(()), |gpu| gpu.finish_snapshots(stroke_id, ink))
     }

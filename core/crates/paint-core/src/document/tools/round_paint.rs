@@ -483,7 +483,9 @@ impl Document {
                 let separate = stable_coat && (!boundary || material.is_some()) && cap.is_some()
                     && (if erase { permanent_erase } else { color.alpha() == 1. }) && reuse_limit == 1024;
                 let deferred = Arc::new(Vec::new());
-                let layers = separate.then(|| sources.iter().zip(&tiles).map(|(src,tile)| {
+                let freeze = |i: usize| {
+                    let src = &sources[i];
+                    let tile = &tiles[i];
                     // An existing version needs no host pixels on an atlas hit.
                     // A new stroke over that version must still freeze its base.
                     if tile.versions[2]!=0 && tile.versions[0]!=tile.versions[1] {
@@ -539,7 +541,20 @@ impl Document {
                         let (a, original) = src[0]?.coat_for(color)?;
                         Some((Some(a),Some(original)))
                     }
-                }).collect::<Option<Vec<_>>>()).flatten();
+                };
+                // Only the first contact with an existing tile needs to expand
+                // the previous stroke. Keep atlas hits on the submitting thread.
+                let layers = if !separate {
+                    None
+                } else if workers >= 4 && sources.iter().filter(|src| {
+                    matches!((src[0], src[1]), (Some(a), Some(b)) if a.id == b.id)
+                }).nth(15).is_some() {
+                    use rayon::prelude::*;
+                    (0..tiles.len()).into_par_iter().with_min_len(8)
+                        .map(freeze).collect::<Option<Vec<_>>>()
+                } else {
+                    (0..tiles.len()).map(freeze).collect::<Option<Vec<_>>>()
+                };
                 // A uniform white base needs only the ink contribution. Pin the
                 // scalar planes until any GPU cache misses have been resolved.
                 // After the first pass every tile can be explicit. Reuse the

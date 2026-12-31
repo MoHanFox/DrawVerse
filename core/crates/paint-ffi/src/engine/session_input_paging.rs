@@ -73,9 +73,14 @@ impl Engine {
             }
             return;
         };
+        let wake = if active.finish && !self.document.stroke_commit_pending() {
+            self.shared.display_sender.get().cloned().map(|sender| {
+                Box::new(move || sender.request_service()) as Box<dyn FnOnce() + Send>
+            })
+        } else { None };
         match self
             .document
-            .continue_stroke_page(paint_core::InputScheduleBudget::default())
+            .continue_stroke_page_with_wake(paint_core::InputScheduleBudget::default(), wake)
         {
             Ok(paint_core::StrokePageResult::Pending) => {}
             Ok(paint_core::StrokePageResult::InputComplete) => {

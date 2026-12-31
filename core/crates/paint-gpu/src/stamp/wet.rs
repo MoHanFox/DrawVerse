@@ -42,7 +42,8 @@ impl Cache {
 }
 impl Gpu {
     fn trim_wet_pages(&self, cache: &mut super::Cache, resident_tiles: usize) {
-        // Compact at the original soft threshold. On discrete devices allow
+        // Start packing sparse pages before hitting the soft threshold.
+        // On discrete devices allow
         // the packed working set up to half the document cache (1 GiB max).
         // This is a shared ceiling across strokes, not a per-stroke allocation.
         const SOFT: u64 = 384 * 1024 * 1024;
@@ -74,7 +75,7 @@ impl Gpu {
             }
             true
         });
-        if bytes <= SOFT {
+        if bytes <= SOFT * 2 / 3 {
             return;
         }
 
@@ -168,7 +169,11 @@ impl Gpu {
             mapped_at_creation: false,
         })
     }
-    fn wet_state(&self) -> Option<State> {
+    pub(super) fn prepare_wet_pipelines(&self) -> Option<&WetPipelines> {
+        self.wet_pipelines.get_or_init(|| self.compile_wet_pipelines()).as_ref()
+    }
+
+    fn compile_wet_pipelines(&self) -> Option<WetPipelines> {
         self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = self
             .device
@@ -222,7 +227,12 @@ impl Gpu {
             eprintln!("Wet ink: {e}");
             return None;
         }
-        Some(State {
+        Some((pipe, gather, mixer))
+    }
+
+    fn wet_state(&self, pipelines: &WetPipelines) -> State {
+        let (pipe, gather, mixer) = pipelines.clone();
+        State {
             pipe,
             gather,
             mixer,
@@ -236,7 +246,7 @@ impl Gpu {
             material: self.wet_buffer(2 * PAPER_BYTES, U::STORAGE | U::COPY_DST),
             mask: None,
             grain: None,
-        })
+        }
     }
     fn wet_page(
         self: &Arc<Self>,
@@ -315,9 +325,11 @@ impl Gpu {
         {
             return None;
         }
+        // A first stroke racing warmup joins the same compilation outside the lock.
+        let pipelines = self.prepare_wet_pipelines()?;
         let mut cache = self.stamps.lock().ok()?;
         if cache.wet.state.is_none() {
-            cache.wet.state = Some(self.wet_state()?);
+            cache.wet.state = Some(self.wet_state(pipelines));
         }
         if cache.wet.base_stroke != s.stroke_id {
             cache.wet.base.clear();
@@ -455,7 +467,7 @@ impl Gpu {
                 });
             let state = cache.wet.state.as_ref()?;
             let occupancy = self.wet_buffer(
-                chunk.len() as u64 * 4,
+                summary::wet_flag_bytes(chunk.len()),
                 U::STORAGE | U::COPY_SRC | U::COPY_DST,
             );
             encoder.clear_buffer(&occupancy, 0, None);

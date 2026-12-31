@@ -12,7 +12,14 @@ SettingsDialog {
     property string editingId: ""
     property string message: ""
     property bool confirmingReset: false
-    readonly property var rows: ShortcutSettings.commands
+    readonly property var rows: ShortcutSettings.commands.map(row => ({
+        id: row.id, category: Theme.t(row.category), label: Theme.t(row.label),
+        key: row.key, defaultKey: row.defaultKey
+    }))
+    function translatedError(error) {
+        const prefix = "已用于："
+        return error.startsWith(prefix) ? Theme.t(prefix) + Theme.t(error.slice(prefix.length)) : Theme.t(error)
+    }
     readonly property string query: search.text.trim().toLowerCase()
     readonly property var filtered: rows.filter(row =>
         (!modified.checked || row.key !== row.defaultKey) &&
@@ -67,7 +74,7 @@ SettingsDialog {
             CompactComboBox {
                 id: category
                 objectName: "shortcutCategory"
-                implicitWidth: 112; implicitHeight: 30
+                implicitWidth: Theme.english ? 145 : 112; implicitHeight: 30
                 font.pixelSize: Theme.bodySize
                 leftPadding: 10
                 model: [Theme.t("全部分类"), Theme.t("文档"), Theme.t("编辑"), Theme.t("调整"), Theme.t("滤镜"), Theme.t("图层"), Theme.t("选择"), Theme.t("工具"), Theme.t("视图"), Theme.t("画布")]
@@ -94,7 +101,7 @@ SettingsDialog {
                     Layout.fillWidth: true; Layout.preferredHeight: 25
                     Layout.leftMargin: 12; Layout.rightMargin: 12
                     spacing: 8
-                    Label { text: Theme.t("分类"); Layout.preferredWidth: 60; color: Theme.muted; font.pixelSize: Theme.controlSize }
+                    Label { text: Theme.t("分类"); Layout.preferredWidth: Theme.english ? 96 : 60; color: Theme.muted; font.pixelSize: Theme.controlSize }
                     Label { text: Theme.t("命令"); Layout.fillWidth: true; color: Theme.muted; font.pixelSize: Theme.controlSize }
                     Label { text: Theme.t("快捷键"); Layout.preferredWidth: 168; horizontalAlignment: Text.AlignHCenter; color: Theme.muted; font.pixelSize: Theme.controlSize }
                     Item { Layout.preferredWidth: 60 }
@@ -126,7 +133,7 @@ SettingsDialog {
                         RowLayout {
                             anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 12
                             spacing: 8
-                            Label { text: entry.modelData.category; color: Theme.muted; font.pixelSize: Theme.controlSize; Layout.preferredWidth: 60 }
+                            Label { text: entry.modelData.category; color: Theme.muted; font.pixelSize: Theme.controlSize; Layout.preferredWidth: Theme.english ? 96 : 60 }
                             Label { text: entry.modelData.label; color: Theme.strongText; Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight }
                             SettingsButton {
                                 id: capture
@@ -181,7 +188,7 @@ SettingsDialog {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap; font.pixelSize: Theme.controlSize
             color: root.message ? "#e5aa89" : Theme.muted
-            text: root.message || (root.confirmingReset ? Theme.t("恢复默认会替换所有自定义快捷键。")
+            text: root.message ? root.translatedError(root.message) : (root.confirmingReset ? Theme.t("恢复默认会替换所有自定义快捷键。")
                   : root.editingId ? Theme.t("按下新的快捷键，或按 Esc 取消录入。")
                   : Theme.t("点击按键即可修改，自动保存。空格平移、Alt 吸色、Ctrl 拖动、缩放、确认、取消和方向键固定。"))
         }
