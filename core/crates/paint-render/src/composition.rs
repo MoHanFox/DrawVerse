@@ -185,6 +185,15 @@ pub struct SourceTile {
     tile: Arc<Tile>,
 }
 impl SourceTile {
+    pub fn pending_base(&self) -> Option<Option<Arc<Box<[paint_core::Pixel]>>>> {
+        self.tile.pending_base()
+    }
+    pub fn display_material(&self) -> Option<&paint_core::DisplayMaterial> {
+        self.tile.display_material()
+    }
+    pub fn display_coat(&self) -> Option<(u64, Option<paint_core::Pixel>, Arc<Vec<f32>>, Arc<Box<[paint_core::Pixel]>>)> {
+        self.tile.display_coat()
+    }
     pub fn display_version(&self) -> u64 {
         self.tile.display_version()
     }

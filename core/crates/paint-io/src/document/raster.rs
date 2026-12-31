@@ -1,4 +1,4 @@
-use crate::{Error, ExportOptions, Format, Result, check, dimensions};
+use crate::{check, dimensions, Error, ExportOptions, Format, Result};
 use image::{
     DynamicImage, ExtendedColorType, GenericImageView, ImageDecoder, ImageEncoder, ImageFormat,
     ImageReader, Limits,
@@ -107,7 +107,7 @@ pub(crate) fn decode_image(bytes: &[u8], token: &CancellationToken) -> Result<Dy
     let mut limits = Limits::default();
     limits.max_image_width = Some(crate::MAX_EDGE);
     limits.max_image_height = Some(crate::MAX_EDGE);
-    limits.max_alloc = Some(1024 * 1024 * 1024);
+    limits.max_alloc = Some(crate::MAX_INPUT);
     reader.limits(limits);
     let mut decoder = reader.into_decoder()?;
     let (w, h) = decoder.dimensions();
@@ -126,6 +126,7 @@ pub(crate) fn decode_image(bytes: &[u8], token: &CancellationToken) -> Result<Dy
 }
 fn rgba(image: &DynamicImage, x: u32, y: u32) -> [f32; 4] {
     let p = match image {
+        DynamicImage::ImageRgba32F(i) => i.get_pixel(x, y).0,
         DynamicImage::ImageRgba16(i) => i.get_pixel(x, y).0.map(|v| f32::from(v) / 65535.),
         DynamicImage::ImageRgb16(i) => {
             let p = i.get_pixel(x, y).0;
@@ -145,7 +146,17 @@ fn rgba(image: &DynamicImage, x: u32, y: u32) -> [f32; 4] {
             let v = f32::from(p[0]) / 65535.;
             [v, v, v, f32::from(p[1]) / 65535.]
         }
-        _ => image.get_pixel(x, y).0.map(|v| f32::from(v) / 255.),
+        _ => {
+            static LINEAR: std::sync::OnceLock<[f32; 256]> = std::sync::OnceLock::new();
+            let table = LINEAR.get_or_init(|| std::array::from_fn(|i| linear(i as f32 / 255.)));
+            let [r, g, b, a] = image.get_pixel(x, y).0;
+            return [
+                table[r as usize],
+                table[g as usize],
+                table[b as usize],
+                f32::from(a) / 255.,
+            ];
+        }
     };
     [linear(p[0]), linear(p[1]), linear(p[2]), p[3]]
 }
@@ -182,57 +193,63 @@ pub(crate) fn stage_local_with_white(
     local: Option<(i32, i32)>,
     white: (u32, u32),
 ) -> Result<ImportedLayer> {
-    let mut tiles: BTreeMap<TileCoord, Vec<Pixel>> = BTreeMap::new();
-    for y in 0..image.height() {
-        check(token)?;
-        for x in 0..image.width() {
-            let color = rgba(image, x, y);
-            if color[3] == 0. && white == (0, 0) {
-                continue;
-            }
-            let px = i64::from(x) + i64::from(local.map_or(placement.x, |v| v.0));
-            let py = i64::from(y) + i64::from(local.map_or(placement.y, |v| v.1));
-            if (local.is_none()
-                && (px < 0
-                    || py < 0
-                    || px >= i64::from(placement.width)
-                    || py >= i64::from(placement.height)))
-                || px.abs() >= 2 * i64::from(paint_core::MAX_DIMENSION)
-                || py.abs() >= 2 * i64::from(paint_core::MAX_DIMENSION)
-            {
-                return Err(Error::Unsupported(
-                    "nontransparent layer content outside canvas".into(),
-                ));
-            }
-            let coord = TileCoord::from_signed(px.div_euclid(64) as i32, py.div_euclid(64) as i32);
-            if let std::collections::btree_map::Entry::Vacant(entry) = tiles.entry(coord) {
-                *total += 1;
-                if *total > 1_000_000 {
-                    return Err(Error::Limit("logical document tile limit"));
-                }
-                entry.insert(
-                    (0..4096)
-                        .map(|i| {
-                            let x = px.div_euclid(64) * 64 + i % 64;
-                            let y = py.div_euclid(64) * 64 + i / 64;
-                            if x >= 0 && y >= 0 && x < i64::from(white.0) && y < i64::from(white.1)
-                            {
-                                Pixel::WHITE
-                            } else {
-                                Pixel::TRANSPARENT
+    let mut tiles = BTreeMap::new();
+    let (x, y) = local.unwrap_or((placement.x, placement.y));
+    let (ox, oy) = (i64::from(x), i64::from(y));
+    let (ex, ey) = (
+        ox + i64::from(image.width()),
+        oy + i64::from(image.height()),
+    );
+    for ty in oy.div_euclid(64)..=(ey - 1).div_euclid(64) {
+        for tx in ox.div_euclid(64)..=(ex - 1).div_euclid(64) {
+            check(token)?;
+            let mut data: Option<Vec<Pixel>> = None;
+            for py in oy.max(ty * 64)..ey.min(ty * 64 + 64) {
+                for px in ox.max(tx * 64)..ex.min(tx * 64 + 64) {
+                    let color = rgba(image, (px - ox) as u32, (py - oy) as u32);
+                    if color[3] == 0. && white == (0, 0) {
+                        continue;
+                    }
+                    if (local.is_none()
+                        && (px < 0
+                            || py < 0
+                            || px >= i64::from(placement.width)
+                            || py >= i64::from(placement.height)))
+                        || px.abs() >= 2 * i64::from(paint_core::MAX_DIMENSION)
+                        || py.abs() >= 2 * i64::from(paint_core::MAX_DIMENSION)
+                    {
+                        return Err(Error::Unsupported(
+                            "nontransparent layer content outside canvas".into(),
+                        ));
+                    }
+
+                    if data.is_none() {
+                        *total += 1;
+                        if *total > 1_000_000 {
+                            return Err(Error::Limit("logical document tile limit"));
+                        }
+                        let mut values = vec![Pixel::TRANSPARENT; 4096];
+                        if white != (0, 0) && tx >= 0 && ty >= 0 {
+                            let w = (i64::from(white.0) - tx * 64).clamp(0, 64) as usize;
+                            let h = (i64::from(white.1) - ty * 64).clamp(0, 64) as usize;
+                            for row in values.chunks_exact_mut(64).take(h) {
+                                row[..w].fill(Pixel::WHITE);
                             }
-                        })
-                        .collect(),
+                        }
+                        data = Some(values);
+                    }
+                    data.as_mut().unwrap()[((py - ty * 64) * 64 + px - tx * 64) as usize] =
+                        Pixel::from_straight(color)?;
+                }
+            }
+            if let Some(values) = data {
+                tiles.insert(
+                    TileCoord::from_signed(tx as i32, ty as i32),
+                    Tile::from_pixels(values)?,
                 );
             }
-            tiles.get_mut(&coord).unwrap()[(py.rem_euclid(64) * 64 + px.rem_euclid(64)) as usize] =
-                Pixel::from_straight(color)?;
         }
     }
-    let tiles = tiles
-        .into_iter()
-        .map(|(c, p)| Ok((c, Tile::from_pixels(p)?)))
-        .collect::<Result<_>>()?;
     Ok(ImportedLayer {
         name: placement.name,
         properties: placement.properties,

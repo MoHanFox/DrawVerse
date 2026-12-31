@@ -51,9 +51,9 @@ use std::{
 pub use vbr_format::vbr;
 pub use vbr_format::vbr_handoff;
 pub use vbr_format::vbr_image;
-pub const MAX_PIXELS: u64 = 134_217_728;
-pub const MAX_EDGE: u32 = 16_384;
-pub const MAX_INPUT: u64 = 256 * 1024 * 1024;
+pub const MAX_PIXELS: u64 = isize::MAX as u64 / 16;
+pub const MAX_EDGE: u32 = paint_core::MAX_DIMENSION;
+pub const MAX_INPUT: u64 = isize::MAX as u64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     Png,
@@ -160,15 +160,14 @@ pub fn load_with_storage(
 ) -> Result<(Document, Format)> {
     check(token)?;
     let mut file = File::open(path)?;
-    if file.metadata()?.len() > MAX_INPUT {
-        return Err(Error::Limit("input exceeds 256 MiB"));
-    }
+    let length = file.metadata()?.len();
+    if length > MAX_INPUT { return Err(Error::Limit("input exceeds address space")); }
     let mut bytes = Vec::new();
-    Read::by_ref(&mut file)
-        .take(MAX_INPUT + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_INPUT {
-        return Err(Error::Limit("input exceeds 256 MiB"));
+    bytes.try_reserve_exact(length as usize).map_err(|_| Error::Limit("input allocation"))?;
+    loop {
+        check(token)?;
+        let count = Read::by_ref(&mut file).take(8 * 1024 * 1024).read_to_end(&mut bytes)?;
+        if count < 8 * 1024 * 1024 { break; }
     }
     check(token)?;
     if bytes.starts_with(b"8BPS") {
@@ -203,14 +202,16 @@ pub fn save(
     let mut temporary = tempfile::Builder::new()
         .prefix(".drawverse-")
         .tempfile_in(parent)?;
+    let mut output = std::io::BufWriter::with_capacity(1024 * 1024, &mut temporary);
     if options.format == Format::Psd {
-        document::psd::encode(&mut temporary,snapshot,token)?;
+        document::psd::encode(&mut output,snapshot,token)?;
     } else if options.format == Format::OpenRaster {
-        ora::encode(&mut temporary, snapshot, active, token)?;
+        ora::encode(&mut output, snapshot, active, token)?;
     } else {
-        raster::encode_snapshot(&mut temporary, snapshot, options, token)?;
+        raster::encode_snapshot(&mut output, snapshot, options, token)?;
     }
-    temporary.flush()?;
+    output.flush()?;
+    drop(output);
     temporary.as_file().sync_all()?;
     check(token)?;
     // Persist is the commit point. A subsequent cancellation cannot undo the file.

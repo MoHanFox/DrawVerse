@@ -227,6 +227,7 @@ impl PagePool {
             {
                 let mut state = tile.state.lock().unwrap_or_else(|e| e.into_inner());
                 if state.resident.is_none() {
+                    state.resolve()?;
                     state.expand();
                 }
                 match &state.resident {

@@ -64,7 +64,7 @@ RowLayout {
                     Keys.onUpPressed:fontList.decrementCurrentIndex()
                     onTextEdited:fontList.currentIndex=0
                     onAccepted:fonts.choose()
-                    placeholderText:"搜索字体    ·    右键收藏或取消收藏";color:Theme.text;placeholderTextColor:Theme.muted
+                    placeholderText:Theme.t("搜索字体    ·    右键收藏或取消收藏");color:Theme.text;placeholderTextColor:Theme.muted
                     background:Rectangle {radius:4;color:Theme.field;border.color:Theme.controlEdge}
                 }
                 ListView {

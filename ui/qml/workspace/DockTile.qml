@@ -66,7 +66,7 @@ Item {
             }
             Component.onDestruction:{const windows=[];for(const panel in peeks)if(peeks[panel] && windows.indexOf(peeks[panel])<0)windows.push(peeks[panel]);for(const window of windows)window.destroy();peeks=({})}
             IconButton {
-                objectName:"dockCollapse:"+root.layoutData.location;visible:root.layoutData.columnFirst;width:28;height:10;padding:2;glyph:"expand";tooltip:"展开面板列 · 按住拖动"
+                objectName:"dockCollapse:"+root.layoutData.location;visible:root.layoutData.columnFirst;width:28;height:10;padding:2;glyph:"expand";tooltip:Theme.t("展开面板列 · 按住拖动")
                 MouseArea {
                     objectName:"railExpandGrip:"+root.layoutData.id;anchors.fill:parent;enabled:!PaintClient.drawing
                     property point start;property bool moving:false

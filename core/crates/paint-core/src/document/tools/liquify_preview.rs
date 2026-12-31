@@ -380,6 +380,7 @@ impl Document {
                 width: self.width,
                 height: self.height,
                 dpi: self.dpi,
+                bit_depth: self.bit_depth,
                 revision: self.revision,
                 layers,
                 selection: self.selection.clone(),

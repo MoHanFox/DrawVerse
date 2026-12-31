@@ -43,13 +43,24 @@ inline bool compositionDisplayRequested(){
 // Immutable CPU transport only. No QObject, document mutation, or GPU handle.
 struct DisplayDab {
     quint64 parent;
-    float shape[4],ink[4],bounds[4];
+    float shape[4],ink[4],bounds[4],tip[4],coreRadius,opacity;
 };
-static_assert(sizeof(DisplayDab)==56);
+static_assert(sizeof(DisplayDab)==80);
+struct InkMaterial {
+    const quint8 *mask=nullptr;
+    const float *paper=nullptr;
+    const void *owner=nullptr;
+    quint32 width=0,height=0,periodX=0,periodY=0;
+    float depth=0;
+};
 struct CompositionTileData {
+    InkMaterial material;
     quint64 displayVersion=0;
     QVector<DisplayDab> dabs;
     float pigment[5]{};
+    quint64 coatSequence=0;
+    const float *coatBase=nullptr;
+    const void *coatOwner=nullptr;
     const float *plane=nullptr;
     const void *planeOwner=nullptr;
     QByteArray bytes;
@@ -158,7 +169,8 @@ private:
     int received=0;
 };
 struct CompositionCounters {
-    std::atomic<quint64> replayTiles{0},continuedTiles{0},replayDabs{0},planeTiles{0};
+    std::atomic<quint64> nativeInkUploads{0},nativeInkImports{0},nativeInkReuses{0};
+    std::atomic<quint64> replayTiles{0},continuedTiles{0},replayDabs{0},planeTiles{0},coatContinued{0},materialTiles{0};
     std::atomic<quint64> pressureTiles{0},pressureContinued{0};
     std::atomic<quint64> uploads{0},uploadBytes{0},passes{0},adoptions{0},revision{0},epoch{0},request{0},textureBytes{0};
     std::atomic<int> failures{0};

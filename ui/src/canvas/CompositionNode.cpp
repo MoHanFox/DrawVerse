@@ -45,7 +45,8 @@ bool CompositionNode::supportsWindow(QQuickWindow *window){
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <d3d11.h>
+#include <d3d11_4.h>
+#include <wrl/client.h>
 #include <dxgi1_4.h>
 #endif
 static void initializeCompositionResources(){Q_INIT_RESOURCE(composition_shaders);Q_INIT_RESOURCE(composition_precise_shaders);}
@@ -76,6 +77,108 @@ private:
     std::atomic<bool> released{false};
     std::array<QMetaObject::Connection,3> connections;
 };
+// A material is immutable for the lifetime of the Rust lease. Resource
+// identities remain valid even after a preset has been replaced or deleted.
+static bool sameInkResources(const InkMaterial &a,const InkMaterial &b){
+    return a.mask==b.mask && a.paper==b.paper && a.width==b.width && a.height==b.height &&
+        a.periodX==b.periodX && a.periodY==b.periodY;
+}
+#ifdef Q_OS_WIN
+using Microsoft::WRL::ComPtr;
+struct SharedInkResource {
+    TextureReservation reservation;
+    std::shared_ptr<const CompositionTileData> lease;
+    LUID adapter{};
+    ComPtr<ID3D11Device> producer;
+    ComPtr<ID3D11Fence> ready;
+    struct Plane {
+        ComPtr<ID3D11Texture2D> texture;
+        // Legacy DXGI handle is owned by the resource, not CloseHandle.
+        HANDLE handle=nullptr;
+        bool create(ID3D11Device *device,DXGI_FORMAT format,UINT w,UINT h,const void *src,UINT stride){
+            if(!src)return true;
+            if(!w || !h || w>2048 || h>2048)return false;
+            D3D11_TEXTURE2D_DESC desc{};
+            desc.Width=w;desc.Height=h;desc.MipLevels=1;desc.ArraySize=1;
+            desc.Format=format;desc.SampleDesc.Count=1;
+            desc.Usage=D3D11_USAGE_DEFAULT;
+            desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            desc.MiscFlags=D3D11_RESOURCE_MISC_SHARED;
+            D3D11_SUBRESOURCE_DATA initial{src,w*stride,0};
+            if(FAILED(device->CreateTexture2D(&desc,&initial,&texture)))return false;
+            ComPtr<IDXGIResource> resource;
+            return SUCCEEDED(texture.As(&resource)) && SUCCEEDED(resource->GetSharedHandle(&handle)) && handle;
+        }
+    } mask,paper;
+    bool initialize(ID3D11Device *device,const std::shared_ptr<const CompositionTileData> &source){
+        const auto &mat=source->material;
+        const auto bytes=quint64(mat.width)*mat.height+quint64(mat.periodX)*mat.periodY*4;
+        if(!bytes || !reservation.grow(bytes))return false;
+        ComPtr<ID3D11Device5> modern;
+        ComPtr<ID3D11DeviceContext4> context;
+        ComPtr<ID3D11DeviceContext> immediate;
+        device->GetImmediateContext(&immediate);
+        if(!immediate || FAILED(immediate.As(&context)) || FAILED(device->QueryInterface(IID_PPV_ARGS(&modern))) ||
+           FAILED(modern->CreateFence(0,D3D11_FENCE_FLAG_NONE,IID_PPV_ARGS(&ready))))return false;
+        if(!mask.create(device,DXGI_FORMAT_R8_UNORM,mat.width,mat.height,mat.mask,1) ||
+           !paper.create(device,DXGI_FORMAT_R32_FLOAT,mat.periodX,mat.periodY,mat.paper,4))return false;
+        // Only publish after scheduling the initial writes. Readers never
+        // block another window's render thread waiting for this fence.
+        if(FAILED(context->Signal(ready.Get(),1)))return false;
+        context->Flush();
+        producer=device;
+        lease=source;
+        return true;
+    }
+    static std::shared_ptr<SharedInkResource> acquire(ID3D11Device *device,
+            const std::shared_ptr<const CompositionTileData> &source,bool &created){
+        if(!device || (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED))return {};
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDXGIAdapter> adapterObject;
+        DXGI_ADAPTER_DESC desc{};
+        if(FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapterObject)) ||
+           FAILED(adapterObject->GetDesc(&desc)))return {};
+        static std::mutex registryMutex;
+        static std::vector<std::weak_ptr<SharedInkResource>> registry;
+        {
+            std::lock_guard lock(registryMutex);
+            std::erase_if(registry,[](const auto &w){return w.expired();});
+            for(auto &weak:registry){
+                auto p=weak.lock();
+                if(p && p->adapter.HighPart==desc.AdapterLuid.HighPart && p->adapter.LowPart==desc.AdapterLuid.LowPart &&
+                   sameInkResources(p->lease->material,source->material) && p->ready->GetCompletedValue()==1)
+                    return p;
+            }
+        }
+        // Never hold a process-wide lock during a driver call or allocation.
+        auto result=std::make_shared<SharedInkResource>();
+        result->adapter=desc.AdapterLuid;
+        if(!result->initialize(device,source))return {};
+        created=true;
+        std::lock_guard lock(registryMutex);
+        registry.emplace_back(result);
+        return result;
+    }
+};
+// Each QRhi and its bindings remain local to the owning render thread.
+struct InkViews {
+    std::shared_ptr<SharedInkResource> shared;
+    struct View {
+        ComPtr<ID3D11Texture2D> local;
+        std::unique_ptr<QRhiTexture> texture;
+        bool open(QRhi *rhi,ID3D11Device *device,bool same,const SharedInkResource::Plane &plane,QRhiTexture::Format format){
+            if(!plane.texture)return true;
+            if(same)local=plane.texture;
+            else if(FAILED(device->OpenSharedResource(plane.handle,IID_PPV_ARGS(&local))))return false;
+            D3D11_TEXTURE2D_DESC desc{};
+            local->GetDesc(&desc);
+            texture.reset(rhi->newTexture(format,{int(desc.Width),int(desc.Height)}));
+            return texture->createFrom({quint64(quintptr(local.Get())),0});
+        }
+    } mask,paper;
+    std::unique_ptr<QRhiShaderResourceBindings> bindings;
+};
+#endif
 struct Parameters {
     std::array<qint32,4> dimensions{},source{},mask{},sourceOrigin{},maskOrigin{};
     std::array<float,4> factors{},transformBounds{},transformInfo{};
@@ -325,7 +428,7 @@ private:
     }
     quint64 payloadCharge(const CompositionPacketPtr &p,int atlasSlots)const{
         const quint64 surfaces=quint64(p->surfaceCount)+(p->movingMask || maskScratch.texture?1:0)+(scratch.texture || compositeSource(p) || (p->transform && p->transform->geometry.warp)?1:0);
-        quint64 metadata=4ull*1024*1024+80ull*1024*(1+quint64(p->filters.size()))+quint64(p->selectionAlpha.size());
+        quint64 metadata=25ull*1024*1024+80ull*1024*(1+quint64(p->filters.size()))+quint64(p->selectionAlpha.size());
         if(paged(p)){
             const auto work=workSize(p);
             const quint64 pages=quint64((p->info.document_width+work.width()-1)/work.width())*((p->info.document_height+work.height()-1)/work.height());
@@ -333,7 +436,7 @@ private:
             // The atlas and linear work surfaces are reused in command order.
             metadata+=pages*(quint64(p->nodes.size())*8192+(quint64(p->operations.size())+p->nodes.size()+2)*1024)*quint64(std::max(1,inFlightFrames));
         }
-        return quint64(atlasSlots)*65536+quint64(workSize(p).width())*workSize(p).height()*16*surfaces+
+        return quint64(atlasSlots)*(65536+16384)+quint64(workSize(p).width())*workSize(p).height()*16*surfaces+
             quint64(p->pixels.width())*p->pixels.height()*4+metadata;
     }
     int historyAtlasCapacity(const CompositionPacketPtr &p)const{
@@ -344,7 +447,7 @@ private:
         const auto own=counters->textureBytes.load();
         const quint64 available=budget-std::min(budget,reserved-std::min(reserved,own));
         const auto base=payloadCharge(p,0);
-        const auto availableSlots=available>base?(available-base)/65536:0;
+        const auto availableSlots=available>base?(available-base)/(65536+16384):0;
         const quint64 desiredSources=paged(p)?quint64(std::max(minimum,capacityTotal)):quint64(minimum)*2;
         int desired=int(std::min({desiredSources,quint64(CompositionBudget::maxTiles),availableSlots}));
         const int alignment=minimum<=256?32:256;
@@ -407,7 +510,8 @@ private:
             if(shrink)atlasCapacity=needed;
             if(!reserveTargets(packet,needed))return false;
             passes.clear();completePasses=false;maps.clear();cache.clear();slotIds.assign(size_t(needed),0);slotUse.assign(size_t(needed),0);
-            inkTarget.reset();inkPass.reset();
+            inkTarget.reset();inkPass.reset();inkLedger.reset();
+            coatSlots.clear();slotCoats.clear();
             versionSlots.clear();slotVersions.assign(size_t(needed),0);
             atlas.reset(rhi->newTexture(QRhiTexture::RGBA32F,atlasSize(needed),1,QRhiTexture::RenderTarget|QRhiTexture::UsedAsTransferSource));
             if(!atlas->create())return fail("CPU: composition atlas growth allocation");
@@ -774,7 +878,12 @@ private:
     static constexpr int inkChunk=16384;
     bool initInk(){
         if(!inkTarget){
-            inkTarget.reset(rhi->newTextureRenderTarget(QRhiTextureRenderTargetDescription(QRhiColorAttachment(atlas.get()))));
+            inkLedger.reset(rhi->newTexture(QRhiTexture::R32F,atlas->pixelSize(),1,
+                QRhiTexture::RenderTarget|QRhiTexture::UsedAsTransferSource));
+            if(!inkLedger->create())return false;
+            QRhiTextureRenderTargetDescription desc;
+            desc.setColorAttachments({QRhiColorAttachment(atlas.get()),QRhiColorAttachment(inkLedger.get())});
+            inkTarget.reset(rhi->newTextureRenderTarget(desc));
             inkTarget->setFlags(QRhiTextureRenderTarget::PreserveColorContents);
             inkPass.reset(inkTarget->newCompatibleRenderPassDescriptor());
             inkTarget->setRenderPassDescriptor(inkPass.get());
@@ -786,15 +895,22 @@ private:
         const auto v=QShader::fromSerialized(vs.readAll()),f=QShader::fromSerialized(fs.readAll());
         if(!v.isValid()||!f.isValid())return false;
         inkCoverage.reset(rhi->newTexture(QRhiTexture::R32F,{512,512}));
-        if(!inkCoverage->create())return false;
+        previousCoat.reset(rhi->newTexture(QRhiTexture::R32F,{512,512}));
+        if(!inkCoverage->create() || !previousCoat->create())return false;
         inkBindings.reset(rhi->newShaderResourceBindings());
         previousInk.reset(rhi->newTexture(QRhiTexture::RGBA32F,{512,512}));
-        pressureDabs.reset(rhi->newTexture(QRhiTexture::RGBA32F,{1024,8}));
+        pressureDabs.reset(rhi->newTexture(QRhiTexture::RGBA32F,{1024,17}));
+        tipMask.reset(rhi->newTexture(QRhiTexture::R8,{2048,2048}));
+        tipPaper.reset(rhi->newTexture(QRhiTexture::R32F,{2048,2048}));
+        if(!tipMask->create() || !tipPaper->create())return false;
         if(!previousInk->create() || !pressureDabs->create())return false;
         using B=QRhiShaderResourceBinding;
         inkBindings->setBindings({B::sampledTexture(0,B::FragmentStage,inkCoverage.get(),sampler.get()),
             B::sampledTexture(1,B::FragmentStage,previousInk.get(),sampler.get()),
-            B::sampledTexture(2,B::FragmentStage,pressureDabs.get(),sampler.get())});
+            B::sampledTexture(2,B::FragmentStage,pressureDabs.get(),sampler.get()),
+            B::sampledTexture(3,B::FragmentStage,previousCoat.get(),sampler.get()),
+            B::sampledTexture(4,B::FragmentStage,tipMask.get(),sampler.get()),
+            B::sampledTexture(5,B::FragmentStage,tipPaper.get(),sampler.get())});
         inkVertices.reset(rhi->newBuffer(QRhiBuffer::Static,QRhiBuffer::VertexBuffer,inkChunk*sizeof(InkInstance)));
         if(!inkBindings->create()||!inkVertices->create())return false;
         QRhiVertexInputLayout layout;
@@ -805,14 +921,55 @@ private:
             auto &p=inkPipelines[i];p.reset(rhi->newGraphicsPipeline());
             p->setShaderStages({{QRhiShaderStage::Vertex,v},{QRhiShaderStage::Fragment,f}});
             QRhiGraphicsPipeline::TargetBlend blend;blend.enable=i!=0;
-            p->setTargetBlends({blend});
+            p->setTargetBlends({blend,blend});
             p->setVertexInputLayout(layout);p->setShaderResourceBindings(inkBindings.get());
             p->setRenderPassDescriptor(inkPass.get());
             if(!p->create())return false;
         }
         return true;
     }
-    void drawInk(QRhiCommandBuffer *cb,const std::vector<InkInstance> &instances,int mode){
+#ifdef Q_OS_WIN
+    QRhiShaderResourceBindings *sharedInk(const std::shared_ptr<const CompositionTileData> &source,int frame,quint64 &bytes){
+        const auto &mat=source->material;
+        if(!mat.mask && !mat.paper)return nullptr;
+        auto &active=frameInk[size_t(frame)];
+        // Only one native binding per frame slot. Further distinct materials
+        // in this frame use the existing QRhi upload path with bounded memory.
+        if(active)return sameInkResources(active->shared->lease->material,mat)?active->bindings.get():nullptr;
+        if(lastInk && sameInkResources(lastInk->shared->lease->material,mat)){
+            active=lastInk;
+            return active->bindings.get();
+        }
+        if(boundMaterial && sameInkResources(boundMaterial->material,mat))return nullptr;
+        if(qEnvironmentVariableIsSet("DV_DISABLE_SHARED_INK"))return nullptr;
+        auto *device=static_cast<ID3D11Device*>(window->rendererInterface()->getResource(window,QSGRendererInterface::DeviceResource));
+        bool created=false;
+        auto view=std::make_shared<InkViews>();
+        view->shared=SharedInkResource::acquire(device,source,created);
+        if(!view->shared)return nullptr;
+        const bool same=view->shared->producer.Get()==device;
+        if(!view->mask.open(rhi,device,same,view->shared->mask,QRhiTexture::R8) ||
+           !view->paper.open(rhi,device,same,view->shared->paper,QRhiTexture::R32F))return nullptr;
+        using B=QRhiShaderResourceBinding;
+        view->bindings.reset(rhi->newShaderResourceBindings());
+        view->bindings->setBindings({
+            B::sampledTexture(0,B::FragmentStage,inkCoverage.get(),sampler.get()),
+            B::sampledTexture(1,B::FragmentStage,previousInk.get(),sampler.get()),
+            B::sampledTexture(2,B::FragmentStage,pressureDabs.get(),sampler.get()),
+            B::sampledTexture(3,B::FragmentStage,previousCoat.get(),sampler.get()),
+            B::sampledTexture(4,B::FragmentStage,mat.mask?view->mask.texture.get():tipMask.get(),sampler.get()),
+            B::sampledTexture(5,B::FragmentStage,mat.paper?view->paper.texture.get():tipPaper.get(),sampler.get())});
+        if(!view->bindings->create())return nullptr;
+        if(created){
+            bytes+=quint64(mat.width)*mat.height+quint64(mat.periodX)*mat.periodY*4;
+            ++counters->nativeInkUploads;
+        }else if(!same)++counters->nativeInkImports;
+        else ++counters->nativeInkReuses;
+        active=lastInk=std::move(view);
+        return active->bindings.get();
+    }
+#endif
+    void drawInk(QRhiCommandBuffer *cb,const std::vector<InkInstance> &instances,int mode,QRhiShaderResourceBindings *ink=nullptr){
         for(size_t i=0;i<instances.size();i+=inkChunk){
             const auto n=std::min<size_t>(inkChunk,instances.size()-i);
             auto *updates=rhi->nextResourceUpdateBatch();
@@ -821,7 +978,7 @@ private:
             cb->setGraphicsPipeline(inkPipelines[mode].get());
             const auto size=atlas->pixelSize();
             cb->setViewport({0,0,float(size.width()),float(size.height())});
-            cb->setShaderResources(inkBindings.get());
+            cb->setShaderResources(ink?ink:inkBindings.get());
             const QRhiCommandBuffer::VertexInput input(inkVertices.get(),0);
             cb->setVertexInput(0,1,&input);
             cb->draw(6,quint32(n));
@@ -904,12 +1061,15 @@ private:
         std::vector<InkInstance> clears,stamps;
         struct PressureTile {int index,slot,begin;bool continued;};
         std::vector<PressureTile> pressure;
-        std::vector<std::pair<int,int>> planes;
+        struct PlaneTile { int index,slot; bool resume; };
+        std::vector<PlaneTile> planes;
+        slotCoats.resize(slotVersions.size());
         const auto extent=atlas->pixelSize();
         const int columns=extent.width()/64;
         const int frame=rhi->currentFrameSlot();
         if(frame<0 || frame>=staging.size())return fail("CPU: composition frame slot");
         if(!pageSourcesReady)staging[frame].clear();
+        if(ledgerValid.size()!=slotVersions.size())ledgerValid.assign(slotVersions.size(),false);
         for(int i:needed){
             const auto id=packet->tiles[i].content_id;if(cache.contains(id))continue;
             const auto &log=packet->data[i]->dabs;
@@ -917,14 +1077,26 @@ private:
             // Never overwrite a version used by another layer or page in this pass.
             for(int j=int(log.size())-1;j>=0;--j){
                 const int slot=versionSlots.value(log[j].parent,-1);
+                if(slot>=0 && std::signbit(log[j].coreRadius) && !ledgerValid[size_t(slot)])continue;
                 if(slot>=0 && slotUse[size_t(slot)]!=useClock){next=slot;begin=j;break;}
+            }
+            const auto sequence=packet->data[i]->coatSequence;
+            bool resumeCoat=false;
+            if(next<0 && sequence){
+                const int prior=coatSlots.value(sequence,-1);
+                if(prior>=0 && slotUse[size_t(prior)]!=useClock &&
+                   slotVersions[size_t(prior)]<packet->data[i]->displayVersion){
+                    next=prior;
+                    resumeCoat=true;
+                }
             }
             const bool continued=next>=0;
             if(!continued){
                 while(candidate<candidates.size() && slotUse[size_t(candidates[candidate])]==useClock)++candidate;
                 if(candidate>=candidates.size())return fail("CPU: composition cache full");
                 next=candidates[candidate++];
-                if(!log.isEmpty() && (!log.front().parent || log.front().parent==~quint64(0)))begin=0;
+                if(!log.isEmpty() && (!log.front().parent || log.front().parent==~quint64(0)
+                    || (packet->data[i]->coatBase && !std::signbit(log.front().coreRadius))))begin=0;
             }
             slotUse[size_t(next)]=useClock;
             const auto previous=slotIds[size_t(next)];if(previous)cache.remove(previous);
@@ -933,8 +1105,13 @@ private:
             if(version && versionSlots.value(version,-1)==next)versionSlots.remove(version);
             version=packet->data[i]->displayVersion;
             if(version)versionSlots.insert(version,next);
+            auto &oldSequence=slotCoats[size_t(next)];
+            if(oldSequence && coatSlots.value(oldSequence,-1)==next)coatSlots.remove(oldSequence);
+            oldSequence=0;
+            ledgerValid[size_t(next)]=false;
             if(begin>=0){
                 if(log.back().ink[3]<0.f){
+                    ledgerValid[size_t(next)]=log.back().shape[2]<0.f;
                     pressure.push_back({i,next,begin,continued});
                     continue;
                 }
@@ -955,7 +1132,11 @@ private:
                 continue;
             }
             if(packet->data[i]->plane){
-                planes.emplace_back(i,next);
+                if(sequence){
+                    oldSequence=sequence;
+                    coatSlots.insert(sequence,next);
+                }
+                planes.push_back({i,next,resumeCoat});
                 staging[frame].append(packet->data[i]);
                 continue;
             }
@@ -973,43 +1154,91 @@ private:
             std::vector<InkInstance> quads;
             // Snapshot only the dirty slots on-device. Each fragment integrates
             // all pending dabs in order, with no host readback between dabs.
-            for(size_t start=0;start<pressure.size();start+=64){
+            // One immutable brush material per batch. Hold its lease so that
+            // pointer identity cannot be recycled while the textures are cached.
+            for(size_t start=0,end=0;start<pressure.size();start=end){
+                const auto &source=packet->data[pressure[start].index];
+                const auto &mat=source->material;
+                for(end=start;end<std::min(start+64,pressure.size());++end){
+                    const auto &m=packet->data[pressure[end].index]->material;
+                    if(!sameInkResources(m,mat))break;
+                }
                 quads.clear();
                 auto *updates=rhi->nextResourceUpdateBatch();
+                QRhiShaderResourceBindings *native=nullptr;
+#ifdef Q_OS_WIN
+                native=sharedInk(source,frame,bytes);
+#endif
+                const bool hasTexture=mat.mask || mat.paper;
+                if(hasTexture && !native){
+                    const auto prev=boundMaterial?boundMaterial->material:InkMaterial{};
+                    auto uploadResource=[&](QRhiTexture *dest,const void *raw,int w,int h,int stride){
+                        QByteArray data(static_cast<const char*>(raw),w*h*stride);
+                        QRhiTextureSubresourceUploadDescription sub(data);
+                        sub.setSourceSize({w,h});
+                        updates->uploadTexture(dest,QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,sub)}));
+                        bytes+=data.size();
+                    };
+                    if(mat.mask && (prev.mask!=mat.mask || prev.width!=mat.width || prev.height!=mat.height))
+                        uploadResource(tipMask.get(),mat.mask,mat.width,mat.height,1);
+                    if(mat.paper && (prev.paper!=mat.paper || prev.periodX!=mat.periodX || prev.periodY!=mat.periodY))
+                        uploadResource(tipPaper.get(),mat.paper,mat.periodX,mat.periodY,4);
+                    boundMaterial=source;
+                }
                 std::vector<std::array<float,8>> commands;
                 const float dx=128.f/extent.width(),dy=-128.f/extent.height();
-                for(size_t j=start;j<std::min(start+64,pressure.size());++j){
+                for(size_t j=start;j<end;++j){
                     const auto [index,slot,first,resume]=pressure[j];
                     const auto &log=packet->data[index]->dabs;
                     const bool overlay=log.back().shape[2]<0.f;
-                    const int startDab=overlay?0:first;
+                    const int startDab=first;
+                    const bool carry=overlay && resume && std::signbit(log[first].coreRadius);
                     const int x=int(j-start)%8*64,y=int(j-start)/8*64;
-                    if(resume){
+                    const bool restoreBase=!resume && packet->data[index]->coatBase;
+                    if(restoreBase){
+                        auto raw=QByteArray::fromRawData(reinterpret_cast<const char*>(packet->data[index]->coatBase),65536);
+                        QRhiTextureSubresourceUploadDescription base(raw);
+                        base.setDestinationTopLeft({x,y});base.setSourceSize({64,64});
+                        updates->uploadTexture(previousInk.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,base)}));
+                        staging[frame].append(packet->data[index]);
+                        bytes+=65536;
+                    }else if(resume){
                         QRhiTextureCopyDescription copy;
                         copy.setSourceTopLeft({slot%columns*64,slot/columns*64});
                         copy.setDestinationTopLeft({x,y});copy.setPixelSize({64,64});
                         updates->copyTexture(previousInk.get(),atlas.get(),copy);
+                        if(carry)updates->copyTexture(inkCoverage.get(),inkLedger.get(),copy);
                         ++counters->pressureContinued;
                     }
                     InkInstance q{{-1.f+dx*(slot%columns),1.f+dy*(slot/columns),dx,dy},
-                        {float(x),float(y),-2.f,float(resume)},{},
-                        {float(commands.size()),float(log.size()-startDab),float(first),float(overlay)}};
+                        {float(x),float(y),-2.f,(resume||restoreBase)?1.f:(log.front().parent?0.f:-1.f)},{},
+                        {float(commands.size()),float(log.size()-startDab),float(carry),hasTexture?2.f:float(overlay)}};
+                    if(hasTexture){
+                        const auto &tile=packet->tiles[index];
+                        commands.push_back({float(mat.width),float(mat.height),float(mat.periodX),float(mat.periodY),
+                            float(tile.tile_x)*64.f,float(tile.tile_y)*64.f,packet->data[index]->material.depth,0.f});
+                        ++counters->materialTiles;
+                    }
                     std::copy_n(log.back().ink,3,q.pigment);
+                    q.pigment[3]=log.back().opacity;
                     quads.push_back(q);
                     for(int k=startDab;k<log.size();++k){
                         const auto &d=log[k];
                         commands.push_back({d.shape[0],d.shape[1],std::abs(d.shape[2]),d.shape[3],
-                            d.bounds[0]+128*d.bounds[2],d.bounds[1]+128*d.bounds[3],-d.ink[3],0});
+                            d.bounds[0]+128*d.bounds[2],d.bounds[1]+128*d.bounds[3],-d.ink[3],std::abs(d.coreRadius)});
+                        if(hasTexture)commands.push_back({d.tip[0],d.tip[1],d.tip[2],d.tip[3],0,0,0,0});
                     }
                 }
                 const int rows=int((commands.size()+511)/512);
-                commands.resize(rows*512);
-                QByteArray data(reinterpret_cast<const char*>(commands.data()),rows*1024*16);
+                // Only a multi-row upload needs padding to the shader's row stride.
+                const int width=rows==1?int(commands.size())*2:1024;
+                commands.resize(rows*width/2);
+                QByteArray data(reinterpret_cast<const char*>(commands.data()),rows*width*16);
                 QRhiTextureSubresourceUploadDescription upload(data);
-                upload.setSourceSize({1024,rows});
+                upload.setSourceSize({width,rows});
                 updates->uploadTexture(pressureDabs.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,upload)}));
                 cb->resourceUpdate(updates);
-                drawInk(cb,quads,0);
+                drawInk(cb,quads,0,native);
                 bytes+=data.size()+quads.size()*sizeof(InkInstance);
             }
             counters->pressureTiles.fetch_add(pressure.size());
@@ -1017,16 +1246,32 @@ private:
                 auto *updates=rhi->nextResourceUpdateBatch();
                 quads.clear();
                 for(size_t j=start;j<std::min(planes.size(),start+64);++j){
-                    const auto [index,slot]=planes[j];
+                    const auto [index,slot,resume]=planes[j];
                     const auto &src=*packet->data[index];
                     const int x=int(j%8)*64,y=int(j%64/8)*64;
+                    if(src.coatBase){
+                        if(resume){
+                            QRhiTextureCopyDescription copy;
+                            copy.setSourceTopLeft({slot%columns*64,slot/columns*64});
+                            copy.setDestinationTopLeft({x,y});copy.setPixelSize({64,64});
+                            updates->copyTexture(previousInk.get(),atlas.get(),copy);
+                            updates->copyTexture(previousCoat.get(),inkLedger.get(),copy);
+                            ++counters->coatContinued;
+                        }else{
+                            auto raw=QByteArray::fromRawData(reinterpret_cast<const char*>(src.coatBase),65536);
+                            QRhiTextureSubresourceUploadDescription base(raw);
+                            base.setDestinationTopLeft({x,y});base.setSourceSize({64,64});
+                            updates->uploadTexture(previousInk.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,base)}));
+                            bytes+=65536;
+                        }
+                    }
                     auto bytesView=QByteArray::fromRawData(reinterpret_cast<const char*>(src.plane),16384);
                     QRhiTextureSubresourceUploadDescription upload(bytesView);
                     upload.setDestinationTopLeft({x,y});upload.setSourceSize({64,64});
                     updates->uploadTexture(inkCoverage.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,upload)}));
                     const float dx=128.f/extent.width(),dy=-128.f/extent.height();
                     InkInstance q{{-1.f+dx*(slot%columns),1.f+dy*(slot/columns),dx,dy},
-                        {float(x),float(y),-1.f,src.pigment[4]},{},{0,0,64,64}};
+                        {float(x),float(y),-1.f,src.pigment[4]},{},{float(resume),0,64,64}};
                     std::copy_n(src.pigment,4,q.pigment);
                     quads.push_back(q);
                 }
@@ -1221,6 +1466,9 @@ private:
         pageSourcesReady=false;
         const int frameSlot=rhi->currentFrameSlot();
         if(frameSlot<0 || frameSlot>=8)return;
+#ifdef Q_OS_WIN
+        frameInk[size_t(frameSlot)].reset();
+#endif
         retiredPasses[size_t(frameSlot)].clear();retiredMaps[size_t(frameSlot)].clear();
         quint64 composedArea=0,composedWork=0,displayArea=0;
         const QRect damage=changed;
@@ -1370,10 +1618,20 @@ private:
     std::array<std::vector<std::vector<PageMap>>,8> retiredMaps;
     std::unique_ptr<QRhiSampler> sampler;
     std::unique_ptr<QRhiTexture> atlas,axisX,axisY,adjustmentLut,selectionTexture;
+    std::unique_ptr<QRhiTexture> inkLedger;
+    std::vector<bool> ledgerValid;
+    QHash<quint64,int> coatSlots;
+    std::vector<quint64> slotCoats;
+    std::unique_ptr<QRhiTexture> previousCoat;
     std::unique_ptr<QRhiRenderPassDescriptor> inkPass;
     std::unique_ptr<QRhiTextureRenderTarget> inkTarget;
     std::unique_ptr<QRhiTexture> inkCoverage;
-    std::unique_ptr<QRhiTexture> previousInk,pressureDabs;
+    std::unique_ptr<QRhiTexture> previousInk,pressureDabs,tipMask,tipPaper;
+#ifdef Q_OS_WIN
+    std::array<std::shared_ptr<InkViews>,8> frameInk;
+    std::shared_ptr<InkViews> lastInk;
+#endif
+    std::shared_ptr<const CompositionTileData> boundMaterial;
     std::unique_ptr<QRhiShaderResourceBindings> inkBindings;
     std::unique_ptr<QRhiBuffer> inkVertices;
     std::array<std::unique_ptr<QRhiGraphicsPipeline>,2> inkPipelines;

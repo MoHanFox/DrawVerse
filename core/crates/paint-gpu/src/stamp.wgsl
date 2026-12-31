@@ -90,6 +90,12 @@ fn paired(a:f32,pos:vec2<u32>)->f32 {
 fn source_pixel(slot:u32, offset:u32, pos:vec2<u32>)->vec4<f32>{
     if slot==0xfffffffeu {return vec4(1.0);}
     if slot==0xffffffffu {return vec4(select(0.0,1.0,all(pos<g.white)));}
+    // A scalar source restored into an RGBA slot carries its opaque
+    // pigment after the 4096 alpha values. Decode only the sampled pixels.
+    if (slot & 0x80000000u)!=0u {
+        let base=(slot & 0x7fffffffu)*4096u;
+        return original[base+1024u]*original[base+(offset>>2u)][offset&3u];
+    }
     let i=slot*4096u+offset;
     if (g.mode & 4u)!=0u {return vec4(original[i>>2u][i&3u]);}
     return original[i];
@@ -214,7 +220,17 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>) {
             }
         }
     }
-    if (g.mode & 4u)!=0u {
+    // Deferred pages compare against their base at commit. No workgroup
+    // atomics or redundant pigment export on the interactive path.
+    if (g.mode & 256u)!=0u {
+        if capped {pressure_out[g.count*4096u+idx]=a;}
+        else if compact {pressure_out[idx]=color.a;}
+        else {result[idx]=color;}
+        if (g.mode & 512u)==0u {return;}
+        // A later dab can leave previous coverage untouched. Compare final
+        // alpha against the original paper, never against the previous dab.
+        changes = select(0u, 1u, color.a != select(0.0, 1.0, (g.mode & 1u)!=0u));
+    } else if (g.mode & 4u)!=0u {
         pressure_out[idx]=color.a;
         if capped {pressure_out[g.count*4096u+idx]=a;}
     } else {

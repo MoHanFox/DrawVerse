@@ -1667,7 +1667,8 @@ bool PaintCoreClient::submit(int type, const InputSample &sample, quint64 id, co
     if (type == New || type == NewWhite) {
         command.width = static_cast<uint32_t>(id);
         command.height = static_cast<uint32_t>(amount);
-        if(m_initialDpi!=72) {
+        if(m_initialDpi!=72 || m_initialBits!=32) {
+            command.reserved[1]=static_cast<uint32_t>(m_initialBits);
             command.kind=PAINT_COMMAND_NEW_CANVAS;
             command.visible=type==NewWhite;
             command.reserved[0]=static_cast<uint32_t>(m_initialDpi);
@@ -1716,7 +1717,7 @@ bool PaintCoreClient::submit(int type, const InputSample &sample, quint64 id, co
     if(type==Properties || type==Begin || type==End)observeInteractiveEdit();
     if(type==Undo || type==Redo)observeInteractiveEdit(sequence);
     if(type==End && m_strokeColor.isValid())m_pendingStrokeColors.insert(sequence,m_strokeColor);
-    if (type == New || type == NewWhite) { m_initialDpi=72; m_pendingNew = sequence; m_ready = false; emit stateChanged(); }
+    if (type == New || type == NewWhite) { m_initialDpi=72; m_initialBits=32; m_pendingNew = sequence; m_ready = false; emit stateChanged(); }
     if(type==Select) { m_pendingLayer=sequence; emit stateChanged(); }
     if (type == End || type == Undo || type == Redo || type == Add || type == Remove || type == Properties || type == AddMask) {
         // Accepted edits must protect against an immediate New/Open/Close before
@@ -1966,20 +1967,27 @@ static QRectF partBounds(const CompositionPacket &packet,int index){
         if(bounds.contains(rect))continue;
         if(packet.data[i]->bytes.isEmpty()){
             if(const auto *a=packet.data[i]->plane){
-                if(packet.data[i]->pigment[4]>0)bounds|=rect;
+                if(const auto *base=packet.data[i]->coatBase){
+                    for(int j=0;j<4096;++j){
+                        const float alpha=base[4*j+3];
+                        if(packet.data[i]->pigment[4]<-1.5f ? alpha*a[j]>0 : alpha>0 || a[j]>0)
+                            bounds|=QRect(rect.x()+j%64,rect.y()+j/64,1,1);
+                    }
+                }else if(packet.data[i]->pigment[4]>0)bounds|=rect;
                 else for(int j=0;j<4096;++j)if(a[j]*packet.data[i]->pigment[3]>0)
                     bounds|=QRect(rect.x()+j%64,rect.y()+j/64,1,1);
                 continue;
             }
             const auto &dabs=packet.data[i]->dabs;
-            if(dabs.first().parent==~quint64(0)){bounds|=rect;continue;}
+            if(packet.data[i]->coatBase || dabs.first().parent==~quint64(0)){bounds|=rect;continue;}
             // An opaque source-over dab can add coverage but never remove it.
             for(const auto &d:dabs){
                 if(d.shape[3]<=0)continue;
                 for(int y=int(d.bounds[1]);y<int(d.bounds[3]);++y){
                     for(int x=int(d.bounds[0]);x<int(d.bounds[2]);++x){
                         const float dx=x+.5f-d.shape[0],dy=y+.5f-d.shape[1];
-                        float g=1.f-(dx*dx+dy*dy)*d.shape[2];
+                        const float r=std::max(0.f,std::sqrt(dx*dx+dy*dy)-std::abs(d.coreRadius));
+                        float g=std::max(0.f,1.f-r*r*std::abs(d.shape[2]));
                         for(int k=0;k<6;++k)g*=g;
                         if(g*d.shape[3]>0)bounds|=QRect(rect.x()+x,rect.y()+y,1,1);
                     }

@@ -40,7 +40,7 @@ Rectangle {
             glyph:PaintClient.marqueeShape===2?"ellipseSelection":"rectangleSelection"
             checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && (PaintClient.selectionTool===1||PaintClient.selectionTool===2)
             onClicked:{PaintClient.activateMarquee();root.focusCanvas()}
-            tooltip:"选框工具 · 右键切换矩形/椭圆"
+            tooltip:Theme.t("选框工具 · 右键切换矩形/椭圆")
             hasVariants:true
             function openVariants() {
                 variants.toolTitle=Theme.t("选框工具")
@@ -61,7 +61,7 @@ Rectangle {
             id:lassoButton;objectName:"lassoTool";width:26;height:26
             glyph:PaintClient.lassoShape===4?"polygonSelection":"lassoSelection"
             checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && (PaintClient.selectionTool===3||PaintClient.selectionTool===4);hasVariants:true
-            onClicked:{PaintClient.activateLasso();root.focusCanvas()} tooltip:Theme.t("套索工具 ") + ShortcutSettings.bindings.lasso + " · 切换子类 " + ShortcutSettings.bindings.cycleLasso + Theme.t(" / 右键")
+            onClicked:{PaintClient.activateLasso();root.focusCanvas()} tooltip:Theme.t("套索工具 ") + ShortcutSettings.bindings.lasso + Theme.t(" · 切换子类 ") + ShortcutSettings.bindings.cycleLasso + Theme.t(" / 右键")
             function openVariants() {
                 lassoVariants.toolTitle=Theme.t("套索工具")
                 lassoVariants.entries=[
@@ -87,7 +87,7 @@ Rectangle {
             checked:!!root.lettering && root.lettering.active
             onClicked:{root.canvasView.Window.window.requestActivate();root.lettering.activate()}
             tooltip:Theme.t("文字工具 ")+ShortcutSettings.bindings.textTool}
-        IconButton {objectName:"eyedropperTool";width:26;height:26;glyph:"eyedropper";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && PaintClient.eyedropperTool;onClicked:{PaintClient.activateEyedropper();root.focusCanvas()} tooltip:"吸色 I · Alt 临时吸色"}
+        IconButton {objectName:"eyedropperTool";width:26;height:26;glyph:"eyedropper";checkable:true;enabled:!PaintClient.liquifyActive;checked:!PaintClient.liquifyActive && PaintClient.eyedropperTool;onClicked:{PaintClient.activateEyedropper();root.focusCanvas()} tooltip:Theme.t("吸色 I · Alt 临时吸色")}
         Rectangle {width:24;height:1;color:Theme.toolDivider;anchors.horizontalCenter:parent.horizontalCenter}
         IconButton {objectName:"undoTool";width:26;height:26;glyph:"undo";enabled:root.resizeEditor?root.resizeEditor.canUndo:!PaintClient.liquifyActive && PaintClient.undoDepth>0 && !PaintClient.drawing;onClicked:if(root.resizeEditor)root.resizeEditor.undo();else PaintClient.undo();tooltip:Theme.t("撤销 ") + ShortcutSettings.bindings.undo}
         IconButton {objectName:"redoTool";width:26;height:26;glyph:"redo";enabled:root.resizeEditor?root.resizeEditor.canRedo:!PaintClient.liquifyActive && PaintClient.redoDepth>0 && !PaintClient.drawing;onClicked:if(root.resizeEditor)root.resizeEditor.redo();else PaintClient.redo();tooltip:Theme.t("重做 ") + ShortcutSettings.bindings.redo}

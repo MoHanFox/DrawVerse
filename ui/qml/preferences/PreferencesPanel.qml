@@ -161,22 +161,22 @@ SettingsDialog {
                                 currentIndex: -1
                                 onModelChanged: Qt.callLater(root.syncComputeSelection)
                                 onCountChanged: Qt.callLater(root.syncComputeSelection)
-                                displayText: currentIndex >= 0 ? currentText : (count === 0 ? "正在读取计算硬件…" : "已保存的设备暂不可用")
+                                displayText: currentIndex >= 0 ? currentText : (count === 0 ? Theme.t("正在读取计算硬件…") : Theme.t("已保存的设备暂不可用"))
                                 onActivated: root.selectedComputeDevice = currentValue
                             }
                             Note {
                                 objectName: "computeStatus"
-                                text: Theme.t("当前使用 ") + PaintClient.computeStatus + "\n用于液化计算、画布及图层渲染与合成。保存后在各文档空闲时生效，无需重启。"
+                                text: Theme.t("当前使用 ") + PaintClient.computeStatus + Theme.t("\n用于液化计算、画布及图层渲染与合成。保存后在各文档空闲时生效，无需重启。")
                             }
                             Rule {}
                             Heading { text: Theme.t("渲染内存") }
                             Amount { id: renderMemory; label: Theme.t("内存预算"); unit: "MiB"; from: 512; to: 1048576; stepSize: 256 }
                             Amount { id: renderGpu; label: Theme.t("显存预算"); unit: "MiB"; from: 0; to: 1048576; stepSize: 128 }
-                            Note { text: "显存设为 0 时自动分配。内存预算在下次启动时生效。" }
+                            Note { text: Theme.t("显存设为 0 时自动分配。内存预算在下次启动时生效。") }
                             Rule {}
                             Heading { text: Theme.t("任务反馈") }
                             Amount { id: taskProgressDelay; objectName: "taskProgressDelay"; label: Theme.t("显示进度的延迟"); unit: Theme.t("毫秒"); from: 0; to: 10000; stepSize: 100 }
-                            Note { text: "任务耗时超过此值才显示进度。设为 0 可立即显示。" }
+                            Note { text: Theme.t("任务耗时超过此值才显示进度。设为 0 可立即显示。") }
                         }
                         ColumnLayout {
                             visible: root.section === 4
@@ -198,23 +198,23 @@ SettingsDialog {
                                 SettingsButton { text: Theme.t("选择目录…"); enabled: !PaintClient.storageBusy; onClicked: folder.open() }
                             }
                             Note {
-                                text: PaintClient.storageBusy ? "正在检查暂存盘…" : PaintClient.storageMessage ||
-                                      (PaintClient.storageInfo.availableGiB === undefined ? "暂存设置在下次启动时生效。"
-                                       : Theme.t("当前磁盘可用 ") + Number(PaintClient.storageInfo.availableGiB).toFixed(2) + " GiB，已清理 " + Number(PaintClient.storageInfo.removedRuns || 0) + Theme.t(" 个残留目录。"))
+                                text: PaintClient.storageBusy ? Theme.t("正在检查暂存盘…") : PaintClient.storageMessage ||
+                                      (PaintClient.storageInfo.availableGiB === undefined ? Theme.t("暂存设置在下次启动时生效。")
+                                       : Theme.t("当前磁盘可用 ") + Number(PaintClient.storageInfo.availableGiB).toFixed(2) + Theme.t(" GiB，已清理 ") + Number(PaintClient.storageInfo.removedRuns || 0) + Theme.t(" 个残留目录。"))
                             }
                             Rule {}
                             Heading { text: Theme.t("缓存与空间") }
                             Amount { id: storageMemory; objectName: "storageMemory"; label: Theme.t("图块缓存"); unit: "MiB"; from: 64; to: 1048576; stepSize: 256; enabled: !PaintClient.storageBusy }
-                            Amount { id: storageScratch; objectName: "storageScratch"; label: "单文档瓦片暂存上限"; unit: "GiB"; from: 1; to: 64; enabled: !PaintClient.storageBusy }
+                            Amount { id: storageScratch; objectName: "storageScratch"; label: Theme.t("单文档瓦片暂存上限"); unit: "GiB"; from: 1; to: 64; enabled: !PaintClient.storageBusy }
                             Amount { id: storageReserve; objectName: "storageReserve"; label: Theme.t("预留磁盘空间"); unit: "MiB"; from: 0; to: 16384; stepSize: 256; enabled: !PaintClient.storageBusy }
-                            Note { text: "暂存目录和缓存设置保存后，下次启动生效。" }
+                            Note { text: Theme.t("暂存目录和缓存设置保存后，下次启动生效。") }
                         }
                         ColumnLayout {
                             visible: root.section === 1
                             Layout.fillWidth: true; spacing: 12
                             Heading { text: Theme.t("撤销与重做") }
                             Amount { id: historyLimit; objectName: "historyLimit"; label: Theme.t("历史记录上限"); unit: Theme.t("步"); from: 60; to: 1000; stepSize: 10; enabled: !PaintClient.drawing }
-                            Note { text: "应用后会裁剪已打开文档中超出上限的最早记录。裁剪后的边界不再显示为“初始状态”。" }
+                            Note { text: Theme.t("应用后会裁剪已打开文档中超出上限的最早记录。裁剪后的边界不再显示为“初始状态”。") }
                             SettingsButton {
                                 text: Theme.t("立即应用上限"); enabled: !PaintClient.drawing
                                 onClicked: { PaintClient.historyLimit = historyLimit.value; PaintClient.applyHistoryLimit() }
@@ -223,7 +223,7 @@ SettingsDialog {
                         ColumnLayout {
                             visible: root.section === 2
                             Layout.fillWidth: true; spacing: 12
-                            Heading { text: "语言 / Language" }
+                            Heading { text: Theme.t("语言 / Language") }
                             Option {
                                 objectName:"interfaceLanguage"
                                 model:["简体中文","English"]
@@ -316,24 +316,24 @@ SettingsDialog {
                             Option {
                                 objectName: "tabletInputApi"
                                 readonly property var modes: ["auto", "windows-ink", "wintab"]
-                                model: ["自动（优先 WinTab）", "Windows Ink", "WinTab"]
+                                model: [Theme.t("自动（优先 WinTab）"), "Windows Ink", "WinTab"]
                                 currentIndex: Math.max(0, modes.indexOf(PaintClient.tabletInputMode))
                                 onActivated: PaintClient.tabletInputMode = modes[currentIndex]
                             }
                             Note {
                                 objectName: "tabletInputStatus"
-                                text: Theme.t("当前输入 ") + PaintClient.tabletInputBackend + "。更改后重启生效。自动模式在 WinTab 驱动不可用时使用 Windows Ink。"
+                                text: Theme.t("当前输入 ") + PaintClient.tabletInputBackend + Theme.t("。更改后重启生效。自动模式在 WinTab 驱动不可用时使用 Windows Ink。")
                             }
                             Rule {}
-                            Heading { text: "画笔、橡皮与涂抹" }
+                            Heading { text: Theme.t("画笔、橡皮与涂抹") }
                             Option {
                                 objectName: "brushToolIsolation"
-                                model: [Theme.t("共用笔刷参数"), "仅独立设置大小、不透明度和流量", "各自独立设置全部参数"]
+                                model: [Theme.t("共用笔刷参数"), Theme.t("仅独立设置大小、不透明度和流量"), Theme.t("各自独立设置全部参数")]
                                 currentIndex: PaintClient.brushLibrary.toolIsolation
                                 enabled: !PaintClient.drawing && PaintClient.brushLibraryReady
                                 onActivated: PaintClient.brushLibrary.toolIsolation = currentIndex
                             }
-                            Note { text: "切换时用当前参数初始化三个工具。每个工具始终记住自己的笔刷，名称、分组和资源库共用。" }
+                            Note { text: Theme.t("切换时用当前参数初始化三个工具。每个工具始终记住自己的笔刷，名称、分组和资源库共用。") }
                         }
                     }
                 }
@@ -346,7 +346,7 @@ SettingsDialog {
             Note {
                 visible: root.section !== 5
                 text: PaintClient.storageBusy || PaintClient.computeBusy ? Theme.t("正在处理设置…")
-                    : PaintClient.storageMessage || (root.section === 2 || root.section === 3 ? "本页更改自动保存" : "保存设置会应用所有页面的更改")
+                    : PaintClient.storageMessage || (root.section === 2 || root.section === 3 ? Theme.t("本页更改自动保存") : Theme.t("保存设置会应用所有页面的更改"))
             }
             Item { visible: root.section === 5; Layout.fillWidth: true }
             SettingsButton { horizontalPadding: 17; text: Theme.t("关闭"); onClicked: root.close() }

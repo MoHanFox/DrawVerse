@@ -265,10 +265,26 @@ impl Document {
         let layer = self
             .layer(stroke.layer)
             .ok_or(Error::LayerNotFound(stroke.layer))?;
+        let settings = carrier.settings();
+        let mut weights = Vec::new();
+        if wet.secondary.is_none() && !wet.all_layers && !layer.mask && geometry.diameter >= 256.
+            && !stroke.first_dab && self.compute.stamp_supported() && layer.appearance.offset_x == 0
+            && layer.appearance.offset_y == 0 && settings.wetness() > 0.
+            && (settings.pickup() > 0. || settings.mix() > 0.) {
+            if let Some(dab) = self.device_wet_mix(layer, carrier, geometry, &mut |x,y| {
+                let weight = coverage(x,y)?;
+                weights.push(weight);
+                Ok(weight)
+            })? { return Ok(dab); }
+        }
+        let mut weights = weights.into_iter();
         let mut cached_coord = None;
         let mut cached_pixels = None;
         carrier.prepare_dab(geometry, |x, y| {
-            let weight = coverage(x, y)?;
+            let weight = match weights.next() {
+                Some(value) => value,
+                None => coverage(x, y)?,
+            };
             if weight == 0. {
                 return Ok(WetSample {
                     color: Pixel::TRANSPARENT,
@@ -399,3 +415,103 @@ mod dual_tests;
 #[cfg(test)]
 #[path = "tests/document_wet_tests.rs"]
 mod tests;
+
+impl Document {
+    // Keep double precision document coordinates on the host. The device gathers
+    // resident samples and performs ordered bilinear pickup, mixing and deposit.
+    fn device_wet_mix(&self, layer: &Layer, carrier:&WetCarrier, geometry:crate::WetDabGeometry,
+        weight:&mut impl FnMut(f64,f64)->Result<f32>) -> Result<Option<WetDab>> {
+        let edge=carrier.edge();
+        let mut taps=vec![(0u64,0u32);edge*edge*4];
+        let mut sources=vec![None; taps.len()];
+        let mut weights=Vec::with_capacity(edge*edge);
+        let (s,c)=f64::from(geometry.angle).to_radians().sin_cos();
+        let settings=carrier.settings();
+        let decay=carrier.decay(geometry)?;
+        for row in 0..edge {
+            for col in 0..edge {
+                let x=((col as f64+0.5)/edge as f64-0.5)*f64::from(geometry.diameter);
+                let y=((row as f64+0.5)/edge as f64-0.5)*f64::from(geometry.diameter)*f64::from(geometry.roundness);
+                let px=geometry.x+x*c-y*s;
+                let py=geometry.y+x*s+y*c;
+                let w=weight(px,py)?;
+                if !(0. ..=1.).contains(&w) {return Err(Error::InvalidArgument("wet pickup weight"));}
+                let ix=(px-0.5).floor() as i64;
+                let iy=(py-0.5).floor() as i64;
+                let fx=(px-0.5-ix as f64) as f32;
+                let fy=(py-0.5-iy as f64) as f32;
+                weights.push([fx,fy,w*settings.wetness(),decay]);
+                if w==0. { continue; }
+                for dy in 0..=i64::from(fy!=0.) { for dx in 0..=i64::from(fx!=0.) {
+                    let (x,y)=(ix+dx,iy+dy);
+                    if x<0 || y<0 || x>=self.width as i64 || y>=self.height as i64 {continue;}
+                    let coord=TileCoord::from_signed((x/64) as i32,(y/64) as i32);
+                    let i=(row*edge+col)*4+(dy*2+dx) as usize;
+                    if let Some(t)=layer.tiles.get(&coord) {
+                        taps[i]=(t.id,((y%64)*64+x%64) as u32);
+                        sources[i]=Some(t);
+                    } else if layer.default_pixel(x,y)==Pixel::WHITE {taps[i].1=1;}
+                }}
+            }
+        }
+        let initial=carrier.initial_ink();
+        let input=paint_ops::WetMixInput{prior:carrier.device.as_ref(),initial:&initial,taps:&taps,
+            weights:&weights,settings:[settings.pickup(),settings.mix(),settings.deposit(),0.]};
+        let handle=self.compute.wet_mix(input,&|i|{
+            Some(sources[i]?.try_pixels().ok()?[taps[i].1 as usize].components())
+        });
+        Ok(handle.map(|h|carrier.device_dab(geometry,h)))
+    }
+}
+
+impl Document {
+    pub(super) fn paint_wet_tiles(&mut self, before:&mut BTreeMap<TileCoord, Option<Arc<Tile>>>,
+        coverage:&mut BTreeMap<TileCoord, Arc<Tile>>, index:usize, stamp:&paint_ops::Stamp<'_>,
+        dab:&WetDab, radius:f64, roundness:f32) -> Result<Option<bool>> {
+        let [x0,y0,x1,y1]=stamp.bounds;
+        let count=((x1.div_ceil(64)-x0/64)*(y1.div_ceil(64)-y0/64)) as usize;
+        if count>4096 || count*4>self.options.max_resident_tiles || count==0 {return Ok(None);}
+        let layer=&self.layers[index];
+        let mut tiles=Vec::with_capacity(count);
+        let mut sources=Vec::with_capacity(count);
+        for ty in y0/64..y1.div_ceil(64) {
+            for tx in x0/64..x1.div_ceil(64) {
+                let coord=TileCoord::from_signed(tx as i32,ty as i32);
+                let now=layer.tiles.get(&coord);
+                let base=before.get(&coord).map_or(now,Option::as_ref);
+                let src=[now,base,coverage.get(&coord)];
+                tiles.push(paint_ops::StampTile{implicit_coat:false,xy:[tx,ty],taps:[0;4],versions:src.map(|v|v.map_or(0,|t|t.id)),
+                    next:[Tile::reserve_id(),Tile::reserve_id()]});
+                sources.push(src);
+            }
+        }
+        let ink:Vec<_>=dab.output().iter().map(|p|p.components()).collect();
+        let grid=paint_ops::WetGrid{resident_tiles:self.options.max_resident_tiles,device:dab.device.as_ref(),ink:&ink,edge:dab.edge() as u32,
+            diameter:[radius as f32*2.,radius as f32*2.*roundness]};
+        let Some(out)=self.compute.wet_stamp(stamp,&grid,&tiles,&|i,k|{
+            Some(sources[i][k]?.try_pixels().ok()?.iter().map(|p|p.components()).collect())
+        }) else {return Ok(None)};
+        if out.len()!=tiles.len(){return Ok(None);}
+        let mut count=self.tile_count();
+        for (tile,(image,ledger)) in tiles.into_iter().zip(out) {
+            let coord=TileCoord::from_signed(tile.xy[0] as i32,tile.xy[1] as i32);
+            if let Some(raw)=ledger {
+                if !coverage.contains_key(&coord) && coverage.len()>=self.options.max_document_tiles {
+                    return Err(Error::ResourceLimit("wet pressure tile limit"));
+                }
+                let t=Arc::new(Tile::pending_rgba(tile.next[1],raw));
+                self.pool.attach(&t)?;
+                coverage.insert(coord,t);
+            }
+            count+=usize::from(!self.layers[index].tiles.contains_key(&coord));
+            if count>self.options.max_document_tiles {return Err(Error::ResourceLimit("wet document tile limit"));}
+            let t=Arc::new(Tile::pending_rgba(tile.next[0],image));
+            self.pool.attach(&t)?;
+            let previous=self.layers[index].tiles.insert(coord,t);
+            before.entry(coord).or_insert(previous);
+            self.dirty_tile(coord);
+            self.pool.trim()?;
+        }
+        Ok(Some(true))
+    }
+}

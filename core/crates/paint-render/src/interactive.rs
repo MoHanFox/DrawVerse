@@ -280,6 +280,7 @@ pub fn render_sampled_preview(
             FramePixels::Srgb(values)
         }
     };
+    snapshot.plan_sampled_rows(&xs[first..end], &ys);
     for (y, sy) in ys.into_iter().enumerate() {
         checkpoint(cancel)?;
         if sy == u32::MAX || first == end {

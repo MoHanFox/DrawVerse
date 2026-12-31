@@ -68,7 +68,12 @@ pub struct Gpu {
     tip_cache: Mutex<tip::Cache>,
     stamps: Mutex<stamp::Cache>,
     sources: Mutex<SourceCache>,
+    wide_pages: bool,
+    discrete: bool,
     submissions: AtomicU64,
+    sync_reads: AtomicU64,
+    mapped_bytes: AtomicU64,
+    map_wait_ns: AtomicU64,
 }
 #[derive(Debug)]
 struct Buffers {
@@ -204,7 +209,12 @@ impl Gpu {
             tip_cache: Mutex::new(tip::Cache::default()),
             stamps: Default::default(),
             sources: Mutex::new(SourceCache::default()),
+            discrete: adapter.adapter.get_info().device_type == wgpu::DeviceType::DiscreteGpu,
+            wide_pages: std::env::var_os("DV_LEGACY_STAMP_PAGES").is_none(),
             submissions: AtomicU64::new(0),
+            sync_reads: AtomicU64::new(0),
+            mapped_bytes: AtomicU64::new(0),
+            map_wait_ns: AtomicU64::new(0),
         })
     }
     pub fn submissions(&self) -> u64 {
@@ -212,9 +222,10 @@ impl Gpu {
     }
 }
 impl Executor for Gpu {
+    fn scalar_stamp_capacity(&self)->usize { if self.wide_pages { stamp::SCALAR_PAGE } else { 512 } }
     fn stamp_supported(&self)->bool { !self.failed.load(Ordering::Acquire) }
     fn stamp(&self,s:&paint_ops::Stamp<'_>,t:&[paint_ops::StampTile],fetch:&dyn Fn(usize,usize)->Option<Vec<Rgba>>)->Option<Vec<paint_ops::StampResult>>{
-        self.run_stamp(s,t,fetch)
+        self.run_stamp(s,t,fetch,None)
     }
     fn raster_tip(&self, grid: paint_ops::TipGrid, texels: &[u8]) -> Option<Arc<Vec<f32>>> {
         self.run_tip(grid, texels)
@@ -357,6 +368,7 @@ impl Gpu {
     }
     fn read_mapped<T>(&self, readback:&wgpu::Buffer,output_size:u64,
         consume: impl FnOnce(&[u8])->Result<T,String>)->Result<T,String>{
+        let started = std::time::Instant::now();
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         readback
             .slice(..output_size)
@@ -385,6 +397,9 @@ impl Gpu {
                 }
             }
         }
+        self.map_wait_ns.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        self.sync_reads.fetch_add(1, Ordering::Relaxed);
+        self.mapped_bytes.fetch_add(output_size, Ordering::Relaxed);
         let mapped = readback.slice(..output_size).get_mapped_range();
         let result = consume(&mapped);
         drop(mapped);
@@ -428,6 +443,14 @@ impl Accelerated {
     pub fn material_uploads(&self) -> u64 {
         self.gpu.as_ref().map_or(0, |gpu| gpu.material_uploads())
     }
+    /// Completed blocking maps, bytes including flags, CPU nanoseconds waiting.
+    pub fn readback_stats(&self) -> (u64,u64,u64) {
+        self.gpu.as_ref().map_or((0,0,0), |g| (
+            g.sync_reads.load(Ordering::Relaxed),
+            g.mapped_bytes.load(Ordering::Relaxed),
+            g.map_wait_ns.load(Ordering::Relaxed),
+        ))
+    }
     pub fn brush_stats(&self)->(u64,u64) {
         self.gpu.as_ref().map_or((0,0),|gpu|gpu.brush_stats())
     }
@@ -444,15 +467,30 @@ impl Accelerated {
     }
 }
 impl Executor for Accelerated {
+    fn wet_stamp(&self, stamp:&paint_ops::Stamp<'_>, grid:&paint_ops::WetGrid<'_>,
+        tiles:&[paint_ops::StampTile], fetch:&dyn Fn(usize,usize)->Option<Vec<Rgba>>)
+        ->Option<Vec<(paint_ops::PendingCoverage,Option<paint_ops::PendingCoverage>)>> {
+        if !self.stamp_supported() { return None; }
+        self.gpu.as_ref()?.run_wet(stamp, grid, tiles, fetch)
+    }
+    fn wet_mix(&self, input:paint_ops::WetMixInput<'_>, fetch:&dyn Fn(usize)->Option<Rgba>) -> Option<paint_ops::WetHandle> {
+        if !self.stamp_supported() { return None; }
+        self.gpu.as_ref()?.mix_wet(input, fetch)
+    }
+
+    fn finish_coverage(&self, stroke_id:u64, ink:Option<&paint_ops::WetHandle>) -> Result<(),String> {
+        self.gpu.as_ref().map_or(Ok(()), |gpu| gpu.finish_snapshots(stroke_id, ink))
+    }
     fn prepare_material(&self, primary: Option<&Arc<[u8]>>, secondary: Option<&Arc<[u8]>>, paper: Option<&Arc<Vec<f32>>>) {
         if let Some(gpu) = self.gpu.as_ref().filter(|_| self.stamp_supported()) {
             gpu.prime_material(primary, secondary, paper);
         }
     }
+    fn scalar_stamp_capacity(&self)->usize { self.gpu.as_ref().map_or(512, |g| g.scalar_stamp_capacity()) }
     fn stamp_supported(&self)->bool { !self.disabled.load(Ordering::Acquire) && self.gpu.as_ref().is_some_and(|g|g.stamp_supported()) }
     fn stamp(&self,s:&paint_ops::Stamp<'_>,t:&[paint_ops::StampTile],fetch:&dyn Fn(usize,usize)->Option<Vec<Rgba>>)->Option<Vec<paint_ops::StampResult>>{
         if !self.stamp_supported(){return None;}
-        self.gpu.as_ref()?.run_stamp(s,t,fetch)
+        self.gpu.as_ref()?.run_stamp(s,t,fetch,self.gpu.as_ref())
     }
     fn raster_tip(&self, grid: paint_ops::TipGrid, texels: &[u8]) -> Option<Arc<Vec<f32>>> {
         if self.disabled.load(Ordering::Acquire) { return None; }

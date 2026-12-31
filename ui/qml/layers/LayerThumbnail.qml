@@ -49,7 +49,7 @@ Rectangle {
         onDoubleClicked:mouse=>{if(mouse.button===Qt.LeftButton && root.node && root.node.filter && root.node.filter.kind!==undefined)root.editFilter();else if(mouse.button===Qt.LeftButton && root.node && root.node.lettering && root.node.lettering.body)root.editType();else mouse.accepted=false}
         onClicked: mouse => {if(mouse.button===Qt.RightButton)root.contextRequested(mouse.x,mouse.y);else if(!dragging)root.clicked(mouse.modifiers)}
         ToolTip.delay:1000;ToolTip.visible: containsMouse
-        ToolTip.text: (root.node && root.node.mask ? "编辑蒙版 · Shift 点击启用/禁用" : Theme.t("编辑图层内容")) + "\nCtrl 点击载入选区 · 加 Shift 添加 · 加 Alt 减去 · 加两者相交"
+        ToolTip.text: (root.node && root.node.mask ? Theme.t("编辑蒙版 · Shift 点击启用/禁用") : Theme.t("编辑图层内容")) + Theme.t("\nCtrl 点击载入选区 · 加 Shift 添加 · 加 Alt 减去 · 加两者相交")
         hoverEnabled: true
     }
 }

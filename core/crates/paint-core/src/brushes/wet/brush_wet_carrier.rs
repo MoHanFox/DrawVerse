@@ -102,6 +102,7 @@ impl WetDabGeometry {
 }
 #[derive(Clone, Debug)]
 pub struct WetCarrier {
+    pub(crate) device: Option<paint_ops::WetHandle>,
     settings: WetMix,
     edge: usize,
     cells: Arc<[Pixel]>,
@@ -110,6 +111,7 @@ pub struct WetCarrier {
 }
 #[derive(Debug)]
 pub struct WetDab {
+    pub(crate) device: Option<paint_ops::WetHandle>,
     base: Arc<[Pixel]>,
     revision: u64,
     edge: usize,
@@ -125,6 +127,7 @@ impl WetCarrier {
         }
         let edge = (diameter.ceil() as usize).clamp(2, MAX_WET_CARRIER_EDGE);
         Ok(Self {
+            device: None,
             settings,
             edge,
             cells: vec![color.scaled(settings.load); edge * edge].into(),
@@ -188,10 +191,21 @@ impl WetCarrier {
             .checked_add(1)
             .ok_or(Error::ResourceLimit("wet carrier revision exhausted"))
     }
-    pub fn prepare_dab<F>(&self, geometry: WetDabGeometry, mut read: F) -> Result<WetDab>
-    where
-        F: FnMut(f64, f64) -> Result<WetSample>,
-    {
+    pub(crate) fn resolve_device(&mut self) -> Result<()> {
+        if let Some(handle)=&self.device {
+            self.cells=handle.read(false).map_err(Error::Storage)?.into_iter().map(Pixel::from_device).collect::<Vec<_>>().into();
+            self.device=None;
+        }
+        Ok(())
+    }
+    pub(crate) fn initial_ink(&self) -> Vec<paint_ops::Rgba> {
+        self.cells.iter().map(|v| v.components()).collect()
+    }
+    pub(crate) fn device_dab(&self, geometry: WetDabGeometry, handle:paint_ops::WetHandle) -> WetDab {
+        WetDab {device:Some(handle),base:self.cells.clone(),revision:self.revision,
+            edge:self.edge,next:Arc::from([]),output:Box::new([]),constant:None,last:(geometry.x,geometry.y)}
+    }
+    pub(crate) fn decay(&self,geometry:WetDabGeometry)->Result<f32>{
         geometry.validate()?;
         self.next_revision()?;
         let distance = self
@@ -206,6 +220,20 @@ impl WetCarrier {
             (1. - f64::from(self.settings.consumption))
                 .powf(distance / f64::from(geometry.diameter)) as f32
         };
+        Ok(decay)
+    }
+    pub fn prepare_dab<F>(&self, geometry: WetDabGeometry, mut read: F) -> Result<WetDab>
+    where
+        F: FnMut(f64, f64) -> Result<WetSample>,
+    {
+        if self.device.is_some() {
+            let mut host=self.clone();
+            host.resolve_device()?;
+            let mut dab=host.prepare_dab(geometry,read)?;
+            dab.base=self.cells.clone();
+            return Ok(dab);
+        }
+        let decay = self.decay(geometry)?;
         let needs_read =
             self.settings.wetness > 0. && (self.settings.pickup > 0. || self.settings.mix > 0.);
         let mut next = Vec::with_capacity(self.cells.len());
@@ -252,6 +280,7 @@ impl WetCarrier {
             && output.iter().all(|&p| p == first))
         .then_some(first);
         Ok(WetDab {
+            device: None,
             base: self.cells.clone(),
             revision: self.revision,
             edge: self.edge,
@@ -269,6 +298,7 @@ impl WetCarrier {
             return Err(Error::InvalidArgument("stale or foreign wet dab"));
         }
         let revision = self.next_revision()?;
+        self.device = dab.device;
         self.cells = dab.next;
         self.last = Some(dab.last);
         self.revision = revision;
@@ -276,6 +306,13 @@ impl WetCarrier {
     }
 }
 impl WetDab {
+    pub(crate) fn resolve_output(&mut self)->Result<()> {
+        if let Some(handle)=&self.device {
+            self.output=handle.read(true).map_err(Error::Storage)?.into_iter().map(Pixel::from_device).collect();
+        }
+        Ok(())
+    }
+    pub(crate) fn output(&self) -> &[Pixel] { &self.output }
     #[inline]
     pub fn sample(&self, u: f64, v: f64) -> Pixel {
         if let Some(pixel) = self.constant {

@@ -1,7 +1,8 @@
 #include "CompositionPacket.h"
 #include <QElapsedTimer>
 #if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
-extern "C" PaintStatus dv_qt_tile_dabs(PaintCore*,PaintSession*,const PaintCompositionKey*,uint32_t,DisplayDab*,uint32_t*,quint64*,float*,const float**,const void**);
+extern "C" PaintStatus dv_qt_tile_dabs(PaintCore*,PaintSession*,const PaintCompositionKey*,uint32_t,DisplayDab*,uint32_t*,quint64*,float*,const float**,const void**,quint64*,const float**,const void**,InkMaterial*);
+extern "C" void dv_qt_release_material(const void*);
 extern "C" void dv_qt_release_plane(const void*);
 extern "C" PaintStatus dv_qt_ink_preview(PaintCore*,PaintSession*,const PaintCompositionKey*,uint32_t,uint8_t*,uint64_t);
 extern "C" PaintStatus dv_qt_pin_tile(PaintCore*,PaintSession*,const PaintCompositionKey*,uint32_t,const uint8_t**,const void**);
@@ -29,6 +30,8 @@ std::shared_ptr<CompositionTransform> CompositionTransform::allocate(){
 CompositionTileData::~CompositionTileData(){
 #if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
     if(pixelOwner)dv_qt_release_tile(pixelOwner);
+    if(material.owner)dv_qt_release_material(material.owner);
+    if(coatOwner)dv_qt_release_tile(coatOwner);
     if(planeOwner)dv_qt_release_plane(planeOwner);
 #endif
     sourceBytes.fetch_sub(65536);
@@ -229,13 +232,14 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
             if(replay){
                 DisplayDab log[64];uint32_t count=0;
                 const auto result=dv_qt_tile_dabs(core,session,&m_packet->info.key,quint32(index),log,&count,
-                    &mutableData->displayVersion,mutableData->pigment,&mutableData->plane,&mutableData->planeOwner);
+                    &mutableData->displayVersion,mutableData->pigment,&mutableData->plane,&mutableData->planeOwner,
+                    &mutableData->coatSequence,&mutableData->coatBase,&mutableData->coatOwner,&mutableData->material);
                 if(result!=PAINT_OK)return abandon(result);
                 if(count)mutableData->dabs=QVector<DisplayDab>(log,log+count);
             }
             const auto &log=mutableData->dabs;
             // A complete log can rebuild an evicted slot without mapping RGBA.
-            const bool complete=!log.isEmpty() && (!log.first().parent || log.first().parent==~quint64(0));
+            const bool complete=!log.isEmpty() && (!log.first().parent || log.first().parent==~quint64(0) || (mutableData->coatBase && !std::signbit(log.first().coreRadius)));
             if(verify || (!complete && !mutableData->plane)){
                 const uint8_t *pixels=nullptr;
                 const auto status=dv_qt_pin_tile(core,session,&m_packet->info.key,quint32(index),&pixels,&mutableData->pixelOwner);

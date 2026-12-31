@@ -62,7 +62,7 @@ PanelWindow {
     Rectangle {anchors.fill:parent;color:Theme.surface;border.color:Theme.controlEdge}
     Rectangle {
         width:parent.width;height:30;color:Theme.floatingPanelBar
-        Label {x:14;anchors.verticalCenter:parent.verticalCenter;text:"混合设置    "+(dialog.target?dialog.target.name:"");width:parent.width-55;elide:Text.ElideRight;color:Theme.strongText;font.bold:true}
+        Label {x:14;anchors.verticalCenter:parent.verticalCenter;text:Theme.t("混合设置    ")+(dialog.target?dialog.target.name:"");width:parent.width-55;elide:Text.ElideRight;color:Theme.strongText;font.bold:true}
         MouseArea {anchors.fill:parent;anchors.rightMargin:32;onPressed:dialog.startSystemMove()}
         IconButton {anchors.right:parent.right;width:30;height:30;glyph:"close";onClicked:dialog.hide()}
     }
@@ -185,12 +185,12 @@ PanelWindow {
                 onActivated:i=>dialog.setWord(0,(dialog.words[0]&~24)|(i<<3))
             }
         }
-        Flag {text:"将剪贴图层混合成组";bit:32;Layout.leftMargin:83}
+        Flag {text:Theme.t("将剪贴图层混合成组");bit:32;Layout.leftMargin:83}
         Section {text:Theme.t("混合颜色带")}
         RowLayout {
             CompactComboBox {id:channel;model:[Theme.t("灰色"),Theme.t("红"),Theme.t("绿"),Theme.t("蓝")];Layout.preferredWidth:96;currentIndex:0}
             Item {Layout.fillWidth:true}
-            Label {text:"Alt 拆分滑块    双击重置当前色带";color:Theme.muted}
+            Label {text:Theme.t("Alt 拆分滑块    双击重置当前色带");color:Theme.muted}
         }
         Ramp {side:0}
         Ramp {side:1}

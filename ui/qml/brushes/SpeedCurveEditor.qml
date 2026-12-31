@@ -17,8 +17,8 @@ ColumnLayout {
     property var setControl:null
     property var resetControl:null
     property string caption:Theme.t("速度响应曲线")
-    property string curveHelp:"拖动控制点；双击增加控制点。横轴为归一化速度，纵轴为输出比例。"
-    property string minimumHelp:"最低比例与曲线输出组合。"
+    property string curveHelp:Theme.t("拖动控制点；双击增加控制点。横轴为归一化速度，纵轴为输出比例。")
+    property string minimumHelp:Theme.t("最低比例与曲线输出组合。")
     property string prefix:target
     readonly property var points:curve.length>=2?curve:[[0,0],[1,1]]
     readonly property var samples:PaintClient.pressureCurveSamples(points,smooth,nodeModes)
@@ -67,7 +67,7 @@ ColumnLayout {
         onHeightChanged:requestPaint()
         MouseArea {
             objectName:root.prefix+"DragArea";anchors.fill:parent;hoverEnabled:true;preventStealing:true;property bool moving:false
-            ToolTip.delay:1000;ToolTip.visible:containsMouse;ToolTip.text:root.curveHelp+" Ctrl+点击节点切换直线/曲线；圆点为曲线，方点为直线。"
+            ToolTip.delay:1000;ToolTip.visible:containsMouse;ToolTip.text:root.curveHelp+Theme.t(" Ctrl+点击节点切换直线/曲线；圆点为曲线，方点为直线。")
             onPressed:mouse=>{var nearest=-1,distance=100;for(var i=0;i<root.points.length;++i){var dx=mouse.x-graph.px(root.points[i][0]),dy=mouse.y-graph.py(root.points[i][1]);var d=dx*dx+dy*dy;if(d<distance){distance=d;nearest=i}}moving=nearest>=0;if(moving){root.selected=nearest;if(mouse.modifiers & Qt.ControlModifier){root.toggleNode(nearest);moving=false}}}
             onPositionChanged:mouse=>{if(pressed && moving)root.movePoint(root.selected,graph.inputX(mouse.x),graph.inputY(mouse.y))}
             onReleased:moving=false
@@ -77,8 +77,8 @@ ColumnLayout {
     }
     RowLayout {
         Layout.fillWidth:true;spacing:3
-        IconButton {objectName:root.prefix+"Add";glyph:"plus";implicitWidth:22;implicitHeight:20;enabled:root.points.length<17;tooltip:"在选中点后的区间增加控制点";onClicked:root.addMiddle()}
-        IconButton {objectName:root.prefix+"Delete";glyph:"trash";implicitWidth:22;implicitHeight:20;enabled:root.selected>0 && root.selected<root.points.length-1;tooltip:"删除选中的内部控制点";onClicked:root.removePoint()}
+        IconButton {objectName:root.prefix+"Add";glyph:"plus";implicitWidth:22;implicitHeight:20;enabled:root.points.length<17;tooltip:Theme.t("在选中点后的区间增加控制点");onClicked:root.addMiddle()}
+        IconButton {objectName:root.prefix+"Delete";glyph:"trash";implicitWidth:22;implicitHeight:20;enabled:root.selected>0 && root.selected<root.points.length-1;tooltip:Theme.t("删除选中的内部控制点");onClicked:root.removePoint()}
         Button {objectName:root.prefix+"Reset";text:Theme.t("默认");implicitHeight:20;Layout.fillWidth:true;onClicked:{root.resetPressureControl();root.selected=0}}
     }
     RowLayout {

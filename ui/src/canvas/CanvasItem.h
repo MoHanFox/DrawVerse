@@ -105,7 +105,7 @@ public:
 signals:
     void guideOptionsChanged();
     void shapeStart(QPointF point);
-    void shapeMove(QPointF point,bool constrain);
+    void shapeMove(QPointF point,bool constrain,bool proportional);
     void shapeEnd();
     void shapeAbort();
     void guideBegin(QPointF point);

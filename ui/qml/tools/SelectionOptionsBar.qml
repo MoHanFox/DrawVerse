@@ -37,7 +37,7 @@ RowLayout {
     Rectangle {Layout.preferredWidth:1;Layout.preferredHeight:24;color:Theme.line}
     Label {id:featherLabel;text:Theme.t("羽化：");color:Theme.muted;font.pixelSize:10}
     CompactSpinBox {scrubLabel: featherLabel;
-        tooltip:"使选区边缘逐渐过渡，数值为像素半径。";objectName:"selectionFeather"
+        tooltip:Theme.t("使选区边缘逐渐过渡，数值为像素半径。");objectName:"selectionFeather"
         // The inline unit uses the same multilingual font as its label.
         font: featherLabel.font
         from:0;to:1000;editable:true
@@ -50,7 +50,7 @@ RowLayout {
     }
     CompactCheckBox {
         objectName:"selectionAntialias"
-        tooltip:"平滑选区边缘，减少锯齿。"
+        tooltip:Theme.t("平滑选区边缘，减少锯齿。")
         text:Theme.t("消除锯齿");checked:root.client.selectionAntialias
         font.pixelSize:10;padding:0;spacing:6
         onToggled:root.client.selectionAntialias=checked

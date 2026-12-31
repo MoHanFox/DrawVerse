@@ -641,10 +641,38 @@ pub unsafe extern "C" fn dv_qt_ink_preview(
     })
 }
 
+#[cfg(target_endian = "little")]
+type MaterialLease = (Option<Arc<[u8]>>, Option<Arc<Vec<f32>>>);
+/// cbindgen:ignore
+#[cfg(target_endian = "little")]
+#[repr(C)]
+#[derive(Default)]
+pub struct InkMaterial {
+    mask: *const u8,
+    paper: *const f32,
+    owner: *const std::ffi::c_void,
+    image: [u32; 2],
+    period: [u32; 2],
+    depth: f32,
+}
+
 /// # Safety
+/// One outstanding material owner from dv_qt_tile_dabs, released once.
+/// cbindgen:ignore
+#[cfg(target_endian = "little")]
+#[no_mangle]
+pub unsafe extern "C" fn dv_qt_release_material(owner: *const std::ffi::c_void) {
+    if !owner.is_null() {
+        unsafe { drop(Box::from_raw(owner.cast_mut().cast::<MaterialLease>())) };
+    }
+}
+
+/// # Safety
+/// Material points to one writable InkMaterial. Release its owner via dv_qt_release_material.
 /// The destination holds 64 aligned DisplayDab entries. The other outputs
 /// are separate writable slots, with five f32s for pigment and white flag.
-/// Release a non-null plane owner exactly once via dv_qt_release_plane.
+/// Release a non-null plane owner via dv_qt_release_plane and the immutable
+/// base owner via dv_qt_release_tile. Sequence, base and base_owner are writable.
 /// cbindgen:ignore
 #[cfg(target_endian = "little")]
 #[no_mangle]
@@ -652,6 +680,7 @@ pub unsafe extern "C" fn dv_qt_tile_dabs(
     core: *mut PaintCore, handle: *mut PaintSession, expected: *const PaintCompositionKey,
     index: u32, dst: *mut paint_core::DisplayDab, count: *mut u32, version: *mut u64,
     pigment: *mut f32, plane: *mut *const f32, owner: *mut *const std::ffi::c_void,
+    sequence: *mut u64, base: *mut *const f32, base_owner: *mut *const std::ffi::c_void, material: *mut InkMaterial,
 ) -> PaintStatus {
     boundary(|| unsafe {
         runtime::outside_callback()?;
@@ -659,6 +688,10 @@ pub unsafe extern "C" fn dv_qt_tile_dabs(
         pointers::write(version, 0)?;
         pointers::write(plane, std::ptr::null())?;
         pointers::write(owner, std::ptr::null())?;
+        pointers::write(material, InkMaterial::default())?;
+        pointers::write(sequence, 0)?;
+        pointers::write(base, std::ptr::null())?;
+        pointers::write(base_owner, std::ptr::null())?;
         pointers::valid_pointer(pigment)?;
         pointers::valid_pointer(dst)?;
         let key = key(expected)?;
@@ -667,18 +700,55 @@ pub unsafe extern "C" fn dv_qt_tile_dabs(
         let (lease, _) = service.get(key)?;
         let tile = lease.plan.tiles.get(index as usize)
             .ok_or_else(|| ApiError::invalid("tile index"))?;
-        let dabs = tile.display_dabs();
+        let resource = tile.display_material();
+        let lease = resource.and_then(|m| {
+            let mask = match &m.mask { Some(v) => Some(v.upgrade()?), None => None };
+            let paper = match &m.paper { Some(v) => Some(v.upgrade()?), None => None };
+            Some((m, (mask, paper)))
+        });
+        let dabs = if resource.is_none() || lease.is_some() { tile.display_dabs() } else { &[] };
         if dabs.len() > 64 { return Err(ApiError::internal()); }
         let complete = dabs.first().is_some_and(|d| d.parent == 0 || d.parent == u64::MAX);
-        let compact = if complete { None } else { tile.ink_plane() };
+        // A complete replay needs only an optional immutable pre-stroke base.
+        // Never force a GPU snapshot read just to assemble a display packet.
+        let replay_base = if lease.is_some() && dabs.first().is_some_and(|d|d.core_radius.is_sign_positive()) {
+            tile.pending_base()
+        } else { None };
+        // Bounds queries can read exact alpha for textured and erased content
+        // without interpreting a material as a plain Gaussian dab.
+        let compact = if replay_base.is_some() || (complete && resource.is_none() && !dabs.last().is_some_and(|d| d.opacity < 0.)) {
+            None
+        } else { tile.ink_plane() };
+        let coat = if !complete && compact.is_none() { tile.display_coat() } else { None };
         service.publish_read(key, || {
             std::ptr::copy_nonoverlapping(dabs.as_ptr(), dst, dabs.len());
+            if let Some((m, pins)) = lease {
+                *material = InkMaterial {
+                    mask: pins.0.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                    paper: pins.1.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+                    image: m.image, period: m.period, depth: m.depth,
+                    owner: Box::into_raw(Box::new(pins)).cast(),
+                };
+            }
             *count = dabs.len() as u32;
             *version = tile.display_version();
-            if let Some((ink, values, white)) = compact {
+            if let Some(Some(pixels)) = replay_base {
+                *base = pixels.as_ptr().cast();
+                *base_owner = Arc::into_raw(pixels).cast();
+            } else if let Some((ink, values, white)) = compact {
                 if values.len() != 4096 { return Err(ApiError::internal()); }
                 std::ptr::copy_nonoverlapping(ink.components().as_ptr(), pigment, 4);
                 *pigment.add(4) = if white { 1. } else { 0. };
+                *plane = values.as_ptr();
+                *owner = Arc::into_raw(values).cast();
+            } else if let Some((key, ink, values, pixels)) = coat {
+                if values.len() != 4096 || pixels.len() != 4096 { return Err(ApiError::internal()); }
+                *sequence = key;
+                *base = pixels.as_ptr().cast();
+                *base_owner = Arc::into_raw(pixels).cast();
+                let color = ink.map_or([0.; 4], |p| p.components());
+                std::ptr::copy_nonoverlapping(color.as_ptr(), pigment, 4);
+                *pigment.add(4) = if ink.is_some() { -1. } else { -2. };
                 *plane = values.as_ptr();
                 *owner = Arc::into_raw(values).cast();
             }

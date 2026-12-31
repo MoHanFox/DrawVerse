@@ -509,7 +509,7 @@ ApplicationWindow {
             Action { text: Theme.t("打开…"); icon.name: "folder"; shortcut: ShortcutSettings.bindings.open; enabled: !root.canvasAdjusting && root.startupReady && (!root.hasDocuments || PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: openDialog.open() }
             MenuRule {}
             Action { text: Theme.t("保存"); icon.name: "saveFile"; shortcut: ShortcutSettings.bindings.save; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: root.saveCurrent() }
-            Action { text: Theme.t("另存为 DVS 工程文件…"); shortcut: ShortcutSettings.bindings.saveAs; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: saveDialog.open() }
+            Action { text: Theme.t("另存为…"); shortcut: ShortcutSettings.bindings.saveAs; enabled: !root.canvasAdjusting && root.workspaceVisible && (!PaintClient.liquifyActive && !PaintClient.transformActive && PaintClient.ready && !PaintClient.drawing && !PaintClient.fileBusy); onTriggered: saveDialog.open() }
             MenuRule {}
             GlassMenu {
                 title: Theme.t("导出"); cascadeParent: fileMenu
@@ -1196,9 +1196,9 @@ ApplicationWindow {
         onAccepted: { root.pendingOpen=selectedFile; Qt.callLater(()=>root.requestAction("open")) }
     }
     FileDialogs.FileDialog {
-        id: saveDialog; title: Theme.t("保存 DVS 工程文件")
-        fileMode: FileDialogs.FileDialog.SaveFile; defaultSuffix: "dvs"
-        nameFilters: [Theme.t("DVS 工程文件 (*.dvs)")]
+        id: saveDialog; title: Theme.t("保存工程文件")
+        fileMode: FileDialogs.FileDialog.SaveFile; defaultSuffix: selectedNameFilter.index === 1 ? "psd" : "dvs"
+        nameFilters: [Theme.t("DVS 工程文件 (*.dvs)"), Theme.t("PSD 工程文件 (*.psd)")]
         onAccepted: { if (!PaintClient.saveDocument(selectedFile)) {root.savingBeforeAction=false;root.pendingAction="";root.exiting=false} }
         onRejected: { root.savingBeforeAction=false; root.pendingAction="";root.exiting=false }
     }

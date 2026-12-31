@@ -1,7 +1,14 @@
 pragma Singleton
 import QtQuick
+import QtCore as Core
 import "English.js" as English
 QtObject {
+    readonly property QtObject shapePreferences: Core.Settings {
+        category: "ShapeAssist"
+        property bool enabled: false
+        property int delay: 400
+        property var allowed: [true,true,true,true,true,true]
+    }
     property bool english: typeof UiLanguagePreference !== "undefined" && UiLanguagePreference.english
     function setEnglish(value) {
         if (typeof UiLanguagePreference !== "undefined") UiLanguagePreference.english = value

@@ -89,7 +89,7 @@ pub use selection::{
     mask_shape, Selection, SelectionKind, SelectionMask, SelectionOperation, SelectionShape,
     SelectionStep, MAX_SELECTION_MASK_BYTES, MAX_SELECTION_STEPS,
 };
-pub use tile::{DisplayDab, Tile, TileCoord, TILE_BYTES, TILE_SIZE};
+pub use tile::{DisplayDab, DisplayMaterial, Tile, TileCoord, TILE_BYTES, TILE_SIZE};
 
 pub use document::{ComputationPhase, ComputationProgress, ComputationSnapshot};
 

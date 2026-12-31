@@ -398,8 +398,8 @@ ColumnLayout {
     SectionRule {}
     RowLayout {
         Item {Layout.fillWidth:true}
-        IconButton {objectName:"importBrushPackage";glyph:"importBrush";tooltip:"导入 VBR / ABR 笔刷包";implicitHeight:20;implicitWidth:25;padding:2;enabled:!PaintClient.brushFileBusy;onClicked:importDialog.open()}
-        IconButton {glyph:"plus";tooltip:"保存当前设置为新画笔";implicitHeight:20;implicitWidth:25;padding:2;onClicked:saveDialog.open()}
+        IconButton {objectName:"importBrushPackage";glyph:"importBrush";tooltip:Theme.t("导入 VBR / ABR 笔刷包");implicitHeight:20;implicitWidth:25;padding:2;enabled:!PaintClient.brushFileBusy;onClicked:importDialog.open()}
+        IconButton {glyph:"plus";tooltip:Theme.t("保存当前设置为新画笔");implicitHeight:20;implicitWidth:25;padding:2;onClicked:saveDialog.open()}
         IconButton {objectName:"createBrushGroup";glyph:"folder";tooltip:Theme.t("创建组");implicitHeight:20;implicitWidth:25;padding:2;onClicked:root.createSelectedGroup()}
         IconButton {glyph:"trash";tooltip:Theme.t("删除自定义画笔");implicitHeight:20;implicitWidth:25;padding:2;enabled:!!root.presetById(root.library.selectedId).id && !root.presetById(root.library.selectedId).builtin;onClicked:root.library.remove(root.library.selectedId)}
     }
@@ -486,8 +486,8 @@ ColumnLayout {
         id:sourceOptions;objectName:"brushSourceExportOptions";title:Theme.t("导出来源范围");modal:true;anchors.centerIn:Overlay.overlay;width:320
         contentItem:ColumnLayout {
             spacing:8
-            Label {text:"选中项包含 ABR 来源。原始包可能包含其他预设和资源；选择后将完整包含在 VBR 中。";textFormat:Text.PlainText;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:10;color:Theme.text}
-            CompactCheckBox {id:includeOriginal;objectName:"includeOriginalAbr";text:"包含原始 ABR 包";font.pixelSize:10;tooltip:"包含全部原始字节以及导入时参数和兼容报告；原始包可能包含其他预设和资源。"}
+            Label {text:Theme.t("选中项包含 ABR 来源。原始包可能包含其他预设和资源；选择后将完整包含在 VBR 中。");textFormat:Text.PlainText;Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:10;color:Theme.text}
+            CompactCheckBox {id:includeOriginal;objectName:"includeOriginalAbr";text:Theme.t("包含原始 ABR 包");font.pixelSize:10;tooltip:Theme.t("包含全部原始字节以及导入时参数和兼容报告；原始包可能包含其他预设和资源。")}
         }
         footer:RowLayout {
             Item {Layout.fillWidth:true}
@@ -495,8 +495,8 @@ ColumnLayout {
             Button {objectName:"confirmSourceExport";text:Theme.t("继续");implicitHeight:24;enabled:includeOriginal.checked;onClicked:{root.includeExportSource=true;sourceOptions.accept();exportDialog.open()}}
         }
     }
-    FileDialog {id:importDialog;objectName:"brushImportDialog";title:Theme.t("导入笔刷包");nameFilters:["笔刷包 (*.vbr *.abr)","DrawVerse 笔刷 (*.vbr)","Photoshop 笔刷 (*.abr)"];onAccepted:PaintClient.importBrushes(selectedFile)}
-    FileDialog {id:exportDialog;title:"导出画笔 VBR";fileMode:FileDialog.SaveFile;defaultSuffix:"vbr";nameFilters:["DrawVerse 笔刷 (*.vbr)"];onAccepted:PaintClient.exportSelectedBrushes(selectedFile,root.includeExportSource)}
+    FileDialog {id:importDialog;objectName:"brushImportDialog";title:Theme.t("导入笔刷包");nameFilters:[Theme.t("笔刷包 (*.vbr *.abr)"),Theme.t("DrawVerse 笔刷 (*.vbr)"),Theme.t("Photoshop 笔刷 (*.abr)")];onAccepted:PaintClient.importBrushes(selectedFile)}
+    FileDialog {id:exportDialog;title:Theme.t("导出画笔 VBR");fileMode:FileDialog.SaveFile;defaultSuffix:"vbr";nameFilters:[Theme.t("DrawVerse 笔刷 (*.vbr)")];onAccepted:PaintClient.exportSelectedBrushes(selectedFile,root.includeExportSource)}
     Timer {id:previewDelay;interval:100;onTriggered:root.library.requestPreview(root.library.selectedId)}
     Timer {id:visiblePreviewDelay;interval:75;onTriggered:root.requestVisiblePreviews()}
     Connections {target:root.library;function onSettingsChanged(){previewDelay.restart()}function onPresetChanged(id){root.presetLookup[id]=Object.assign({},root.library.presetInfo(id));visiblePreviewDelay.start()}function onPreviewChanged(id,image){if(root.presetLookup[id])root.presetLookup[id].preview=image}function onPresetsChanged(){root.refreshPresets();root.refreshGroupedItems();visiblePreviewDelay.start()}}

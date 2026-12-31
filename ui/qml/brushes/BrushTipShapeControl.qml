@@ -125,7 +125,7 @@ GridLayout {
             ToolTip.delay: 1000
             hoverEnabled: true
             ToolTip.visible: containsMouse && !pressed
-            ToolTip.text: "拖动方向盘调整角度，拖动两个圆点调整圆度"
+            ToolTip.text: Theme.t("拖动方向盘调整角度，拖动两个圆点调整圆度")
         }
     }
     ColumnLayout {
@@ -140,7 +140,7 @@ GridLayout {
                 editable: true; from: -180; to: 180
                 value: Math.round(root.displayedAngle)
                 onValueModified: root.angleEdited(value)
-                tooltip: "笔尖方向；0°朝右，正角度顺时针旋转。"
+                tooltip: Theme.t("笔尖方向；0°朝右，正角度顺时针旋转。")
             }
             Label {text: "°"; color: Theme.muted; font.pixelSize: 9; Layout.preferredWidth: 9}
         }
@@ -153,7 +153,7 @@ GridLayout {
                 editable: true; from: 1; to: 100
                 value: Math.round(root.displayedRoundness*100)
                 onValueModified: root.roundnessEdited(value/100)
-                tooltip: "笔尖短轴与长轴的比例。"
+                tooltip: Theme.t("笔尖短轴与长轴的比例。")
             }
             Label {text: "%"; color: Theme.muted; font.pixelSize: 9; Layout.preferredWidth: 9}
         }

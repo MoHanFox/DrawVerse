@@ -319,6 +319,11 @@ impl Document {
             let mut coords = (y0 / 64..=(y1 - 1) / 64)
                 .flat_map(|ty| (x0 / 64..=(x1 - 1) / 64).map(move |tx| (tx, ty)))
                 .peekable();
+            let capacity = self.compute.scalar_stamp_capacity();
+            let page_limit = if !selected && !finger && stamp.darken.is_none()
+                && self.options.max_resident_tiles >= 8192 && capacity > 512 {
+                capacity.min(1024)
+            } else { 256 };
             while coords.peek().is_some() {
                 let mut selections = Vec::new();
                 let mut sources = Vec::new();
@@ -386,12 +391,13 @@ impl Document {
                     });
                     sources.push(src);
                     tiles.push(paint_ops::StampTile {
+                        implicit_coat: false,
                         xy: [tx as u32, ty as u32],
                         versions: [ids[0], 0, 0],
                         next: [Tile::reserve_id(), 0],
                         taps: [ids[1], ids[2], ids[3], ids[4]],
                     });
-                    if tiles.len() == 256 {
+                    if tiles.len() == page_limit {
                         break;
                     }
                 }
@@ -402,21 +408,46 @@ impl Document {
                     selection: &selections,
                     ..stamp
                 };
-                stamp.compact =
-                    !finger && sources.iter().flatten().flatten().all(|t| t.white_ink());
-                let page = self.compute.stamp(&stamp, &tiles, &|i, k| {
-                    let pixels = sources[i][k]?.try_pixels().ok()?;
-                    Some(pixels.iter().map(|p| p.components()).collect())
-                })?;
+                // Bilinear sampling and smudge interpolation are linear in
+                // premultiplied RGBA. Include every neighboring source and
+                // implicit paper, not just the destination tile.
+                let mut pigment = (layer.white != (0, 0)).then_some(Pixel::WHITE);
+                stamp.compact = !finger && sources.iter().flatten().flatten().all(|tile| {
+                    let Some(ink) = tile.single_ink() else { return false };
+                    ink == Pixel::TRANSPARENT || *pigment.get_or_insert(ink) == ink
+                });
+                let pigment = pigment.unwrap_or(Pixel::WHITE);
+                // Preserve the pigment for a future GPU transition to color.
+                if stamp.compact { stamp.color = pigment.components(); }
+                stamp.defer_coverage = !selected && (!stamp.compact || layer.white == (0, 0))
+                    && self.options.max_resident_tiles>=8192;
+                // Only scalar transport has room for the larger neighborhood.
+                // All subpages still sample the same immutable pre-dab layer.
+                let batch = if stamp.compact { page_limit } else { 256 };
+                let mut page = Vec::with_capacity(tiles.len());
+                for (part, chunk) in tiles.chunks(batch).enumerate() {
+                    page.extend(self.compute.stamp(&stamp, chunk, &|i, k| {
+                        let pixels = sources[part * batch + i][k]?.try_pixels().ok()?;
+                        Some(pixels.iter().map(|p| p.components()).collect())
+                    })?);
+                }
                 if page.len() != tiles.len() {
                     return None;
                 }
                 for (tile, r) in tiles.iter().zip(page) {
                     let coord = TileCoord::from_signed(tile.xy[0] as i32, tile.xy[1] as i32);
-                    if let Some(alpha) = r.alpha {
+                    if let Some(snapshot) = r.pending {
+                        let value = if stamp.compact {
+                            Tile::pending_plane(tile.next[0], snapshot,
+                                Some((&stamp, coord, pigment, false, None)))
+                        } else {
+                            Tile::pending_rgba(tile.next[0], snapshot)
+                        };
+                        output.push((coord, Arc::new(value)));
+                    } else if let Some(alpha) = r.alpha {
                         output.push((
                             coord,
-                            Arc::new(Tile::compact(tile.next[0], Pixel::WHITE, alpha)),
+                            Arc::new(Tile::compact(tile.next[0], pigment, alpha)),
                         ));
                     } else if let Some(values) = r.color {
                         output.push((

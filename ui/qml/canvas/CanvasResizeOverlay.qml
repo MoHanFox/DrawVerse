@@ -67,9 +67,9 @@ Item {
     function begin(){restoring=true;historyTimer.stop();cropX=0;cropY=0;pixelWidth=controller.documentWidth;pixelHeight=controller.documentHeight;dpi=controller.documentDpi;originalRatio=pixelWidth/pixelHeight;units=0;ratioWidth=0;ratioHeight=0;deletePixels=false;selectedColor=false;submitting=false;errorText="";restoring=false;draftHistory=[snapshot()];historyIndex=0;forceActiveFocus()}
     function setSize(w,h){pixelWidth=Math.max(1,Math.min(1000000,Math.round(w)));pixelHeight=Math.max(1,Math.min(1000000,Math.round(h)))}
     function swap(){if(units===0)setSize(pixelHeight,pixelWidth);else{const a=ratioWidth;ratioWidth=ratioHeight;ratioHeight=a;if(ratioWidth===0 && ratioHeight===0)originalRatio=1/originalRatio;setSize(pixelWidth,pixelWidth/ratio)}}
-    function confirm(){if(submitting)return;if(!inputsValid){errorText="请输入有效的尺寸、比例和 DPI";return}if(units===1 && ((ratioWidth===0)!==(ratioHeight===0))){errorText="比例须同时为 0 或同时大于 0";return}errorText="";submitting=true;if(!controller.resizeCanvas(cropX,cropY,pixelWidth,pixelHeight,dpi,deletePixels,selectedColor)){submitting=false;errorText="无法提交调整，请稍后重试"}}
+    function confirm(){if(submitting)return;if(!inputsValid){errorText=Theme.t("请输入有效的尺寸、比例和 DPI");return}if(units===1 && ((ratioWidth===0)!==(ratioHeight===0))){errorText=Theme.t("比例须同时为 0 或同时大于 0");return}errorText="";submitting=true;if(!controller.resizeCanvas(cropX,cropY,pixelWidth,pixelHeight,dpi,deletePixels,selectedColor)){submitting=false;errorText=Theme.t("无法提交调整，请稍后重试")}}
     Connections {target:root.controller
-        function onCanvasResizeFinished(success){if(!root.submitting)return;root.submitting=false;if(success)root.finished();else root.errorText=root.controller.lastError.length>0?root.controller.lastError:"调整失败，原画布已保留"}
+        function onCanvasResizeFinished(success){if(!root.submitting)return;root.submitting=false;if(success)root.finished();else root.errorText=root.controller.lastError.length>0?root.controller.lastError:Theme.t("调整失败，原画布已保留")}
         function onErrorChanged(){if(root.submitting && root.controller.lastError.length>0){root.submitting=false;root.errorText=root.controller.lastError}}
     }
     Repeater {

@@ -112,7 +112,7 @@ SettingsDialog {
                     Label {
                         anchors.centerIn: parent
                         visible: list.count === 0
-                        text: modified.checked && !root.query && category.currentIndex === 0 ? "快捷键均为默认设置" : Theme.t("没有匹配的命令")
+                        text: modified.checked && !root.query && category.currentIndex === 0 ? Theme.t("快捷键均为默认设置") : Theme.t("没有匹配的命令")
                         color: Theme.muted
                     }
                     delegate: Rectangle {
@@ -181,14 +181,14 @@ SettingsDialog {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap; font.pixelSize: Theme.controlSize
             color: root.message ? "#e5aa89" : Theme.muted
-            text: root.message || (root.confirmingReset ? "恢复默认会替换所有自定义快捷键。"
-                  : root.editingId ? "按下新的快捷键，或按 Esc 取消录入。"
-                  : "点击按键即可修改，自动保存。空格平移、Alt 吸色、Ctrl 拖动、缩放、确认、取消和方向键固定。")
+            text: root.message || (root.confirmingReset ? Theme.t("恢复默认会替换所有自定义快捷键。")
+                  : root.editingId ? Theme.t("按下新的快捷键，或按 Esc 取消录入。")
+                  : Theme.t("点击按键即可修改，自动保存。空格平移、Alt 吸色、Ctrl 拖动、缩放、确认、取消和方向键固定。"))
         }
         RowLayout {
             SettingsButton {
                 objectName: "resetKeyboardShortcuts"
-                text: root.confirmingReset ? "确认恢复全部默认" : Theme.t("恢复全部默认")
+                text: root.confirmingReset ? Theme.t("确认恢复全部默认") : Theme.t("恢复全部默认")
                 onClicked: {
                     root.stopRecording()
                     if (root.confirmingReset) root.message = ShortcutSettings.reset()

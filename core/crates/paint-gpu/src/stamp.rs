@@ -1,16 +1,23 @@
 use super::*;
+mod wet;
+mod summary;
 use paint_ops::{Stamp, StampResult, StampTile};
 use wgpu::BufferUsages as U;
 const PAPER_BYTES: u64 = 2048 * 2048 * 4;
 const PAGE: usize = 512;
+pub(super) const SCALAR_PAGE: usize = PAGE * 2;
 const TILE: u64 = 65536;
 #[derive(Debug, Default)]
 pub(super) struct Cache {
+    wet: wet::Cache,
     atlas: Option<Atlas>,
     scratch: PageScratch,
     warm_lease: Option<Arc<()>>,
     invalid: bool,
     tried_large: bool,
+    pool: Arc<SnapshotPool>,
+    snapshots: std::collections::VecDeque<Weak<Snapshot>>,
+    smear_sources: std::collections::HashMap<u64, (Weak<Snapshot>, u64, Rgba)>,
     batches: u64,
     reused: u64,
 }
@@ -31,6 +38,7 @@ struct Atlas {
     material_uploads: u64,
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
+    scalar_group: wgpu::BindGroup,
     buffers: Vec<wgpu::Buffer>,
     read: wgpu::Buffer,
     versions: Vec<[u64; 3]>,
@@ -40,6 +48,318 @@ struct Atlas {
     // A toroidal address space preserves slots during small translations.
     side: u32,
     compact: bool,
+}
+// Immutable pages keep the live atlas free to overwrite its working slots.
+// The page never takes the stamp cache lock, including when an upload miss
+// needs to resolve a version during a later dispatch.
+const SNAPSHOT_TILES: usize = 64;
+const SNAPSHOT_BYTES: u64 = SNAPSHOT_TILES as u64 * TILE / 4;
+#[derive(Debug)]
+struct SnapshotPool(Mutex<Vec<wgpu::Buffer>>);
+impl Default for SnapshotPool {
+    fn default() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+}
+impl SnapshotPool {
+    fn take(&self, size: u64) -> Option<wgpu::Buffer> {
+        let mut pool = self.0.lock().ok()?;
+        let index = pool.iter().rposition(|b| b.size() == size)?;
+        Some(pool.swap_remove(index))
+    }
+    fn recycle(&self, buffer: wgpu::Buffer) {
+        if let Ok(mut pool) = self.0.lock() {
+            if pool.len() < 32 && buffer.size() == SNAPSHOT_BYTES {
+                pool.push(buffer);
+            }
+        }
+    }
+}
+#[derive(Debug)]
+struct Snapshot {
+    stroke_id: u64,
+    summary: Option<summary::Summary>,
+    wet_slots: Option<OnceLock<Box<[u8]>>>,
+    pool: Weak<SnapshotPool>,
+    smear: bool,
+    tile_bytes: u64,
+    bytes: AtomicU64,
+    device: Mutex<Option<(Arc<Gpu>, Option<wgpu::Buffer>)>>,
+    requested: AtomicBool,
+    live: Vec<OnceLock<Weak<SnapshotTile>>>,
+    host: OnceLock<Result<(), String>>,
+}
+#[derive(Debug)]
+struct SnapshotTile {
+    index: usize,
+    page: Arc<Snapshot>,
+    values: OnceLock<Arc<Vec<f32>>>,
+    planned: AtomicU64,
+    stripe: [OnceLock<(u64, Box<[Rgba]>)>;2],
+}
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        if let Some((_, Some(buffer))) = self
+            .device
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            if let Some(pool) = self.pool.upgrade() {
+                pool.recycle(buffer);
+            }
+        }
+    }
+}
+impl Snapshot {
+    // Read under the device lock so the buffer and its offsets always match.
+    fn physical_slot(&self, index: usize) -> usize {
+        if let Some(map) = self.wet_slots.as_ref().and_then(|m| m.get()) {
+            return usize::from(map[index]);
+        }
+        self.summary.as_ref().map_or(index, |s| s.slot(index))
+    }
+
+    // Gather only the surviving slots of immutable device-local pages. Keep
+    // each transfer bounded even when a long stroke is committed at once.
+    fn prefetch(pages: &[Arc<Self>]) {
+        for batch in pages.chunk_by(|a, b| a.tile_bytes == b.tile_bytes) {
+            let mut remaining = batch;
+            while !remaining.is_empty() {
+                // Charge packed bytes rather than full allocation count. Long
+                // diagonals often leave fewer than eight live slots per page.
+                let count = summary::batch_len(remaining, |p| p.bytes.load(Ordering::Acquire));
+                let (group, rest) = remaining.split_at(count);
+                remaining = rest;
+                let tile_bytes = group[0].tile_bytes;
+                let mut sources = Vec::new();
+                let mut slots = Vec::new();
+                let mut gpu = None;
+                for page in group {
+                    if page.requested.swap(true, Ordering::AcqRel) {
+                        continue;
+                    }
+                    let guard = page.device.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some((owner, Some(buffer))) = guard.as_ref() else {
+                        continue;
+                    };
+                    gpu = Some(owner.clone());
+                    let first_slot = slots.len();
+                    for (i, entry) in page.live.iter().enumerate() {
+                        if let Some(link) = entry.get().filter(|v| v.strong_count() > 0) {
+                            let slot = page.physical_slot(i);
+                            slots.push((sources.len(), slot, link.clone()));
+                        }
+                    }
+                    if slots.len() == first_slot {
+                        // All owners vanished while this group was being gathered.
+                        let _ = page.host.set(Ok(()));
+                        continue;
+                    }
+                    sources.push((
+                        Arc::downgrade(page),
+                        buffer.clone(),
+                        (slots.len() - first_slot) as u64 * tile_bytes,
+                    ));
+                }
+                let Some(gpu) = gpu else { continue };
+                if slots.is_empty() {
+                    continue;
+                }
+                let size = slots.len() as u64 * tile_bytes;
+                let stage = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Live coverage readback"),
+                    size,
+                    usage: U::COPY_DST | U::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                let mut encoder = gpu.device.create_command_encoder(&Default::default());
+                let mut first = 0;
+                while first < slots.len() {
+                    let (src, i, _) = slots[first];
+                    let mut end = first + 1;
+                    while end < slots.len()
+                        && slots[end].0 == src
+                        && slots[end].1 == i + end - first
+                    {
+                        end += 1;
+                    }
+                    encoder.copy_buffer_to_buffer(
+                        &sources[src].1,
+                        i as u64 * tile_bytes,
+                        &stage,
+                        first as u64 * tile_bytes,
+                        (end - first) as u64 * tile_bytes,
+                    );
+                    first = end;
+                }
+                gpu.queue.submit([encoder.finish()]);
+                gpu.submissions.fetch_add(1, Ordering::Relaxed);
+                gpu.mapped_bytes.fetch_add(size, Ordering::Relaxed);
+                // Queue order guarantees that the gather reads the previous
+                // version before a later dispatch reuses its allocation. Smudge
+                // neighbors can still reference the source, so keep those pinned.
+                let mut targets = Vec::with_capacity(sources.len());
+                for (weak, _, bytes) in sources {
+                    if let Some(page) = weak.upgrade() {
+                        if !page.smear {
+                            let mut guard = page.device.lock().unwrap_or_else(|e| e.into_inner());
+                            if let Some((_, buffer)) = guard.as_mut() {
+                                if let (Some(pool), Some(buffer)) =
+                                    (page.pool.upgrade(), buffer.take())
+                                {
+                                    pool.recycle(buffer);
+                                }
+                            }
+                        }
+                        page.bytes.store(
+                            bytes
+                                + if page.smear {
+                                    page.bytes.load(Ordering::Acquire)
+                                } else {
+                                    0
+                                },
+                            Ordering::Release,
+                        );
+                    }
+                    targets.push(weak);
+                }
+                let buffer = stage.clone();
+                stage
+                    .slice(..)
+                    .map_async(wgpu::MapMode::Read, move |status| {
+                        if status.is_ok() {
+                            {
+                                let mapped = buffer.slice(..).get_mapped_range();
+                                let values = bytemuck::cast_slice::<u8, f32>(&mapped);
+                                for ((_, _, slot), raw) in slots
+                                    .iter()
+                                    .zip(values.chunks_exact(tile_bytes as usize / 4))
+                                {
+                                    if let Some(tile) = slot.upgrade() {
+                                        let _ = tile.values.set(Arc::new(raw.to_vec()));
+                                    }
+                                }
+                            }
+                            buffer.unmap();
+                        }
+                        for page in targets.iter().filter_map(Weak::upgrade) {
+                            let _ = page
+                                .host
+                                .set(status.as_ref().map(|_| ()).map_err(|e| e.to_string()));
+                            page.device.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        }
+                    });
+            }
+        }
+    }
+    fn wait(&self) -> Result<(), String> {
+        if self.host.get().is_none() {
+            let gpu = self
+                .device
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .map(|v| v.0.clone());
+            if let Some(gpu) = gpu {
+                let started = std::time::Instant::now();
+                while self.host.get().is_none() {
+                    gpu.device
+                        .poll(wgpu::PollType::Poll)
+                        .map_err(|e| e.to_string())?;
+                    if started.elapsed().as_secs() >= 5 {
+                        return Err("coverage page timeout".into());
+                    }
+                    std::thread::yield_now();
+                }
+                gpu.sync_reads.fetch_add(1, Ordering::Relaxed);
+                gpu.map_wait_ns
+                    .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            }
+        }
+        self.host
+            .get()
+            .ok_or("unavailable coverage snapshot")?
+            .clone()
+    }
+}
+impl paint_ops::CoveragePage for SnapshotTile {
+    fn plan_rgba_rows(&self, mask:u64) {
+        if self.page.wet_slots.is_some() && self.stripe[0].get().is_none() {
+            self.planned.store(mask,Ordering::Release);
+        }
+    }
+    fn read_rgba_span(&self, start:usize, out:&mut [Rgba])->Result<bool,String> {
+        if self.page.wet_slots.is_none() || self.values.get().is_some() || out.is_empty()
+            || start >= 4096 || out.len() > 4096-start {return Ok(false);}
+        if start%64 + out.len()>64 {return Ok(false);}
+        let bit=1u64<<(start/64);
+        for (index,cache) in self.stripe.iter().enumerate() {
+            if cache.get().is_none() {
+                if index==0 && self.planned.load(Ordering::Acquire)&bit==0 {continue;}
+                if let Some(summary)=&self.page.summary {
+                    summary.read_stripe(start, out.len(),index)?;
+                }
+            }
+            let Some((mask,data))=cache.get() else {continue};
+            if mask & bit == 0 {continue;}
+            let offset=(mask & (bit-1)).count_ones() as usize*64 + start%64;
+            out.copy_from_slice(&data[offset..offset+out.len()]);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+    fn rgba_empty(&self) -> Option<bool> {
+        self.page.wet_slots.as_ref()?;
+        Some(!self.page.summary.as_ref()?.flag(self.index, 1)?)
+    }
+    fn changed_from_stroke_base(&self, stroke_id: u64) -> Option<bool> {
+        self.page.wet_slots.as_ref()?;
+        if self.page.stroke_id != stroke_id { return None; }
+        self.page.summary.as_ref()?.flag(self.index, 2)
+    }
+    fn changed_from_implicit(&self) -> Option<bool> {
+        self.page.summary.as_ref()?.changed(self.index)
+    }
+    fn read(&self) -> Result<Arc<Vec<f32>>, String> {
+        if !self.page.requested.load(Ordering::Acquire)
+            && !self.page.summary.as_ref().is_some_and(summary::Summary::fault) {
+            Snapshot::prefetch(std::slice::from_ref(&self.page));
+        }
+        self.page.wait()?;
+        self.values
+            .get()
+            .cloned()
+            .ok_or_else(|| "missing coverage tile".into())
+    }
+}
+impl Gpu {
+    pub(super) fn finish_snapshots(&self, stroke_id:u64, ink:Option<&paint_ops::WetHandle>) -> Result<(), String> {
+        let pages: Vec<_> = self
+            .stamps
+            .lock()
+            .map_err(|_| "coverage cache lock")?
+            .snapshots
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|page| page.stroke_id == stroke_id)
+            .collect();
+        let host: Vec<_> = pages.iter().filter(|p| p.summary.is_none()
+            || p.requested.load(Ordering::Acquire)).cloned().collect();
+        Snapshot::prefetch(&host);
+        let carrier = ink.and_then(|i|i.as_any().downcast_ref::<wet::Ink>())
+            .filter(|i| std::ptr::eq(self, i.gpu.as_ref()));
+        summary::commit(self, &pages, carrier)?;
+        for page in &host {
+            page.wait()?;
+        }
+        Ok(())
+    }
+}
+impl Atlas {
+    fn slot(&self, xy: [u32; 2]) -> usize {
+        ((xy[1] % self.side) * self.side + xy[0] % self.side) as usize
+    }
 }
 impl Gpu {
     // Limit speculative VRAM to one unused atlas across all open documents.
@@ -114,6 +434,7 @@ impl Gpu {
         let material_uploads = previous.as_ref().map_or(0, |a| a.material_uploads);
         let (pipeline, mut reuse, old_read, mask, paper, second_mask) = if let Some(old) = previous {
             drop(old.group);
+            drop(old.scalar_group);
             let mut buffers: Vec<_> = old.buffers.into_iter().map(Some).collect();
             for b in &mut buffers[2..=4] {
                 *b = None;
@@ -158,7 +479,7 @@ impl Gpu {
             PAPER_BYTES + 4096 * 4096,
             TILE * page,
             TILE * page / 2,
-            4 * page,
+            4 * SCALAR_PAGE as u64,
         ] {
             buffers.push(allocate(
                 buffers.len(),
@@ -174,7 +495,7 @@ impl Gpu {
             eprintln!("GPU stamp cache: {e}");
             return None;
         }
-        let entries: Vec<_> = buffers
+        let mut entries: Vec<_> = buffers
             .iter()
             .enumerate()
             .map(|(i, b)| wgpu::BindGroupEntry {
@@ -187,7 +508,17 @@ impl Gpu {
             layout: &pipeline.get_bind_group_layout(0),
             entries: &entries,
         });
+        // Compact stamps never write RGBA. Bind its 32 MiB output as
+        // two scalar planes instead, without growing the staging buffer.
+        entries[6].resource = buffers[7].as_entire_binding();
+        entries[7].resource = buffers[6].as_entire_binding();
+        let scalar_group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Brush scalar planes"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
         Some(Atlas {
+            scalar_group,
             pipeline,
             group,
             buffers,
@@ -266,6 +597,7 @@ impl Gpu {
         s: &Stamp<'_>,
         tiles: &[StampTile],
         fetch: &dyn Fn(usize, usize) -> Option<Vec<Rgba>>,
+        owner: Option<&Arc<Gpu>>,
     ) -> Option<Vec<StampResult>> {
         let second = s.paired.and_then(|p| p.mask);
         let second_len = second.map_or(0, |v| v.len());
@@ -286,7 +618,8 @@ impl Gpu {
         if cache.invalid
             || self.failed.load(Ordering::Acquire)
             || tiles.is_empty()
-            || tiles.len() > PAGE
+            || tiles.len() > SCALAR_PAGE
+            || (tiles.len() > PAGE && (!s.compact || !s.selection.is_empty() || s.darken.is_some()))
             || mask_len > 4096 * 4096
             || mask_len as u64 != u64::from(s.image[0]) * u64::from(s.image[1])
             || (s.image[0] != 0 && s.image[1] == 0)
@@ -315,7 +648,7 @@ impl Gpu {
                 return None;
             }
         }
-        let Cache { atlas, scratch, .. } = &mut *cache;
+        let Cache { atlas, scratch, snapshots, smear_sources, pool, .. } = &mut *cache;
         let atlas = atlas.as_mut()?;
         let PageScratch { slots, taken, descriptors, taps, lookup, alpha, pairs } = scratch;
         if atlas.compact != s.compact {
@@ -450,6 +783,9 @@ impl Gpu {
             }
         }
         if smear {
+            if smear_sources.len() > 2 * 256 * SNAPSHOT_TILES {
+                smear_sources.retain(|_, (page, _, _)| page.upgrade().is_some_and(|p| p.host.get().is_none()));
+            }
             // Cache immutable inputs by tile version in the original plane.
             lookup.clear();
             for (i, v) in atlas.versions.iter().enumerate() {
@@ -484,6 +820,36 @@ impl Gpu {
                         slot
                     } else {
                         let slot = free.next()?;
+                        // Recover an evicted source directly from its immutable
+                        // GPU page, even across the first mixed-color dab.
+                        {
+                            let size = if s.compact { TILE / 4 } else { TILE };
+                            if let Some((page, offset, pigment)) = smear_sources.get(&id) {
+                                if let Some(page) = page.upgrade().filter(|p| p.tile_bytes <= size) {
+                                    let guard = page.device.lock().unwrap_or_else(|e| e.into_inner());
+                                    if let Some((_, Some(buffer))) = guard.as_ref() {
+                                        let dest = slot as u64 * size;
+                                        encoder.copy_buffer_to_buffer(buffer, *offset, &b[3],
+                                            dest, page.tile_bytes);
+                                        let source = if page.tile_bytes == size {
+                                            atlas.versions[slot][1] = id;
+                                            slot
+                                        } else {
+                                            // Pack a scalar and pigment into one full slot.
+                                            // This alias is valid for this dispatch only.
+                                            self.queue.write_buffer(&b[3], dest + page.tile_bytes,
+                                                bytemuck::bytes_of(pigment));
+                                            atlas.versions[slot][1] = u64::MAX;
+                                            slot | (1 << 31)
+                                        };
+                                        lookup.insert(id, source);
+                                        indices[k] = source as u32;
+                                        reused += 1;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
                         let data = fetch(i, k)?;
                         if data.len() != 4096 {
                             return None;
@@ -542,6 +908,15 @@ impl Gpu {
         let (canvas, shift) = s.smudge.unwrap_or_default();
         let delta = shift.map(|v| v.ceil() as i32);
         let (pressure, opacity) = s.cap.unwrap_or((1., 1.));
+        // For an opaque pressure coat over a separate base, the result plane
+        // is a deterministic projection of the ledger and fixed paper. Keep
+        // both resident but transfer only the lossless raw coverage.
+        let initial = if s.erase { paint_ops::WHITE_SOURCE } else { 0 };
+        let project = s.compact && s.cap.is_some() && !smear
+            && (s.paper.is_none() || (s.period[0]>0 && s.period[1]>0))
+            && s.color[3] == 1. && s.tip_burn.is_none()
+            && tiles.iter().all(|t| t.versions[1] == initial && (t.versions[0] == initial || t.versions[2] != 0));
+        let deferred = owner.is_some() && (project || smear) && s.defer_coverage;
         let n = tiles.len() as u64;
         let mut params = [
             s.bounds[0],
@@ -566,7 +941,9 @@ impl Gpu {
                 + 16 * u32::from(s.lock_alpha)
                 + 32 * u32::from(s.finger)
                 + 64 * u32::from(s.tip_burn.is_some())
-                + 128 * u32::from(s.darken.is_some()),
+                + 128 * u32::from(s.darken.is_some())
+                + 256 * u32::from(deferred)
+                + 512 * u32::from(deferred && project && tiles.iter().any(|tile|tile.implicit_coat)),
             s.period[0],
             s.period[1],
             n as u32,
@@ -630,69 +1007,197 @@ impl Gpu {
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&atlas.pipeline);
-            pass.set_bind_group(0, &atlas.group, &[]);
+            pass.set_bind_group(0, if s.compact { &atlas.scalar_group } else { &atlas.group }, &[]);
             pass.dispatch_workgroups(4, 4, n as u32);
         }
         let mut offset = if s.compact { n * TILE / 4 } else { n * TILE };
         let split = offset as usize;
-        if s.compact && s.cap.is_some() {
+        if s.compact && s.cap.is_some() && !project {
             offset *= 2;
         }
-        encoder.copy_buffer_to_buffer(&b[if s.compact { 7 } else { 6 }], 0, &atlas.read, 0, offset);
+        let mut pending = Vec::new();
+        if let Some(gpu) = owner.filter(|_| deferred) {
+            let tile_bytes = if s.compact { TILE / 4 } else { TILE };
+            let mut bytes = n * tile_bytes;
+            snapshots.retain(|weak| {
+                let Some(page) = weak.upgrade() else { return false };
+                if matches!(page.host.get(), Some(Ok(()))) { return false; }
+                bytes += page.bytes.load(Ordering::Acquire);
+                true
+            });
+            // Retire pages incrementally behind the working set; stale tile
+            // versions disappear before the callback copies their CPU shadow.
+            // A 2000 px RGBA smear pins up to 33 × 33 source tiles and
+            // the matching destination until its last neighborhood read.
+            // Allow both generations to coexist before retiring stale pages.
+            let keep = if smear && !s.compact { 144 } else { 64 };
+            let retire = snapshots.len().saturating_sub(keep);
+            if retire!=0 {
+                let pages:Vec<_>=snapshots.iter().take(retire).filter_map(Weak::upgrade)
+                    .filter(|p| !p.requested.load(Ordering::Acquire))
+                    .filter(|p| {
+                        if let Some(summary) = &p.summary {
+                            summary.pack(p);
+                            return false;
+                        }
+                        true
+                    }).collect();
+                Snapshot::prefetch(&pages);
+            }
+            // Sparse transfers retain only the live slots. Charging them as
+            // entire 1 MiB pages can stall a fast diagonal sweep unnecessarily.
+            if bytes > 224 * SNAPSHOT_BYTES {
+                bytes = snapshots.iter().filter_map(Weak::upgrade)
+                    .map(|p|p.bytes.load(Ordering::Acquire)).sum::<u64>() + n * tile_bytes;
+                while bytes > 224 * SNAPSHOT_BYTES {
+                    let Some(weak) = snapshots.front() else { break };
+                    if let Some(page) = weak.upgrade() {
+                        Snapshot::prefetch(std::slice::from_ref(&page));
+                        page.wait().ok()?;
+                        bytes = bytes.saturating_sub(page.bytes.load(Ordering::Acquire));
+                    }
+                    snapshots.pop_front();
+                }
+            }
+            let occupancy = (project && tiles.iter().any(|tile|tile.implicit_coat)).then(|| {
+                let flags = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Final alpha occupancy"), size: n * 4,
+                    usage: U::COPY_SRC | U::COPY_DST, mapped_at_creation: false,
+                });
+                encoder.copy_buffer_to_buffer(&b[8], 0, &flags, 0, n*4);
+                flags
+            });
+            for (j, chunk) in tiles.chunks((SNAPSHOT_BYTES / tile_bytes) as usize).enumerate() {
+                let size=chunk.len() as u64 * tile_bytes;
+                let buffer=pool.take(size).unwrap_or_else(|| self.device.create_buffer(&wgpu::BufferDescriptor{
+                    label:Some("Stroke coverage version"),size,
+                    usage:U::COPY_DST|U::COPY_SRC,mapped_at_creation:false,
+                }));
+                encoder.copy_buffer_to_buffer(&b[6],(if project {offset} else {0})+j as u64*SNAPSHOT_BYTES,&buffer,0,size);
+                let page=Arc::new(Snapshot{
+                    stroke_id: s.stroke_id,
+                    wet_slots: None,
+                    summary: occupancy.as_ref().filter(|_|chunk.iter().all(|tile|tile.implicit_coat)).map(|flags| summary::Summary::new(flags, (j*SNAPSHOT_TILES*4) as u64)),
+                    live:(0..chunk.len()).map(|_|OnceLock::new()).collect(),device:Mutex::new(Some((gpu.clone(),Some(buffer)))),
+                    bytes:AtomicU64::new(size), pool:Arc::downgrade(pool), smear, tile_bytes,
+                    requested:AtomicBool::new(false),host:OnceLock::new()});
+                snapshots.push_back(Arc::downgrade(&page));
+                pending.push(page);
+            }
+            offset=0;
+        } else {
+            encoder.copy_buffer_to_buffer(&b[6], if project { offset } else { 0 }, &atlas.read, 0, offset);
+        }
         if !s.compact && s.cap.is_some() {
             encoder.copy_buffer_to_buffer(&b[7], 0, &atlas.read, offset, n * TILE / 4);
             offset += n * TILE / 4;
         }
-        encoder.copy_buffer_to_buffer(&b[8], 0, &atlas.read, offset, n * 4);
+        if smear {
+            // Finish all neighborhood reads before replacing any source slots.
+            // The shader writes complete tiles even when the dab changes nothing.
+            // Copy consecutive runs before mapping, without a second submission.
+            let size = if s.compact { TILE / 4 } else { TILE };
+            let mut first = 0;
+            while first < tiles.len() {
+                let start = atlas.slot(tiles[first].xy);
+                let mut end = first + 1;
+                while end < tiles.len() && atlas.slot(tiles[end].xy) == start + (end - first) {
+                    end += 1;
+                }
+                let count = end - first;
+                for version in &mut atlas.versions[start..start + count] {
+                    version[1] = u64::MAX;
+                }
+                encoder.copy_buffer_to_buffer(&b[6], first as u64 * size, &b[3],
+                    start as u64 * size, count as u64 * size);
+                first = end;
+            }
+        }
+        if pending.is_empty() {
+            encoder.copy_buffer_to_buffer(&b[8], 0, &atlas.read, offset, n * 4);
+        }
         self.queue.submit([encoder.finish()]);
         self.submissions.fetch_add(1, Ordering::Relaxed);
-        let out = self
+        // A projected page writes all 4096 values for each candidate. Publish
+        // conservative versions without waiting for per-tile flags. The document
+        // compares final content with its immutable base before committing.
+        let out = if !pending.is_empty() {
+            let mut out=Vec::with_capacity(tiles.len());
+            for page in pending {
+                for (index, slot) in page.live.iter().enumerate() {
+                    if smear {
+                        smear_sources.insert(tiles[out.len()].next[0],
+                            (Arc::downgrade(&page), index as u64 * page.tile_bytes, s.color));
+                    }
+                    let tile=Arc::new(SnapshotTile{index,page:page.clone(),values:OnceLock::new(),planned:AtomicU64::new(0),stripe:Default::default()});
+                    let _=slot.set(Arc::downgrade(&tile));
+                    out.push(StampResult{
+                        pending:Some(paint_ops::PendingCoverage{page:tile,flags:if !s.compact {5} else if smear {1} else {3}}),
+                        alpha:None,color:None,coverage:None,
+                    });
+                }
+            }
+            out
+        } else { self
             .read_mapped(&atlas.read, offset + n * 4, |bytes| {
                 let (pixels, tail) = bytes.split_at(split);
                 let alpha = bytemuck::cast_slice::<u8, f32>(pixels);
                 let pixels = bytemuck::cast_slice::<u8, Rgba>(pixels);
                 let flags = bytemuck::cast_slice::<u8, u32>(&bytes[offset as usize..]);
-                let coverage = bytemuck::cast_slice::<u8, f32>(tail);
+                let coverage = if project { alpha } else { bytemuck::cast_slice::<u8, f32>(tail) };
                 let mut out = Vec::with_capacity(tiles.len());
                 for (i, &f) in flags.iter().enumerate() {
                     let range = i * 4096..(i + 1) * 4096;
                     out.push(StampResult {
-                        alpha: (s.compact && f & 1 != 0).then(|| alpha[range.clone()].to_vec()),
+                        pending:None,
+                        alpha: (s.compact && f & 1 != 0).then(|| {
+                            let raw=&alpha[range.clone()];
+                            if !project { return raw.to_vec(); }
+                            let Some(paper)=s.paper else {
+                                return if s.erase { raw.iter().map(|a| 1.-a*opacity).collect() }
+                                    else { raw.iter().map(|a| a*opacity).collect() };
+                            };
+                            let [w,h]=s.period.map(|v| v as usize);
+                            let [x,y]=tiles[i].xy.map(|v| v as usize*64);
+                            let mut values=Vec::with_capacity(4096);
+                            for (j,row) in raw.chunks_exact(64).enumerate() {
+                                let start=(y+j)%h*w;
+                                let mut col=x%w;
+                                let mut src=row;
+                                while !src.is_empty() {
+                                    let len=src.len().min(w-col);
+                                    let grain=&paper[start+col..start+col+len];
+                                    let ink=src[..len].iter().zip(grain).map(|(a,g)|
+                                        a*opacity*(1.-s.paper_depth*(1.-g)));
+                                    if s.erase { values.extend(ink.map(|v| 1.-v)); }
+                                    else { values.extend(ink); }
+                                    col=0;
+                                    src=&src[len..];
+                                }
+                            }
+                            values
+                        }),
                         color: (!s.compact && f & 1 != 0).then(|| pixels[range.clone()].to_vec()),
                         coverage: (s.cap.is_some() && f & 2 != 0).then(|| coverage[range].to_vec()),
                     });
                 }
                 Ok(out)
             })
-            .ok()?;
+            .ok()? };
         if smear {
-            // Keep newly written tile versions on the device for the next dab.
-            // The original plane is only replaced after this page has finished.
-            let mut copy = self.device.create_command_encoder(&Default::default());
-            let size = if s.compact { TILE / 4 } else { TILE };
-            let mut dirty = false;
-            for (i, (t, r)) in tiles.iter().zip(&out).enumerate() {
-                if r.alpha.is_none() && r.color.is_none() {
-                    continue;
-                }
-                let slot = (t.xy[1] % atlas.side) * atlas.side + t.xy[0] % atlas.side;
-                copy.copy_buffer_to_buffer(
-                    &b[if s.compact { 7 } else { 6 }],
-                    i as u64 * size,
-                    &b[3],
-                    u64::from(slot) * size,
-                    size,
-                );
-                atlas.versions[slot as usize][1] = t.next[0];
-                dirty = true;
-            }
-            if dirty {
-                self.queue.submit([copy.finish()]);
+            // The last writer wins when coordinates wrap around the atlas.
+            for (tile, result) in tiles.iter().zip(&out) {
+                let slot = atlas.slot(tile.xy);
+                atlas.versions[slot][1] = if result.alpha.is_some() || result.color.is_some() || result.pending.is_some() {
+                    tile.next[0]
+                } else {
+                    tile.versions[0]
+                };
             }
         }
         for ((slot, t), r) in slots.iter().copied().zip(tiles).zip(&out) {
             atlas.versions[slot] = [
-                if r.color.is_some() || r.alpha.is_some() {
+                if r.color.is_some() || r.alpha.is_some() || r.pending.as_ref().is_some_and(|p|p.flags&1!=0) {
                     t.next[0]
                 } else {
                     t.versions[0]
@@ -702,7 +1207,7 @@ impl Gpu {
                 } else {
                     u64::MAX
                 },
-                if r.coverage.is_some() {
+                if r.coverage.is_some() || r.pending.as_ref().is_some_and(|p|p.flags&2!=0) {
                     t.next[1]
                 } else if s.cap.is_some() {
                     t.versions[2]

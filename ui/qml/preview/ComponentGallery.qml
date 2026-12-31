@@ -12,7 +12,7 @@ ApplicationWindow {
     objectName: "qmlComponentGallery"
     visible: true
     width: 1100; height: 800
-    title: "DrawVerse · QML 控件预览"
+    title: Theme.t("DrawVerse · QML 控件预览")
     color: Theme.background
     readonly property var samples: [welcome,tip,parameters,brushes,settings,layers]
     header: ToolBar {
@@ -36,7 +36,7 @@ ApplicationWindow {
     }
     footer: Label {
         padding: 8; color: Theme.muted
-        text: "Live 运行项在保存 QML 后自动刷新；普通运行项需要重新运行。预览设置独立，刷新会清空临时编辑会话。"
+        text: Theme.t("Live 运行项在保存 QML 后自动刷新；普通运行项需要重新运行。预览设置独立，刷新会清空临时编辑会话。")
         wrapMode: Text.Wrap
     }
     Flickable {

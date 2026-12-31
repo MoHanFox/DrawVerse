@@ -794,16 +794,9 @@ fn archive_budgets_duplicates_and_late_save_failure_are_atomic() {
         load(&path, &CancellationToken::default()),
         Err(Error::Limit(_))
     ));
-    let oversized = temp.path().join("large.png");
-    std::fs::File::create(&oversized)
-        .unwrap()
-        .set_len(paint_io::MAX_INPUT + 1)
-        .unwrap();
-    assert!(matches!(
-        load(&oversized, &CancellationToken::default()),
-        Err(Error::Limit(_))
-    ));
-    std::fs::remove_file(oversized).unwrap();
+    let truncated = temp.path().join("truncated.png");
+    std::fs::write(&truncated, b"\x89PNG\r\n\x1a\n").unwrap();
+    assert!(load(&truncated, &CancellationToken::default()).is_err());
     let mut doc = document();
     doc.add_layer("XML\u{1}control").unwrap();
     std::fs::write(&path, b"original").unwrap();

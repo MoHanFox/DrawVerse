@@ -82,6 +82,7 @@ pub struct DocumentSnapshot {
     pub width: u32,
     pub height: u32,
     pub dpi: u32,
+    pub bit_depth: u16,
     pub revision: u64,
     layers: Vec<Layer>,
     selection: crate::Selection,
@@ -188,6 +189,7 @@ include!("tests/mod_cases.rs");
 
 #[derive(Debug)]
 struct Stroke {
+    gpu_stroke_id: u64,
     // Reuse full-colour output allocations only within this stroke.
     rgba_scratch: std::sync::Mutex<Vec<Vec<Pixel>>>,
     tip_direction_anchor: InputPoint,
@@ -243,6 +245,7 @@ pub struct Document {
     width: u32,
     height: u32,
     dpi: u32,
+    bit_depth: u16,
     layers: Vec<Layer>,
     active_layer: LayerId,
     next_layer_id: LayerId,
@@ -514,6 +517,7 @@ impl Document {
             width,
             height,
             dpi: 72,
+            bit_depth: 32,
             layers: vec![Layer::new(1, "背景".into())],
             active_layer: 1,
             next_layer_id: 2,
@@ -681,12 +685,22 @@ impl Document {
         std::mem::take(&mut self.dirty)
     }
 
+    /// Native compositing stays linear float. The document depth controls interchange precision.
+    pub fn initialize_bit_depth(&mut self, bits: u16) -> Result<()> {
+        if !matches!(bits, 8 | 16 | 32) {
+            return Err(Error::InvalidArgument("RGB bit depth"));
+        }
+        self.bit_depth = bits;
+        Ok(())
+    }
+
     pub fn snapshot(&self) -> DocumentSnapshot {
         DocumentSnapshot {
             pool: Arc::clone(&self.pool),
             width: self.width,
             height: self.height,
             dpi: self.dpi,
+            bit_depth: self.bit_depth,
             revision: self.revision,
             layers: self.layers.clone(),
             selection: self.selection.clone(),
@@ -739,6 +753,7 @@ impl Document {
             width: self.width,
             height: self.height,
             dpi: self.dpi,
+            bit_depth: self.bit_depth,
             revision: self.revision,
             layers,
         })
@@ -1209,6 +1224,7 @@ impl Document {
         let initial_shape = program.shape_jitter.sample(random_serial, 0, 0);
         let primary_step = program.step(brush);
         let mut stroke = Stroke {
+            gpu_stroke_id: Tile::reserve_id(),
             rgba_scratch: Default::default(),
             layer: self.active_layer,
             brush,
@@ -1776,25 +1792,40 @@ impl Document {
             }
         }
         let index = self.layer_index(stroke.layer)?;
+        // Only final surface versions belong to undo. No later dab needs
+        // the transient pressure ledger, including the full RGBA wet grid.
+        stroke.coverage.clear();
         let mut changes = Vec::new();
         let result = (|| -> Result<()> {
+            let ink = stroke.wet.as_ref().and_then(|w| w.carrier.device.as_ref());
+            self.compute.finish_coverage(stroke.gpu_stroke_id, ink).map_err(crate::Error::Storage)?;
+            if let Some(wet) = &mut stroke.wet { wet.carrier.resolve_device()?; }
             for (coord, before) in &stroke.before {
-                if self.layers[index]
-                    .tiles
-                    .get(coord)
-                    .is_some_and(|tile| tile.is_empty())
-                    && self.layers[index].white == (0, 0)
-                {
-                    self.layers[index].tiles.remove(coord);
+                let layer=&self.layers[index];
+                if let Some(tile)=layer.tiles.get(coord) {
+                    let extent = (layer.white.0.saturating_sub(coord.x.saturating_mul(64)),
+                                  layer.white.1.saturating_sub(coord.y.saturating_mul(64)));
+                    let untouched = before.is_none() && tile.unchanged_implicit(extent)?;
+                    if untouched || (layer.white==(0,0) && tile.is_empty()) {
+                        self.layers[index].tiles.remove(coord);
+                    }
                 }
                 let after = self.layers[index].tiles.get(coord).cloned();
                 let equal = match (before, &after) {
                     (None, None) => true,
                     (Some(a), Some(b)) if Arc::ptr_eq(a, b) => true,
-                    (Some(a), Some(b)) => a.try_pixels()?.as_ref() == b.try_pixels()?.as_ref(),
+                    (Some(a), Some(b)) => match b.matches_stroke_base(stroke.gpu_stroke_id) {
+                        Some(equal) => equal,
+                        None => b.same_pixels(&a.try_pixels()?)?,
+                    },
                     _ => false,
                 };
-                if !equal {
+                if equal {
+                    // Drop conservative versions that did not change any pixels.
+                    if let Some(original) = before {
+                        self.layers[index].tiles.insert(*coord, original.clone());
+                    }
+                } else {
                     changes.push(TileChange {
                         coord: *coord,
                         before: before.clone(),
@@ -2519,10 +2550,15 @@ impl Document {
         let appearance = self.layers[index].appearance;
         let mask = self.layers[index].mask;
         let alpha_locked = !mask && appearance.locks & crate::LOCK_TRANSPARENCY != 0;
-        let erase = stroke.brush.mode == BrushMode::Erase
+        let requested_erase = stroke.brush.mode == BrushMode::Erase
             || (point.tool == Tool::Eraser
                 && !matches!(stroke.brush.mode, BrushMode::Smudge { .. }));
+        // A clipped paint layer uses the secondary pigment. Keep the tool
+        // identity intact for stroke history and leave mask editing unchanged.
+        let replace = requested_erase && !mask && self.layers[index].clipped;
+        let erase = requested_erase && !replace;
         stroke.coverage_tool_stable &= erase == stroke.coverage_erase;
+        let dab_color = if replace { stroke.brush.background_color } else { stroke.color_sample };
         let mut changed = false;
         let mask_dab = if IMAGED {
             stroke.program.mask_dab_with_geometry(radius, geometry)
@@ -2623,7 +2659,11 @@ impl Document {
                 && (!DUAL || darken || paired.is_some())
                 && !mask
                 && self.compute.stamp_supported()
-                && stroke.wet.is_none()
+                // The wet shader already evaluates the tip. Preparing a separate
+                // CPU raster here would map a full mask on each cache miss.
+                && (stroke.wet.is_none() || (!DUAL && !SELECTED && !alpha_locked
+                    && !stroke.airbrush_tick && !erase && burn.is_none()
+                    && stroke.wet.as_ref().is_some_and(|w| !w.all_layers)))
                 && (!TEXTURED || paper_texture || burn.is_some())
                 && stroke.taper.is_none()
                 && stroke.outline.is_none()
@@ -2729,7 +2769,7 @@ impl Document {
                 raster[iy * size[0] as usize + ix]
             })
         })();
-        let wet = self.prepare_wet(stroke, point, radius, geometry, |x, y| {
+        let mut wet = self.prepare_wet(stroke, point, radius, geometry, |x, y| {
             let mut coverage = if let Some(mask) = &mask_dab {
                 mask.coverage(x - point.x, y - point.y)
             } else {
@@ -2819,7 +2859,8 @@ impl Document {
                 radius >= 128.
                     && !color_capped
                     && write_blend == crate::BlendMode::Normal
-                    && (custom || TEXTURED || airbrush_tick || circular.is_some_and(|p| p.0 == 0.))
+                    && (custom || TEXTURED || airbrush_tick
+                        || circular.is_some_and(|(core, width)| core == 0. || width >= 128.))
             })
         {
             // Pin only intersecting secondary tiles. For oversized plans keep
@@ -2915,23 +2956,6 @@ impl Document {
                         }
                     }
                 };
-                if let Some(dab) = wet.as_ref() {
-                    let sample = |x: f64, y: f64| {
-                        let (u, v) = geometry.normalized(x - point.x, y - point.y, radius);
-                        let ink = dab.sample(u.clamp(0., 1.), v.clamp(0., 1.));
-                        wet_color.map_or(ink, |transform| transform.apply(ink))
-                    };
-                    let changed = self.paint_round_tiles(
-                        &mut stroke.rgba_scratch,
-                        &mut stroke.before, &mut stroke.coverage, index, (x0, y0, x1, y1),
-                        stroke.color_sample, erase, false, flow,
-                        (!wet_smudge).then_some((pressure, stroke.brush.opacity)),
-                        None, false, Some(&sample), None, shape,
-                    )?;
-                    stroke.first_dab = false;
-                    Self::commit_wet(stroke, wet)?;
-                    return Ok(changed);
-                }
                 let device_stamp = ((!DUAL || darken || paired.is_some())
                     && (stamp_image.is_some() || circular.is_some())
                     && (!TEXTURED || repeat.is_some() || burn.is_some())
@@ -2942,6 +2966,7 @@ impl Document {
                         .as_ref()
                         .map_or(([0, 0], None), |(dims, v)| (*dims, Some(v)));
                     paint_ops::Stamp {
+                        stroke_id: stroke.gpu_stroke_id,
                         paired,
                         darken: if darken { Some(&secondary_alpha) } else { None },
                         tip_burn: burn.map(|v| v.1),
@@ -2963,7 +2988,7 @@ impl Document {
                         mask: mask_dab.as_ref().map(|m| m.image_owner()),
                         rotation: geometry.raster_axes().0,
                         paper_depth: texture_dab.as_ref().map_or(1., |t| t.paper_depth()),
-                        color: stroke.color_sample.components(),
+                        color: dab_color.components(),
                         flow: if airbrush_tick {
                             flow * stroke.brush.opacity * pressure
                         } else {
@@ -2971,12 +2996,42 @@ impl Document {
                         },
                         erase,
                         compact: false,
+                        defer_coverage: false,
                         cap: (!smear && capped && !airbrush_tick)
                             .then_some((pressure, stroke.brush.opacity)),
                         period,
                         paper,
                     }
                 });
+                if let Some(dab) = wet.as_mut() {
+                    if let Some(mut plan) = device_stamp.filter(|_| wet_color.is_none() &&
+                        !stroke.wet.as_ref().is_some_and(|w|w.all_layers)) {
+                        plan.cap = (!wet_smudge).then_some((pressure, stroke.brush.opacity));
+                        plan.smudge = None;
+                        if let Some(changed) = self.paint_wet_tiles(&mut stroke.before, &mut stroke.coverage,
+                            index, &plan, dab, radius, geometry.raster_axes().1)? {
+                            stroke.first_dab = false;
+                            Self::commit_wet(stroke, wet)?;
+                            return Ok(changed);
+                        }
+                    }
+                    dab.resolve_output()?;
+                    let sample = |x: f64, y: f64| {
+                        let (u, v) = geometry.normalized(x - point.x, y - point.y, radius);
+                        let ink = dab.sample(u.clamp(0., 1.), v.clamp(0., 1.));
+                        wet_color.map_or(ink, |transform| transform.apply(ink))
+                    };
+                    let changed = self.paint_round_tiles(
+                        &mut stroke.rgba_scratch,
+                        &mut stroke.before, &mut stroke.coverage, index, (x0, y0, x1, y1),
+                        dab_color, erase, false, flow,
+                        (!wet_smudge).then_some((pressure, stroke.brush.opacity)),
+                        None, false, Some(&sample), None, shape,
+                    )?;
+                    stroke.first_dab = false;
+                    Self::commit_wet(stroke, wet)?;
+                    return Ok(changed);
+                }
                 if smear {
                     if let Some(changed) = self.smudge_round_tiles(
                         &mut stroke.before,
@@ -3010,9 +3065,9 @@ impl Document {
                         &mut stroke.coverage,
                         index,
                         (x0, y0, x1, y1),
-                        stroke.color_sample,
+                        dab_color,
                         erase,
-                        stroke.brush.mode == BrushMode::Erase,
+                        erase && stroke.brush.mode == BrushMode::Erase,
                         flow,
                         (capped && !airbrush_tick).then_some((pressure, stroke.brush.opacity)),
                         airbrush_tick.then_some((stroke.brush.opacity, pressure)),
@@ -3024,6 +3079,7 @@ impl Document {
                 }
             }
         }
+        if let Some(dab) = wet.as_mut() { dab.resolve_output()?; }
         let smudge = if wet_smudge {
             None
         } else {
@@ -3043,7 +3099,7 @@ impl Document {
             && write_blend == crate::BlendMode::Normal
             && stroke.brush.opacity >= 1.
             && flow >= 1.
-            && (erase || stroke.color_sample.alpha() >= 1.)
+            && (erase || dab_color.alpha() >= 1.)
             && !stroke.program.color.active()
             && stroke.taper.is_none();
         stroke.first_dab = false;
@@ -3136,7 +3192,7 @@ impl Document {
                                 &mut stroke.before,
                                 &mut stroke.coverage,
                                 &mut stroke.solid_tiles,
-                                (!erase).then(|| stroke.color_sample.scaled(stroke.brush.opacity)),
+                                (!erase).then(|| dab_color.scaled(stroke.brush.opacity)),
                                 index,
                                 coord,
                                 (tx, ty),
@@ -3344,7 +3400,7 @@ impl Document {
                                 * pressure_opacity.unwrap_or(1.)
                                 * if paper_texture { texture_amount } else { 1. };
                         }
-                        let mut paint_color = stroke.color_sample;
+                        let mut paint_color = dab_color;
                         let base = if airbrush_tick {
                             before
                         } else if let Some(wet) = &wet {
@@ -3414,7 +3470,7 @@ impl Document {
                                 let prior = prior_coverage
                                     .as_ref()
                                     .map_or(Pixel::TRANSPARENT, |p| p[offset]);
-                                let c = stroke.color_sample.components();
+                                let c = dab_color.components();
                                 let a = c[3];
                                 let delta = accumulated - previous;
                                 let old = prior.components();

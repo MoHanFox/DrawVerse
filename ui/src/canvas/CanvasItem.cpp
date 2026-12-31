@@ -555,7 +555,8 @@ bool CanvasItem::gpuDisplay() const {
 QVariantMap CanvasItem::compositionStatistics()const{
     const auto &c=*m_compositionCounters;
     return {{"currentEpoch",m_compositionEpoch},{"retries",m_compositionRetries},{"failed",m_compositionFailed},{"adjustmentUpdates",c.adjustmentUpdates.load()},{"uploads",c.uploads.load()},{"uploadBytes",c.uploadBytes.load()},{"passes",c.passes.load()},
-        {"replayTiles",c.replayTiles.load()},{"continuedTiles",c.continuedTiles.load()},{"replayDabs",c.replayDabs.load()},{"planeTiles",c.planeTiles.load()},
+        {"replayTiles",c.replayTiles.load()},{"continuedTiles",c.continuedTiles.load()},{"replayDabs",c.replayDabs.load()},{"planeTiles",c.planeTiles.load()},{"coatContinued",c.coatContinued.load()},{"materialTiles",c.materialTiles.load()},
+        {"nativeInkUploads",c.nativeInkUploads.load()},{"nativeInkImports",c.nativeInkImports.load()},{"nativeInkReuses",c.nativeInkReuses.load()},
         {"pressureTiles",c.pressureTiles.load()},{"pressureContinued",c.pressureContinued.load()},
         {"adoptions",c.adoptions.load()},{"revision",c.revision.load()},{"epoch",c.epoch.load()},
         {"request",c.request.load()},{"textureBytes",c.textureBytes.load()},{"failures",c.failures.load()},
@@ -995,7 +996,8 @@ bool CanvasItem::paintShape(const QVariantList &path){
 void CanvasItem::moveGuided(InputSample sample) {
     if(m_recordShape){
         if(!m_previewShape && sample.pressure>m_shapeSample.pressure)m_shapeSample.pressure=sample.pressure;
-        emit shapeMove(sample.position,shortcutModifiersFromSystem().testFlag(Qt::ShiftModifier));
+        const auto mods=shortcutModifiersFromSystem();
+        emit shapeMove(sample.position,mods.testFlag(Qt::ShiftModifier),mods.testFlag(Qt::ControlModifier));
         if(m_previewShape)return;
     }
     if (m_snapping) {

@@ -55,7 +55,7 @@ public:
     Q_INVOKABLE bool dropImage(const QByteArray &bytes,bool newCanvas);
     Q_INVOKABLE QString presetData() const;
     Q_INVOKABLE bool storePresetData(const QString &data);
-    Q_INVOKABLE QString newCanvas(int width,int height,bool transparent,const QString &name,int dpi);
+    Q_INVOKABLE QString newCanvas(int width,int height,bool transparent,const QString &name,int dpi,int bits=32);
     Q_INVOKABLE QString newDocument(int width,int height,bool transparent=false);
     Q_INVOKABLE QString openDocument(const QUrl &url);
     Q_INVOKABLE bool moveDocument(const QString &id,const QString &host);

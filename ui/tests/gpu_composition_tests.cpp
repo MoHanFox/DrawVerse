@@ -106,6 +106,12 @@ private slots:
         QTest::newRow("pressure")<<false<<true;
         QTest::newRow("pressureWhite")<<true<<true;
         QTest::newRow("pressureOverPaint")<<false<<true;
+        QTest::newRow("eraseWhite")<<true<<true;
+        QTest::newRow("eraseOverPaint")<<false<<true;
+        QTest::newRow("softCore")<<false<<true;
+        QTest::newRow("longPressure")<<true<<true;
+        QTest::newRow("textureCoat")<<false<<true;
+        QTest::newRow("textureErase")<<false<<true;
     }
     void residentInk(){
         QFETCH(bool,white);
@@ -122,27 +128,94 @@ private slots:
         const auto readback=std::make_shared<CompositionReadback>();canvas->observeCompositionReadback(readback);
         canvas->setClient(&client);window.show();QVERIFY(QTest::qWaitForWindowExposed(&window));
         canvas->actualSize();
-        client.setBrushRadius(1000);client.setBrushSpacing(.14);client.brushLibrary()->setHardness(0);
+        const QByteArray tag=QTest::currentDataTag();
+        client.setEraser(tag=="eraseWhite");
+        client.setBrushRadius(1000);client.setBrushSpacing(.14);
+        client.brushLibrary()->setHardness(tag=="softCore"?.15:0);
+        if(tag=="softCore")client.setBrushOpacity(.65);
         client.brushLibrary()->setPressureSize(false);
         client.brushLibrary()->setPressureOpacity(pressure);
         client.brushLibrary()->setPressureFlow(pressure);
         client.inspectCompute();
         QTRY_VERIFY_WITH_TIMEOUT(!client.computeDevice().isEmpty() && !client.computeBusy(),10000);
         QTRY_VERIFY(client.compositionPacket());
-        const bool overPaint=QByteArray(QTest::currentDataTag())=="pressureOverPaint";
+        CompositionPacketPtr activeInk;
+        const bool overPaint=tag=="pressureOverPaint" || tag=="eraseOverPaint" || tag.startsWith("texture");
         for(auto color:{QColor("#1976bc"),QColor("#eb7930")}){
+            const bool textured=tag.startsWith("texture") && color==QColor("#eb7930");
+            if(textured){
+                if(tag=="textureErase")client.setEraser(true);
+                QImage image(32,32,QImage::Format_RGBA8888);
+                for(int y=0;y<32;++y)for(int x=0;x<32;++x)
+                    image.setPixelColor(x,y,QColor(15,30,50,80+(x*7+y*13)%176));
+                auto path=temp.filePath("grain.png");
+                QVERIFY(image.save(path));
+                QSignalSpy finished(&client,&PaintCoreClient::brushFileFinished);
+                QVERIFY(client.importBrushTip(QUrl::fromLocalFile(path),1));
+                QTRY_COMPARE(finished.size(),1);
+                QVERIFY(finished.first()[0].toBool());
+                auto *lib=client.brushLibrary();
+                QVERIFY(lib->setTextureResource(lib->selectedId(),lib->maskResource()));
+                auto texture=lib->texture();
+                texture["enabled"]=true;
+                texture["scale"]=1.;
+                QVERIFY(lib->setTexture(texture));
+                client.setBrushRadius(1000);
+                client.setBrushSpacing(.06);
+                lib->setPressureSize(false);
+                lib->setPressureOpacity(true);
+                lib->setPressureFlow(true);
+            }
+            if(tag=="eraseOverPaint" && color==QColor("#eb7930")){
+                client.setEraser(true);
+                client.setBrushRadius(1000);
+                client.brushLibrary()->setHardness(.15);
+                client.brushLibrary()->setPressureSize(false);
+                client.brushLibrary()->setPressureOpacity(true);
+                client.brushLibrary()->setPressureFlow(true);
+                client.setBrushOpacity(.7);
+            }
             client.setBrushColor(color);
             const auto depth=client.undoDepth();
             InputSample point;point.position={20,83};point.pressure=1;point.tool=PAINT_TOOL_MOUSE;
             if(pressure){point.tool=PAINT_TOOL_PEN;point.capabilities=PAINT_INPUT_PRESSURE;point.pressure=.35f;}
-            const auto priorTiles=canvas->compositionStatistics()["pressureTiles"].toULongLong();
+            const auto stat=textured?"materialTiles":"pressureTiles";
+            const auto priorTiles=canvas->compositionStatistics()[stat].toULongLong();
             QVERIFY(client.beginStroke(point));
             if(pressure){
-                QTRY_VERIFY(canvas->compositionStatistics()["pressureTiles"].toULongLong()>priorTiles);
+                if(!textured)QTRY_VERIFY_WITH_TIMEOUT(canvas->compositionStatistics()[stat].toULongLong()>priorTiles,5000);
                 point.position={180,112};point.timestamp=40000000;point.pressure=.95f;
                 client.strokeTo(point);point.pressure=.2f;
             }
-            point.position={360,128};point.timestamp=80000000;
+            if(textured){
+                // The mirror starts with an empty atlas. Capture a complete
+                // log before the rolling 64-dab window evicts its first dab.
+                if(qEnvironmentVariableIsSet("DV_TEST_SHARED_INK")){
+                    QTRY_VERIFY_WITH_TIMEOUT(canvas->compositionStatistics()[stat].toULongLong()>priorTiles,5000);
+                    activeInk=client.compositionPacket();
+                }
+                for(int i=0;i<12;++i){
+                    point.position={i%2?20.:360.,i%2?18.:235.};
+                    point.timestamp+=40000000;
+                    point.pressure=.3f+.65f*i/12;
+                    client.strokeTo(point);
+                    QTest::qWait(20);
+                }
+                QTRY_VERIFY_WITH_TIMEOUT(canvas->compositionStatistics()["materialTiles"].toULongLong()>24,5000);
+            }
+            if(tag=="longPressure"){
+                quint64 priorLong=0;
+                for(int i=0;i<96;++i){
+                    if(i==80)priorLong=canvas->compositionStatistics()["pressureContinued"].toULongLong();
+                    point.position={i%2?20.:360.,i%2?18.:235.};
+                    point.timestamp+=40000000;
+                    point.pressure=.2f+.75f*i/96;
+                    client.strokeTo(point);
+                    QTest::qWait(15);
+                }
+                QTRY_VERIFY(canvas->compositionStatistics()["pressureContinued"].toULongLong()>priorLong);
+            }
+            point.position={360,128};point.timestamp+=40000000;
             client.strokeTo(point);client.endStroke();
             QTRY_COMPARE(client.undoDepth(),depth+1);
             QTRY_VERIFY_WITH_TIMEOUT(client.compositionPacket() && client.compositionPacket()->info.key.revision==client.revision() &&
@@ -152,11 +225,53 @@ private slots:
         const auto packet=client.compositionPacket();
         for(auto &tile:packet->data)QCOMPARE(tile->bytes.size(),65536);
         QVERIFY(!packet->data.empty());
-        QVERIFY(!packet->data.front()->dabs.empty());
+        if(!tag.startsWith("texture"))QVERIFY(!packet->data.front()->dabs.empty());
+        if(tag=="longPressure")QCOMPARE(packet->data.front()->dabs.size(),64);
         QVERIFY(canvas->compositionStatistics()[pressure?"pressureTiles":"replayTiles"].toULongLong()>0);
         QVERIFY(canvas->compositionStatistics()[pressure?"pressureContinued":"continuedTiles"].toULongLong()>0);
         readback->request(*packet);window.update();
         QTRY_VERIFY_WITH_TIMEOUT((window.update(),readback->completed.load()==2),10000);
+        if(tag.startsWith("texture") && qEnvironmentVariableIsSet("DV_TEST_SHARED_INK")){
+            // A second render device consumes the same immutable stroke packet.
+            // Avoid attaching a second interactive viewport to the document.
+            struct Mirror final : QQuickItem {
+                CompositionPacketPtr source;
+                std::shared_ptr<CompositionCounters> stats=std::make_shared<CompositionCounters>();
+                Mirror(QQuickItem *parent,CompositionPacketPtr p):QQuickItem(parent),source(std::move(p)){
+                    setSize({384,256});
+                    setFlag(ItemHasContents,true);
+                    stats->readback=std::make_shared<CompositionReadback>();
+                    stats->readback->request(*source);
+                }
+                QSGNode *updatePaintNode(QSGNode *old,UpdatePaintNodeData *) override {
+                    if(old)return old;
+                    auto *node=CompositionNode::create(window(),source,stats,[](QString,CompositionPacketPtr){},[](CompositionPacketPtr){});
+                    if(node)node->setRect(boundingRect());
+                    return node;
+                }
+            };
+            QQuickWindow second;second.resize(384,256);
+            QVERIFY(activeInk && !activeInk->data.empty());
+            auto *mirror=new Mirror(second.contentItem(),activeInk);
+            second.show();QVERIFY(QTest::qWaitForWindowExposed(&second));
+            auto result=mirror->stats->readback;
+            QTRY_VERIFY_WITH_TIMEOUT((second.update(),result->completed.load()==2),10000);
+            auto uploads=canvas->compositionStatistics()["nativeInkUploads"].toULongLong();
+            qInfo()<<"D3D11 immutable ink, uploads/imports/reuses"<<uploads
+                   <<mirror->stats->nativeInkImports.load()<<mirror->stats->nativeInkReuses.load()
+                   <<"mirror uploads/material tiles"<<mirror->stats->nativeInkUploads.load()<<mirror->stats->materialTiles.load();
+            if(qEnvironmentVariableIsSet("DV_REQUIRE_SHARED_INK")){
+                QVERIFY(uploads>0);
+                QVERIFY(mirror->stats->nativeInkImports.load()+mirror->stats->nativeInkReuses.load()>0);
+            }
+            std::lock_guard lock(result->mutex);
+            QCOMPARE(result->linear.size(),384*256*16);
+            for(int y=0;y<256;++y)for(int x=0;x<384;++x){
+                Pixel actual{};std::memcpy(actual.data(),result->linear.constData()+(y*384+x)*16,16);
+                auto expected=reference(*activeInk,x,y);
+                for(int c=0;c<4;++c)QVERIFY(std::abs(actual[c]-expected[c])<2e-5);
+            }
+        }
         std::lock_guard lock(readback->mutex);
         QCOMPARE(readback->linear.size(),384*256*16);
         for(int y=0;y<256;++y)for(int x=0;x<384;++x){

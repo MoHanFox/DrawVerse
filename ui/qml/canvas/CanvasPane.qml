@@ -81,7 +81,7 @@ Rectangle {
             guideEditing:guide.visible && (guide.panel===1 || guide.shapes.released || guide.shapes.settingsOpen || guide.shapes.kind>=0)
             shapeAssist:guide.canDraw && guide.shapes.config.enabled && !root.ownClient.smudgeTool
             onShapeStart:point=>guide.shapes.start(point)
-            onShapeMove:(point,constrain)=>guide.shapes.move(point,constrain)
+            onShapeMove:(point,constrain,proportional)=>guide.shapes.move(point,constrain,proportional)
             onShapeEnd:guide.shapes.end()
             onShapeAbort:guide.shapes.reset()
             snapEnabled:guide.canDraw && guide.references.length>0
@@ -274,8 +274,8 @@ Rectangle {
         MenuRule {}
         Action {objectName:"contextFeather";text:Theme.t("羽化…");enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(0)}
         MenuRule {}
-        Action {objectName:"contextCopyLayer";text:"通过复制创建图层";enabled:selectionContext.available;onTriggered:root.ownClient.selectionPixels(1)}
-        Action {objectName:"contextCutLayer";text:"通过剪切创建图层";enabled:selectionContext.available;onTriggered:root.ownClient.selectionPixels(2)}
+        Action {objectName:"contextCopyLayer";text:Theme.t("通过复制创建图层");enabled:selectionContext.available;onTriggered:root.ownClient.selectionPixels(1)}
+        Action {objectName:"contextCutLayer";text:Theme.t("通过剪切创建图层");enabled:selectionContext.available;onTriggered:root.ownClient.selectionPixels(2)}
         MenuRule {}
         Action {objectName:"contextFill";text:Theme.t("填充…");enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(3)}
         Action {objectName:"contextStroke";text:Theme.t("描边…");enabled:selectionContext.available;onTriggered:selectionEditWindow.openFor(4)}
@@ -550,7 +550,7 @@ Rectangle {
                 Controls.CompactCheckBox {
                     id:frost
                     visible:blur.kind===3; enabled:!blur.ending
-                    height:28;text:Theme.t("磨砂");tooltip:"保留明暗交界处的细颗粒"
+                    height:28;text:Theme.t("磨砂");tooltip:Theme.t("保留明暗交界处的细颗粒")
                     onClicked:blur.schedule()
                 }
                 Controls.CompactComboBox {
@@ -618,12 +618,12 @@ Rectangle {
             Row {
                 id:hints;anchors.centerIn:parent;spacing:10
                 Repeater {
-                    model:blur.kind>=7 ? [blur.kind===9?"左右拖动调整色块大小":"左右拖动调整强度"] : blur.kind!==5 ? [Theme.t("左右拖动调整半径")]
+                    model:blur.kind>=7 ? [blur.kind===9?Theme.t("左右拖动调整色块大小"):Theme.t("左右拖动调整强度")] : blur.kind!==5 ? [Theme.t("左右拖动调整半径")]
                         : !blur.points.length ? [Theme.t("双击创建路径点")]
-                        : dragBlur.pressed && dragBlur.curve ? ["拖动中点调整曲率"]
+                        : dragBlur.pressed && dragBlur.curve ? [Theme.t("拖动中点调整曲率")]
                         : blur.selected<0 ? [Theme.t("单击选中路径点"),Theme.t("双击新建路径")]
-                        : dragBlur.pressed && dragBlur.moved ? [dragBlur.hit<0?"左右拖动调整路径强度":Theme.t("拖动路径点")]
-                        : [Theme.t("双击连接新点"),"左右拖动调整强度",Theme.t("Del 删除点")]
+                        : dragBlur.pressed && dragBlur.moved ? [dragBlur.hit<0?Theme.t("左右拖动调整路径强度"):Theme.t("拖动路径点")]
+                        : [Theme.t("双击连接新点"),Theme.t("左右拖动调整强度"),Theme.t("Del 删除点")]
                     delegate:Row {
                         required property int index
                         required property string modelData

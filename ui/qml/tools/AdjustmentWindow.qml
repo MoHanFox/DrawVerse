@@ -92,7 +92,7 @@ PanelWindow {
         if(presetAction==="add")presetIndex=list.length+1
         presetAction="";body.forceActiveFocus()
     }
-    title: kind===11?Theme.t("色彩平衡"):kind===12?Theme.t("黑白"):kind===0?Theme.t("曲线"):kind===1?Theme.t("色阶"):"色相 / 饱和度 / 明度"
+    title: kind===11?Theme.t("色彩平衡"):kind===12?Theme.t("黑白"):kind===0?Theme.t("曲线"):kind===1?Theme.t("色阶"):Theme.t("色相 / 饱和度 / 明度")
     function reset() {
         presetAction="";presetIndex=0;zone=1;preserve=true
         tones=kind===12?sketch.slice():[0,0,0,0,0,0,0,0,0]

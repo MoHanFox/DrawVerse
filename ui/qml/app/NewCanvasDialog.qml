@@ -22,8 +22,9 @@ ModalWindow {
     property var saved: []
     property var clipboard: []
     readonly property var tabs: [Theme.t("最近使用项"),Theme.t("已保存"),Theme.t("图稿和插图")]
-    function preset(name,w,h,ppi=72,transparent=false) {
-        return {name:name,w:w,h:h,ppi:ppi,transparent:transparent}
+    readonly property int channelBits: [8,16,32][depthChoice.currentIndex] || 32
+    function preset(name,w,h,ppi=72,transparent=false,bits=32) {
+        return {name:name,w:w,h:h,ppi:ppi,transparent:transparent,bits:bits}
     }
     readonly property var defaults: [
         preset(Theme.t("默认画布"),960,640),preset(Theme.t("高清画布"),1920,1080),preset(Theme.t("方形画布"),2048,2048,300)]
@@ -44,6 +45,7 @@ ModalWindow {
         pixelWidth=p.w
         pixelHeight=p.h
         backgroundChoice.currentIndex=p.transparent ? 1 : 0
+        depthChoice.currentIndex=p.bits===8 ? 0 : p.bits===16 ? 1 : 2
         selected=i
         error=""
     }
@@ -55,11 +57,11 @@ ModalWindow {
         selected=-1
     }
     function current(name) {
-        return preset(name,pixelWidth,pixelHeight,ppi.value,backgroundChoice.currentIndex===1)
+        return preset(name,pixelWidth,pixelHeight,ppi.value,backgroundChoice.currentIndex===1,channelBits)
     }
     function store(nextSaved,nextRecent) {
         if (!manager.storePresetData(JSON.stringify({saved:nextSaved,recent:nextRecent}))) {
-            error="无法写入预设设置"
+            error=Theme.t("无法写入预设设置")
             return false
         }
         saved=nextSaved
@@ -68,7 +70,7 @@ ModalWindow {
     }
     function savePreset() {
         const name=presetName.text.trim()
-        if (!name || saved.some(p=>p.name===name)) { error="请填写未使用的预设名称"; return }
+        if (!name || saved.some(p=>p.name===name)) { error=Theme.t("请填写未使用的预设名称"); return }
         if (!store([current(name)].concat(saved),recent)) return
         saving=false
         category=1
@@ -76,12 +78,12 @@ ModalWindow {
         error=""
     }
     function createDocument() {
-        if (!manager.newCanvas(pixelWidth,pixelHeight,backgroundChoice.currentIndex===1,docName.text,ppi.value)) {
-            error="当前无法创建画布，请先结束编辑"
+        if (!manager.newCanvas(pixelWidth,pixelHeight,backgroundChoice.currentIndex===1,docName.text,ppi.value,channelBits)) {
+            error=Theme.t("当前无法创建画布，请先结束编辑")
             return
         }
         const p=current(Theme.t("自定"))
-        store(saved,[p].concat(recent.filter(r=>r.w!==p.w || r.h!==p.h || r.ppi!==p.ppi || r.transparent!==p.transparent)).slice(0,16))
+        store(saved,[p].concat(recent.filter(r=>r.w!==p.w || r.h!==p.h || r.ppi!==p.ppi || r.transparent!==p.transparent || (r.bits || 32)!==p.bits)).slice(0,16))
         close()
     }
     onAboutToShow: {
@@ -176,7 +178,7 @@ ModalWindow {
                         visible: root.category===0
                         enabled: root.recent.length>0
                         implicitWidth: 20; implicitHeight: 20; padding: 3
-                        glyph: "trash"; tooltip: "清空最近使用的画布预设"
+                        glyph: "trash"; tooltip: Theme.t("清空最近使用的画布预设")
                         onClicked: {
                             if (!root.store(root.saved, [])) return
                             if (root.selected>=root.clipboard.length) root.selected=-1
@@ -190,7 +192,7 @@ ModalWindow {
                     cellWidth: width/Math.max(1,Math.floor(width/157)); cellHeight: 148
                     clip: true; model: root.items
                     ScrollBar.vertical: ScrollBar {}
-                    Label { anchors.centerIn: parent; visible: !grid.count; color: Theme.muted; text: "点击文档名右侧的保存图标，添加预设" }
+                    Label { anchors.centerIn: parent; visible: !grid.count; color: Theme.muted; text: Theme.t("点击文档名右侧的保存图标，添加预设") }
                     delegate: Rectangle {
                         required property var modelData
                         required property int index
@@ -207,8 +209,9 @@ ModalWindow {
                         Column {
                             anchors.centerIn: parent; width: parent.width-8; spacing: 5
                             Icon { width: 56; height: 56; anchors.horizontalCenter: parent.horizontalCenter; name: modelData.name===Theme.t("剪贴板") ? "clipboard" : root.category===2 ? "photo" : "newPage"; color: Theme.text }
-                            Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; textFormat: Text.PlainText; text: modelData.name; color: Theme.strongText }
+                            Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; textFormat: Text.PlainText; text: root.category===0 && ["自定","Custom"].includes(modelData.name) ? Theme.t("自定") : modelData.name; color: Theme.strongText }
                             Caption { width: parent.width; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 10; elide: Text.ElideRight; text: modelData.w+" × "+modelData.h+" px @ "+modelData.ppi+" ppi" }
+                            Caption { width:parent.width; horizontalAlignment:Text.AlignHCenter; font.pixelSize:10; color:Theme.muted; text:"RGB  ·  "+(modelData.bits===8 ? Theme.t("8 位") : modelData.bits===16 ? Theme.t("16 位") : Theme.t("32 位浮点")) }
                         }
                         IconButton {
                             visible: root.category===1; anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 4
@@ -282,11 +285,59 @@ ModalWindow {
                                 Caption { text:Theme.t("像素 / 英寸") }
                             }
                             Caption { text:Theme.t("颜色模式") }
-                            Caption { text:"RGB 颜色   ·   32 位浮点" }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Caption { text:Theme.t("RGB 颜色"); Layout.preferredWidth:96 }
+                                Choice {
+                                    id:depthChoice
+                                    objectName:"canvasBitDepth"
+                                    model:[Theme.t("8 位"),Theme.t("16 位"),Theme.t("32 位浮点")]
+                                    currentIndex:2
+                                    onActivated:root.selected=-1
+                                }
+                            }
                             Caption { text:Theme.t("背景内容") }
                             Choice { id:backgroundChoice; objectName:"canvasBackground"; model:[Theme.t("白色"),Theme.t("透明")]; onActivated:root.selected=-1 }
-                            SettingsButton { id:advanced; flatAction:true; checkable:true; checked:true; text:checked?Theme.t("⌄  高级选项"):Theme.t("›  高级选项") }
-                            Caption { visible:advanced.checked; text:"线性 sRGB    ·    方形像素" }
+                            ToolButton {
+                                id:advanced
+                                Layout.fillWidth:true
+                                implicitHeight:28
+                                checkable:true
+                                text:Theme.t("高级选项")
+                                background:Rectangle {
+                                    radius:4
+                                    color:advanced.hovered || advanced.down ? Theme.hover : "transparent"
+                                }
+                                contentItem:RowLayout {
+                                    spacing:8
+                                    Item {
+                                        Layout.preferredWidth:12; Layout.preferredHeight:12
+                                        rotation:advanced.checked ? 90 : 0
+                                        Behavior on rotation { NumberAnimation { duration:140; easing.type:Easing.OutCubic } }
+                                        Rectangle { x:4; y:4; width:6; height:1.4; radius:0.7; rotation:45; color:Theme.text }
+                                        Rectangle { x:4; y:8; width:6; height:1.4; radius:0.7; rotation:-45; color:Theme.text }
+                                    }
+                                    Caption { text:advanced.text }
+                                    Rectangle { Layout.fillWidth:true; implicitHeight:1; color:Theme.controlEdge }
+                                }
+                            }
+                            Rectangle {
+                                Layout.fillWidth:true
+                                implicitHeight:advanced.checked ? 64 : 0
+                                visible:implicitHeight>0
+                                clip:true
+                                radius:5
+                                color:Theme.surface
+                                Behavior on implicitHeight { NumberAnimation { duration:150; easing.type:Easing.OutCubic } }
+                                GridLayout {
+                                    x:10; y:9; width:parent.width-20; columns:2; rowSpacing:9
+                                    Caption { text:Theme.t("颜色配置文件"); color:Theme.muted }
+                                    Caption { text:root.channelBits===32 ? Theme.t("线性 sRGB") : "sRGB"; Layout.alignment:Qt.AlignRight }
+                                    Caption { text:Theme.t("像素长宽比"); color:Theme.muted }
+                                    Caption { text:Theme.t("方形像素"); Layout.alignment:Qt.AlignRight }
+                                }
+                            }
                             Caption { text:root.pixelWidth+" × "+root.pixelHeight+Theme.t(" 像素") }
                         }
                     }

@@ -164,8 +164,7 @@ pub unsafe extern "C" fn paint_session_submit(
         pointers::write(out_sequence, 0)?;
         runtime::outside_callback()?;
         let command = pointers::read_sized(command)?;
-        if command.reserved[1] != 0
-            || (command.kind != PAINT_COMMAND_NEW_CANVAS && command.reserved[0] != 0)
+        if command.kind != PAINT_COMMAND_NEW_CANVAS && command.reserved != [0; 2]
         {
             return Err(ApiError::invalid("command reserved fields must be zero"));
         }
@@ -185,7 +184,13 @@ pub unsafe extern "C" fn paint_session_submit(
                     if !(1..=12000).contains(&dpi) || command.visible > 1 {
                         return Err(ApiError::invalid("invalid canvas resolution or background"));
                     }
-                    Operation::NewCanvas(command.width, command.height, dpi, command.visible == 1)
+                    let bits = match command.reserved[1] {
+                        0 | 32 => 32,
+                        8 => 8,
+                        16 => 16,
+                        _ => return Err(ApiError::invalid("invalid RGB bit depth")),
+                    };
+                    Operation::NewCanvas(command.width, command.height, dpi, command.visible == 1, bits)
                 } else if command.kind == PAINT_COMMAND_NEW_WHITE_DOCUMENT {
                     Operation::NewWhite(command.width, command.height)
                 } else {

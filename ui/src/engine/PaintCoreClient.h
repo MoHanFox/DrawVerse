@@ -261,7 +261,7 @@ public:
     QString transferTask() const;
     bool fileBusy() const { return m_fileBusy; }
     QString documentName() const;
-    void initializeCanvasMetadata(const QString &name,int dpi) { m_untitledName=name; m_initialDpi=dpi; emit stateChanged(); }
+    void initializeCanvasMetadata(const QString &name,int dpi,int bits) { m_initialBits=bits; m_untitledName=name; m_initialDpi=dpi; emit stateChanged(); }
     QUrl documentUrl() const { return m_documentUrl; }
     QUrl sourceUrl() const { return m_sourceUrl; }
     int documentWidth() const { return m_width; }
@@ -701,7 +701,7 @@ private:
     bool m_ready = false, m_drawing = false, m_closing = false, m_modified = false, m_dropStroke = false;
     bool m_fileBusy = false, m_fileOpening = false, m_backendFailed = false;
     QString m_untitledName;
-    int m_initialDpi=72;
+    int m_initialDpi=72, m_initialBits=32;
     QUrl m_documentUrl, m_sourceUrl, m_fileUrl;
     int m_transferKind = 0;
     bool m_guidePreparing=false,m_submittingGuide=false;

@@ -29,11 +29,13 @@ fn entry(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str, max: u64) -> Resul
     if file.size() > max {
         return Err(Error::Limit("archive entry bytes"));
     }
+    let expected = file.size();
     let mut bytes = Vec::new();
+    bytes.try_reserve_exact(expected as usize).map_err(|_|Error::Limit("archive allocation"))?;
     Read::by_ref(&mut file)
-        .take(max + 1)
+        .take(expected + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max {
+    if bytes.len() as u64 != expected {
         return Err(Error::Limit("archive entry bytes"));
     }
     Ok(bytes)
@@ -452,7 +454,7 @@ pub(crate) fn decode(
     storage: std::sync::Arc<paint_storage::ScratchSpace>,
 ) -> Result<Document> {
     // zip's filename index collapses duplicate entries. Inspect the original
-    // single-disk ZIP32 entry count as well; ZIP64 is unnecessary within our bounds.
+    // single-disk entry count. Large offsets may still use ZIP64.
     let footer = bytes
         .windows(4)
         .enumerate()
@@ -505,12 +507,13 @@ pub(crate) fn decode(
         ) {
             return Err(Error::Unsupported("ZIP compression".into()));
         }
+        // Deflate cannot encode more than 258 bytes per pair of one-bit symbols.
+        if f.size() > f.compressed_size().saturating_mul(1032) {
+            return Err(Error::Limit("impossible ZIP expansion"));
+        }
         total = total
             .checked_add(f.size())
             .ok_or(Error::Limit("archive size overflow"))?;
-        if total > 512 * 1024 * 1024 {
-            return Err(Error::Limit("archive exceeds 512 MiB uncompressed"));
-        }
     }
     {
         let first = zip.by_index(0)?;
@@ -636,6 +639,12 @@ pub(crate) fn decode(
             storage,
         )?;
     }
+    if names.contains("drawverse/depth.txt") {
+        let value = entry(&mut zip, "drawverse/depth.txt", 8)?;
+        let depth = std::str::from_utf8(&value).ok().and_then(|s| s.parse().ok())
+            .ok_or(Error::Invalid("RGB bit depth"))?;
+        document.initialize_bit_depth(depth)?;
+    }
     if names.contains("drawverse/dpi.txt") {
         let bytes = entry(&mut zip, "drawverse/dpi.txt", 16)?;
         let dpi = std::str::from_utf8(&bytes)
@@ -681,7 +690,7 @@ pub(crate) fn encode(
     zip.write_all(b"image/openraster")?;
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     if snapshot.layers().iter().any(|l| l.is_image() || l.adjustment_filter().is_some()) {
-        zip.start_file("drawverse/layers.bin", options)?;
+        zip.start_file("drawverse/layers.bin", options.compression_level(Some(1)).large_file(true))?;
         zip.write_all(&snapshot.embedded_layers()?)?;
     }
     let unlinked = snapshot
@@ -779,7 +788,7 @@ pub(crate) fn encode(
             }
         }
         let path = format!("data/layer{index}.png");
-        zip.start_file(&path, options)?;
+        zip.start_file(&path, options.compression_method(CompressionMethod::Stored).large_file(true))?;
         raster::png(&mut zip, &rgba, w, h)?;
         let props = layer.properties();
         let a = layer.appearance();
@@ -810,6 +819,8 @@ pub(crate) fn encode(
         options,
     )?;
     zip.write_all(xml.as_bytes())?;
+    zip.start_file("drawverse/depth.txt", options)?;
+    zip.write_all(snapshot.bit_depth.to_string().as_bytes())?;
     zip.start_file("drawverse/dpi.txt", options)?;
     zip.write_all(snapshot.dpi.to_string().as_bytes())?;
     if extended {

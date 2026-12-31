@@ -16,6 +16,11 @@
 #include <QImageReader>
 #include <QBuffer>
 #include <QFileInfo>
+#include <QFile>
+#include <QDataStream>
+#include <QtEndian>
+#include <cmath>
+#include <bit>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -23,12 +28,112 @@
 #include <QtCore/private/qzipreader_p.h>
 
 namespace {
+// Load only a thumbnail or sampled rows of the merged image on the provider thread.
+static QImage psdPreview(const QString &path, QSize bounds) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly) || file.read(6) != QByteArray("8BPS\0\1",6)
+        || !file.seek(12)) return {};
+    QDataStream in(&file);
+    quint16 channels, bits, mode;
+    quint32 h, w, length;
+    in >> channels >> h >> w >> bits >> mode >> length;
+    if (!w || !h || w > 30000 || h > 30000 || channels < 1 || channels > 56
+        || !file.seek(file.pos()+length)) return {};
+    in >> length;
+    const auto end = file.pos()+length;
+    if (end > file.size()) return {};
+    while (file.pos()+12 <= end && file.read(4) == "8BIM") {
+        quint16 id;
+        quint8 name;
+        in >> id >> name;
+        if (!file.seek(file.pos()+(name|1))) return {};
+        in >> length;
+        const auto next = file.pos()+length+(length&1);
+        if (next > end) return {};
+        if ((id == 1036 || id == 1033) && length > 28 && length <= 8*1024*1024) {
+            quint32 format;
+            in >> format;
+            if (format == 1 && file.seek(file.pos()+24)) {
+                QBuffer buffer;
+                buffer.setData(file.read(length-28));
+                buffer.open(QIODevice::ReadOnly);
+                QImageReader reader(&buffer,"jpeg");
+                if (reader.size().isValid()) {
+                    reader.setScaledSize(reader.size().scaled(bounds, Qt::KeepAspectRatio).expandedTo(QSize(1,1)));
+                    auto image = reader.read();
+                    if (!image.isNull()) return id == 1033 ? image.rgbSwapped() : image;
+                }
+            }
+        }
+        if (!file.seek(next)) return {};
+    }
+    if (!file.seek(end) || (mode != 3 && mode != 1) || (bits != 8 && bits != 16 && bits != 32)
+        || (mode == 3 && channels < 3)) return {};
+    in >> length;
+    if (!file.seek(file.pos()+length)) return {};
+    quint16 compression;
+    in >> compression;
+    if (compression > 1 || in.status() != QDataStream::Ok) return {};
+    const int stride = int(w)*(bits/8);
+    QByteArray sizes;
+    if (compression) {
+        const int count = int(h)*channels*2;
+        sizes = file.read(count);
+        if (sizes.size() != count) return {};
+    }
+    const QSize source{int(w),int(h)};
+    QImage result(source.scaled(bounds.boundedTo(source),Qt::KeepAspectRatio).expandedTo(QSize(1,1)),QImage::Format_RGB888);
+    if (result.isNull()) return {};
+    qint64 offset = file.pos();
+    for (int c=0; c<(mode==1 ? 1 : 3); ++c) {
+        int dst=0;
+        for (int y=0; y<int(h); ++y) {
+            const int n = compression ? qFromBigEndian<quint16>(sizes.constData()+2*(c*h+y)) : stride;
+            offset += n;
+            if (dst>=result.height() || y!=dst*int(h)/result.height()) continue;
+            if (!file.seek(offset-n)) return {};
+            auto row=file.read(n);
+            if (row.size()!=n) return {};
+            if (compression) {
+                QByteArray decoded;
+                decoded.reserve(stride);
+                for (int i=0; i<n && decoded.size()<stride;) {
+                    const int k=qint8(row.at(i++));
+                    if (k==-128) continue;
+                    if (k<0 && i<n) decoded.append(1-k,row.at(i++));
+                    else if (k>=0 && i+k<n) { decoded.append(row.constData()+i,k+1); i+=k+1; }
+                    else return {};
+                }
+                if (decoded.size()!=stride) return {};
+                row=decoded;
+            }
+            auto *line=result.scanLine(dst++);
+            for (int x=0;x<result.width();++x) {
+                const auto *p=row.constData()+(x*int(w)/result.width())*(bits/8);
+                int value=quint8(*p);
+                if (bits==32) {
+                    const float f=std::bit_cast<float>(qFromBigEndian<quint32>(p));
+                    const float v=std::isfinite(f) ? qBound(0.f,f,1.f) : 0.f;
+                    value=qRound(255.f*(v<=0.0031308f ? 12.92f*v : 1.055f*std::pow(v,1.f/2.4f)-0.055f));
+                }
+                line[3*x+c]=uchar(value);
+                if (mode==1) line[3*x+1]=line[3*x+2]=uchar(value);
+            }
+        }
+    }
+    return result;
+}
 class RecentPreview final : public QQuickImageProvider {
 public:
     RecentPreview() : QQuickImageProvider(Image, ForceAsynchronousImageLoading) {}
     QImage requestImage(const QString &id, QSize *size, const QSize &requested) override {
         const auto path = QString::fromUtf8(QByteArray::fromBase64(
             id.section('/', 0, 0).toLatin1(), QByteArray::Base64UrlEncoding));
+        if (path.endsWith(".psd", Qt::CaseInsensitive)) {
+            auto image = psdPreview(path, requested.isEmpty() ? QSize(440,330) : requested);
+            if (size) *size = image.size();
+            return image;
+        }
         QBuffer thumbnail;
         QImageReader reader;
         if (path.endsWith(".ora", Qt::CaseInsensitive) || path.endsWith(".dvs", Qt::CaseInsensitive)) {
@@ -317,10 +422,10 @@ bool DocumentManager::storePresetData(const QString &data) {
     settings->sync();
     return settings->status()==QSettings::NoError;
 }
-QString DocumentManager::newCanvas(int width,int height,bool transparent,const QString &name,int dpi) {
-    if(dpi<1 || dpi>12000)return {};
+QString DocumentManager::newCanvas(int width,int height,bool transparent,const QString &name,int dpi,int bits) {
+    if(dpi<1 || dpi>12000 || (bits!=8 && bits!=16 && bits!=32))return {};
     const auto id=newDocument(width,height,transparent);
-    if(!id.isEmpty())client(id)->initializeCanvasMetadata(name.trimmed(),dpi);
+    if(!id.isEmpty())client(id)->initializeCanvasMetadata(name.trimmed(),dpi,bits);
     return id;
 }
 QString DocumentManager::newDocument(int width,int height,bool transparent){return create(width,height,transparent,{});}

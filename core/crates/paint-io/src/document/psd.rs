@@ -1,15 +1,16 @@
 use super::raster;
-use crate::{Error, MAX_PIXELS, Result, check, dimensions};
+mod translation;
+use crate::{check, dimensions, Error, Result};
 use effectcraft_psd::{
-    Node, Psd, Rect,
     write::{self, WDoc, WLayer, WMask},
+    Node, Psd, Rect,
 };
 use paint_core::{
     Adjustment, BlendMode, Document, DocumentSnapshot, ImportedLayer, LayerAppearance,
     LayerProperties,
 };
 use paint_task::CancellationToken;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{collections::BTreeMap, io::Write, sync::Arc};
 
 const KEYS: [&[u8; 4]; 28] = [
@@ -53,6 +54,27 @@ fn records(data: &[u8]) -> Result<Vec<Extra<'_>>> {
         return Ok(vec![]);
     }
     let mut li = block(&mut lm)?;
+    if li.is_empty() && lm.len() >= 4 {
+        block(&mut lm)?; // global layer mask
+        while lm.len() >= 12 {
+            if !matches!(take(&mut lm, 4)?, b"8BIM" | b"8B64") {
+                break;
+            }
+            let key = take(&mut lm, 4)?;
+            let value = block(&mut lm)?;
+            if matches!(key, b"Lr16" | b"Lr32" | b"Layr") && !value.is_empty() {
+                li = value;
+                if li.len() >= 6 && li[..2] == [0, 0] {
+                    li = block(&mut li)?;
+                }
+                break;
+            }
+            let pad = value.len().next_multiple_of(4) - value.len();
+            if lm.get(..pad).is_some_and(|p| p.iter().all(|b| *b == 0)) {
+                take(&mut lm, pad)?;
+            }
+        }
+    }
     if li.is_empty() {
         return Ok(vec![]);
     }
@@ -97,16 +119,7 @@ fn records(data: &[u8]) -> Result<Vec<Extra<'_>>> {
         if e.tags.get(b"clbl").and_then(|v| v.first()) == Some(&0) {
             e.advanced[0] |= 32;
         }
-        if e.tags.get(b"knko").and_then(|v| v.first()) == Some(&1) && e.advanced[0] & 24 == 0 {
-            e.advanced[0] |= 8;
-        }
-        if let Some(v) = e.tags.get(b"brst") {
-            for (i, p) in v.chunks_exact(4).take(3).enumerate() {
-                if p == [0, 0, 0, 0] {
-                    e.advanced[0] |= 1 << i;
-                }
-            }
-        }
+        translation::blend_flags(&mut e);
         result.push(e);
     }
     Ok(result)
@@ -188,6 +201,8 @@ fn filters(layer: &paint_core::Layer) -> Result<Vec<([u8; 4], Vec<u8>)>> {
                 "useTint",
                 DValue::Bool(v["colorize"].as_bool().unwrap_or(false)),
             );
+            let rgb = translation::tint_rgb(&v);
+            desc = desc.with("tintColor", DValue::Descriptor(Descriptor::rgb(rgb)));
             data.extend(16u32.to_be_bytes());
             effectcraft_psd::descriptor::write_descriptor(&mut data, &desc);
             blocks.push((*b"blwh", data));
@@ -238,42 +253,23 @@ fn adjustment(l: &effectcraft_psd::Layer, e: &Extra) -> Result<Option<(Adjustmen
         parameters = [1., if preserve { 1. } else { 0. }, 0., 0.];
         (11, json!({"tones":tones,"preserve":preserve}))
     } else if let Some(bytes) = e.tags.get(b"blwh") {
-        let mut tones = vec![];
-        for (i, (k, anchor)) in [
-            ("Rd  ", 49.84),
-            ("Yllw", 96.76),
-            ("Grn ", 86.25),
-            ("Cyn ", 90.53),
-            ("Bl  ", 29.79),
-            ("Mgnt", 57.02),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let p = bytes
-                .windows(8)
-                .position(|w| &w[..4] == k.as_bytes() && &w[4..] == b"long")
-                .ok_or_else(invalid)?;
-            let n = i32::from_be_bytes(
-                bytes
-                    .get(p + 8..p + 12)
-                    .ok_or_else(invalid)?
-                    .try_into()
-                    .map_err(|_| invalid())?,
-            );
-            tones.push(n);
-            lut[i / 3][i % 3] = (n as f32 - anchor) * 0.01;
-        }
-        lut[2] = [0.; 4];
         parameters[0] = 1.;
-        (12, json!({"tones":tones}))
+        (12, translation::black_white(bytes, &mut lut))
     } else if let Some(bytes) = e.tags.get(b"curv") {
         let mut b = *bytes;
-        take(&mut b, 5)?;
+        let pencil = take(&mut b, 5)?[0] != 0;
         let flags = word(&mut b)?;
         let mut curves = vec![vec![[0f32, 0.], [1., 1.]]; 4];
         for (c, pts) in curves.iter_mut().enumerate() {
             if flags & (1 << c) != 0 {
+                if pencil {
+                    *pts = take(&mut b, 256)?
+                        .iter()
+                        .enumerate()
+                        .map(|(x, y)| [x as f32 / 255., *y as f32 / 255.])
+                        .collect();
+                    continue;
+                }
                 let n = word(&mut b)?;
                 if !(2..=256).contains(&n) {
                     return Err(invalid());
@@ -286,7 +282,21 @@ fn adjustment(l: &effectcraft_psd::Layer, e: &Extra) -> Result<Option<(Adjustmen
                 }
             }
         }
+        let tables: Vec<_> = curves
+            .iter()
+            .map(|pts| {
+                if pencil {
+                    return None;
+                }
+                crate::brush_pressure::curve_samples(&serde_json::to_vec(pts).ok()?, true).ok()
+            })
+            .collect();
         let sample = |c: usize, x: f32| {
+            if let Some(table) = &tables[c] {
+                let t = x.clamp(0., 1.) * 256.;
+                let i = (t as usize).min(255);
+                return table[i] + (table[i + 1] - table[i]) * (t - i as f32);
+            }
             let p = &curves[c];
             let j = p.partition_point(|q| q[0] < x).clamp(1, p.len() - 1);
             let [x0, y0] = p[j - 1];
@@ -298,7 +308,13 @@ fn adjustment(l: &effectcraft_psd::Layer, e: &Extra) -> Result<Option<(Adjustmen
                 a[c] = sample(0, sample(c + 1, a[c]));
             }
         }
-        (0, json!({"curves":curves,"modes":[[],[],[],[]]}))
+        if pencil || curves.iter().any(|p| p.len() > 19) {
+            (0, translation::curve_controls(&lut))
+        } else {
+            (0, json!({"curves":curves,"modes":[[],[],[],[]]}))
+        }
+    } else if translation::convert(l, e, &mut lut)? {
+        (0, translation::curve_controls(&lut))
     } else {
         match l.adjustment.as_ref() {
             Some(A::Levels {
@@ -346,7 +362,7 @@ fn adjustment(l: &effectcraft_psd::Layer, e: &Extra) -> Result<Option<(Adjustmen
                 }
                 (
                     0,
-                    json!({"curves":[[[0,1],[1,0]],[[0,0],[1,1]],[[0,0],[1,1]],[[0,0],[1,1]]]}),
+                    json!({"curves":[[[0,1],[1,0]],[[0,0],[1,1]],[[0,0],[1,1]],[[0,0],[1,1]]],"modes":[[],[],[],[]]}),
                 )
             }
             Some(_) => return Err(Error::Unsupported(format!("PSD adjustment {}", l.name))),
@@ -365,18 +381,16 @@ fn adjustment(l: &effectcraft_psd::Layer, e: &Extra) -> Result<Option<(Adjustmen
 fn charge(total: &mut u64, w: u32, h: u32) -> Result<()> {
     dimensions(w, h)?;
     *total += u64::from(w) * u64::from(h);
-    if *total > MAX_PIXELS {
-        return Err(Error::Limit("PSD raster budget"));
-    }
     Ok(())
 }
 pub(crate) fn encode(
-    mut out: impl Write,
+    mut out: impl Write + std::io::Seek,
     s: &DocumentSnapshot,
     t: &CancellationToken,
 ) -> Result<()> {
     let mut doc = WDoc::new(s.width, s.height);
     let mut ranges = Vec::new();
+    let mut sources = Vec::new();
     let mut parents = vec![];
     let mut total = 0;
     for l in s.layers().iter().rev().filter(|l| !l.is_mask()) {
@@ -384,6 +398,7 @@ pub(crate) fn encode(
         while parents.last().copied().unwrap_or(0) != l.parent_id() {
             parents.pop().ok_or_else(invalid)?;
             doc.layers.push(WLayer::group_end());
+            sources.push((None, None));
             ranges.push([0; 9]);
         }
         let a = l.appearance();
@@ -425,25 +440,10 @@ pub(crate) fn encode(
             let width = (r - x) as u32;
             let height = (b - y) as u32;
             charge(&mut total, width, height)?;
-            use rayon::prelude::*;
-            let mut pixels = vec![[0.0; 4]; width as usize * height as usize];
-            let rows_per_job = (262144 / width as usize).max(8);
-            pixels
-                .par_chunks_mut(width as usize)
-                .enumerate()
-                .with_min_len(rows_per_job)
-                .try_for_each(|(i, out)| -> Result<()> {
-                    check(t)?;
-                    let row = l.read_local_row(x.into(), i64::from(y) + i as i64, width)?;
-                    for (dst, p) in out.iter_mut().zip(row) {
-                        *dst = raster::straight8(p.components()).map(|v| v as f32 / 255.);
-                    }
-                    Ok(())
-                })?;
             WLayer::pixels(
                 l.name(),
                 Rect::new(x + a.offset_x, y + a.offset_y, r - x, b - y),
-                pixels,
+                vec![],
             )
         };
         w.hidden = !prop.visible;
@@ -457,39 +457,33 @@ pub(crate) fn encode(
         w.blocks
             .push((*b"clbl", vec![u8::from(a.advanced[0] & 32 == 0), 0, 0, 0]));
         w.blocks
-            .push((*b"knko", vec![u8::from(a.advanced[0] & 24 != 0), 0, 0, 0]));
-        if let Some(m) = s
+            .push((*b"knko", vec![((a.advanced[0] >> 3) & 3) as u8, 0, 0, 0]));
+        let mask = s
             .layers()
             .iter()
-            .find(|m| m.is_mask() && m.parent_id() == l.id())
-        {
-            let mut data = vec![];
+            .find(|m| m.is_mask() && m.parent_id() == l.id());
+        translation::write_flags(&mut w, a.advanced[0], a.locks);
+        if let Some(m) = mask {
             let (mw, mh) = if m.tile_count() == 0 {
                 (1, 1)
             } else {
                 (s.width, s.height)
             };
             charge(&mut total, mw, mh)?;
-            for y in 0..mh {
-                check(t)?;
-                data.extend(
-                    m.read_canvas_row(0, y, mw)?
-                        .iter()
-                        .map(|p| 1. - p.alpha() * m.properties().opacity),
-                );
-            }
             w.mask = Some(WMask {
                 rect: Rect::new(0, 0, mw as i32, mh as i32),
-                data,
+                data: vec![],
                 default_color: 255,
                 disabled: !m.properties().visible,
             });
         }
+        sources.push((Some(l), mask));
         doc.layers.push(w);
         ranges.push(a.advanced);
     }
     for _ in parents {
         doc.layers.push(WLayer::group_end());
+        sources.push((None, None));
         ranges.push([0; 9]);
     }
     doc.layers.reverse();
@@ -497,48 +491,11 @@ pub(crate) fn encode(
     if doc.layers.len() > 4096 {
         return Err(Error::Limit("PSD layers"));
     }
-    doc.composite = Some(
-        raster::merged(s, t)?
-            .chunks_exact(4)
-            .map(|p| [p[0], p[1], p[2], p[3]].map(|v| v as f32 / 255.))
-            .collect(),
-    );
-    check(t)?;
-    let mut bytes = write::write(&doc);
-    drop(doc);
-    // Insert native Blend If ranges without moving the channel payload per layer.
-    let changes: Vec<_> = records(&bytes)?
-        .iter()
-        .zip(ranges)
-        .filter(|(_, v)| v[1..].iter().any(|x| *x != 0))
-        .map(|(e, a)| (e.extra_at, e.ranges_at, a))
-        .collect();
-    let added = changes.len() * 32;
-    if bytes.len() + added > crate::MAX_INPUT as usize {
-        return Err(Error::Limit("PSD exceeds reopen budget"));
-    }
-    let bump = |b: &mut [u8], p: usize, n: usize| {
-        let len = u32::from_be_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]]);
-        b[p..p + 4].copy_from_slice(&(len + n as u32).to_be_bytes());
-    };
-    if added > 0 {
-        bump(&mut bytes, 34, added);
-        bump(&mut bytes, 38, added);
-    }
-    let mut from = 0;
-    for (extra, pos, a) in changes {
-        bump(&mut bytes, extra, 32);
-        out.write_all(&bytes[from..pos])?;
-        out.write_all(&32u32.to_be_bytes())?;
-        for r in &a[1..] {
-            let [p, q, r, s] = r.to_le_bytes();
-            out.write_all(&[p, q, 255 - r, 255 - s])?;
-        }
-        from = pos + 4;
-    }
-    out.write_all(&bytes[from..])?;
-    Ok(())
+    sources.reverse();
+    planes::write_document(&mut out, s, t, doc, &ranges, &sources)
 }
+
+mod planes;
 
 fn flatten(tree: &[Node], parent: Option<usize>, out: &mut Vec<(usize, Option<usize>)>) {
     for n in tree.iter().rev() {
@@ -561,8 +518,22 @@ pub(crate) fn decode(
     let mut psd = Psd::parse(bytes.clone()).map_err(codec)?;
     let (w, h) = (psd.width, psd.height);
     dimensions(w, h)?;
-    if psd.psb || psd.depth != 8 || psd.mode != effectcraft_psd::ColorMode::Rgb {
-        return Err(Error::Unsupported("PSD requires 8-bit RGB".into()));
+    use effectcraft_psd::ColorMode;
+    if psd.psb
+        || !matches!(psd.depth, 8 | 16 | 32)
+        || !matches!(
+            psd.mode,
+            ColorMode::Rgb
+                | ColorMode::Grayscale
+                | ColorMode::Cmyk
+                | ColorMode::Lab
+                | ColorMode::Indexed
+        )
+    {
+        return Err(Error::Unsupported(format!(
+            "PSD {:?} {} bpc",
+            psd.mode, psd.depth
+        )));
     }
     let extra = records(&bytes)?;
     if extra.len() != psd.layers.len() {
@@ -584,14 +555,16 @@ pub(crate) fn decode(
                      x: i32,
                      y: i32|
      -> Result<ImportedLayer> {
-        let bytes = p
-            .data
-            .into_iter()
-            .flat_map(|v| v.map(|a| (a * 255.).round() as u8))
-            .collect();
-        let image = image::RgbaImage::from_raw(p.width, p.height, bytes).ok_or_else(invalid)?;
+        // The PSD decoder returns straight, display-encoded components.
+        // Preserve the channel precision until the native linear tile conversion.
+        let mut samples = p.data.into_flattened();
+        for v in &mut samples {
+            *v = if v.is_finite() { v.clamp(0., 1.) } else { 0. };
+        }
+        let image =
+            image::Rgba32FImage::from_raw(p.width, p.height, samples).ok_or_else(invalid)?;
         raster::stage_local(
-            &image.into(),
+            &image::DynamicImage::ImageRgba32F(image),
             raster::Placement {
                 name,
                 properties,
@@ -608,9 +581,9 @@ pub(crate) fn decode(
     if order.is_empty() {
         let p = psd.composite().map_err(codec)?;
         layers.push(stage(p, "Background".into(), Default::default(), 0, 0)?);
-        return Ok(Document::from_import_with_storage(
-            w, h, layers, 0, options, storage,
-        )?);
+        let mut doc = Document::from_import_with_storage(w, h, layers, 0, options, storage)?;
+        doc.initialize_bit_depth(psd.depth as u16)?;
+        return Ok(doc);
     }
     for (i, parent) in order {
         check(t)?;
@@ -683,7 +656,7 @@ pub(crate) fn decode(
             blend: BlendMode::from_id(mode as u32)?,
             fill: l.fill_opacity as f32 / 255.,
             advanced: e.advanced,
-            locks: u32::from(l.protect_transparency && !l.is_group()),
+            locks: translation::locks(&l, e),
             ..Default::default()
         });
         hierarchy.push((parent, l.is_group(), false, (0, 0)));
@@ -703,6 +676,7 @@ pub(crate) fn decode(
         storage,
         Some(appearances),
     )?;
+    doc.initialize_bit_depth(psd.depth as u16)?;
     doc.set_import_nodes(&hierarchy)?;
     doc.set_import_clipping(&clips)?;
     for (id, f, c) in filters {

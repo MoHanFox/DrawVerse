@@ -162,6 +162,8 @@ pub struct TipGrid {
 pub const WHITE_SOURCE: u64 = u64::MAX-1;
 /// Immutable tile versions. Zero denotes the layer default or an empty ledger.
 pub struct StampTile {
+    /// A transparent paint base or an opaque white erase base.
+    pub implicit_coat: bool,
     pub taps: [u64;4],
     pub xy: [u32; 2],
     pub versions: [u64; 3], // current, base, accumulated coverage
@@ -175,6 +177,7 @@ pub struct PairedTip<'a> {
 }
 #[derive(Clone,Copy)]
 pub struct Stamp<'a> {
+    pub stroke_id: u64,
     pub paired: Option<PairedTip<'a>>,
     pub darken: Option<&'a (dyn Fn(u32, u32, &mut [f32]) + Sync)>,
     pub tip_burn: Option<[f64;2]>,
@@ -197,17 +200,68 @@ pub struct Stamp<'a> {
     pub paper: Option<&'a std::sync::Arc<Vec<f32>>>,
     pub period: [u32; 2],
     pub compact: bool,
+    pub defer_coverage: bool,
+}
+/// Read-only scalar snapshot. A page may outlive the working atlas slot.
+pub trait CoveragePage: Debug + Send + Sync {
+    /// Exact final occupancy relative to the implicit background, if known.
+    fn changed_from_implicit(&self) -> Option<bool> { None }
+    /// Optional short read from an immutable RGBA tile. False requests full resolution.
+    fn plan_rgba_rows(&self, _mask:u64) {}
+    fn read_rgba_span(&self, _start:usize, _out:&mut [Rgba]) -> Result<bool,String> { Ok(false) }
+    fn rgba_empty(&self) -> Option<bool> { None }
+    fn changed_from_stroke_base(&self, _stroke_id: u64) -> Option<bool> { None }
+    fn read(&self) -> Result<Arc<Vec<f32>>, String>;
+}
+#[derive(Debug, Clone)]
+pub struct PendingCoverage {
+    pub page: Arc<dyn CoveragePage>,
+    pub flags: u32,
 }
 pub struct StampResult {
+    pub pending: Option<PendingCoverage>,
     pub alpha: Option<Vec<f32>>,
     pub color: Option<Vec<Rgba>>,
     pub coverage: Option<Vec<f32>>,
 }
 
+/// Immutable premultiplied carrier sampled in normalized tip coordinates.
+/// An immutable pair of carrier and deposition grids, owned by one device.
+pub trait WetDeviceInk: Debug + Send + Sync {
+    fn as_any(&self) -> &dyn std::any::Any;
+    fn read(&self, deposit: bool) -> Result<Vec<Rgba>, String>;
+}
+pub type WetHandle = Arc<dyn WetDeviceInk>;
+pub struct WetMixInput<'a> {
+    pub prior: Option<&'a WetHandle>,
+    pub initial: &'a [Rgba],
+    pub taps: &'a [(u64,u32)],
+    pub weights: &'a [Rgba],
+    pub settings: Rgba,
+}
+pub struct WetGrid<'a> {
+    pub resident_tiles: usize,
+    pub device: Option<&'a WetHandle>,
+    pub ink: &'a [Rgba],
+    pub edge: u32,
+    pub diameter: [f32; 2],
+}
+
 pub trait Executor: Debug + Send + Sync {
+    fn wet_stamp(&self, _stamp:&Stamp<'_>, _grid:&WetGrid<'_>, _tiles:&[StampTile],
+        _fetch:&dyn Fn(usize,usize)->Option<Vec<Rgba>>)
+        ->Option<Vec<(PendingCoverage,Option<PendingCoverage>)>> { None }
+    /// Tap a few exact pixels of still-resident versions for carrier pickup.
+    fn wet_mix(&self, _input: WetMixInput<'_>, _fetch: &dyn Fn(usize)->Option<Rgba>) -> Option<WetHandle> { None }
+
+    /// Finish staging live immutable versions before handing them to history.
+    fn finish_coverage(&self, _stroke_id:u64, _ink: Option<&WetHandle>) -> Result<(), String> { Ok(()) }
     /// Optional warmup. The normal stamp path validates residency again.
     fn prepare_material(&self, _primary: Option<&std::sync::Arc<[u8]>>,
         _secondary: Option<&std::sync::Arc<[u8]>>, _paper: Option<&std::sync::Arc<Vec<f32>>>) {}
+    /// Maximum plain scalar tiles per dispatch. Selection and secondary
+    /// masks have separate descriptor limits and keep the smaller page.
+    fn scalar_stamp_capacity(&self) -> usize { 512 }
     fn stamp_supported(&self) -> bool {
         false
     }

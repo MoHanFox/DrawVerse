@@ -213,17 +213,21 @@ fn textured_soft_tool_timing() {
         BrushMode::Smudge {
             all_layers: false,
             finger_painting: false,
-            pressure_strength: false,
+            pressure_strength: std::env::var_os("DV_SMUDGE_PRESSURE").is_some(),
         },
     ] {
         if std::env::var_os("DV_SMUDGE_ONLY").is_some() && !matches!(mode, BrushMode::Smudge { .. })
         {
             continue;
         }
-        let white = std::env::var_os("DV_TEST_WHITE").is_some();
+        let eraser = std::env::var_os("DV_TEST_ERASER").is_some();
+        let smudge_only = std::env::var_os("DV_SMUDGE_ONLY").is_some();
+        let colored = std::env::var_os("DV_TEST_COLOR_BASE").is_some();
+        if eraser && mode != BrushMode::Erase { continue; }
+        let white = eraser || std::env::var_os("DV_TEST_WHITE").is_some();
         let pressure_base = std::env::var_os("DV_TEST_PRESSURE_BASE").is_some();
-        if pressure_base && mode != BrushMode::Paint { continue; }
-        if white && mode != BrushMode::Paint {
+        if pressure_base && !eraser && mode != BrushMode::Paint && !smudge_only { continue; }
+        if white && !eraser && mode != BrushMode::Paint {
             continue;
         }
         if std::env::var_os("DV_TEST_WET").is_some() && mode == BrushMode::Erase {
@@ -252,13 +256,21 @@ fn textured_soft_tool_timing() {
                 doc.begin_stroke(
                     Brush {
                         radius,
-                        color: Pixel::WHITE,
+                        color: if eraser || colored { Pixel::from_straight([0.2,0.6,0.8,1.]).unwrap() } else { Pixel::WHITE },
                         ..Default::default()
                     },
                     InputPoint::new(4444., 3333., 1.),
                 )
                 .unwrap();
                 doc.end_stroke().unwrap();
+                if smudge_only && std::env::var_os("DV_TEST_RGBA_SMUDGE").is_some() {
+                    doc.begin_stroke(Brush {
+                        radius,
+                        color: Pixel::from_straight([0.9,0.25,0.3,0.85]).unwrap(),
+                        ..Default::default()
+                    }, InputPoint::new(5060., 3530., 1.)).unwrap();
+                    doc.end_stroke().unwrap();
+                }
             }
             if !reference {
                 doc.set_compute_executor(gpu.clone()).unwrap();
@@ -274,7 +286,8 @@ fn textured_soft_tool_timing() {
                 tip: BrushTip {
                     pressure_size: false,
                     pressure_flow: false,
-                    hardness: 0.,
+                    hardness: std::env::var("DV_TEST_HARDNESS").ok()
+                        .and_then(|v| v.parse().ok()).unwrap_or(0.),
                     ..Default::default()
                 },
                 mask: std::env::var_os("DV_TEST_IMAGE_TIP").map(|_| {
@@ -355,8 +368,8 @@ fn textured_soft_tool_timing() {
                 );
             }
             if pressure_base {
-                brush.dynamics.pressure_opacity = true;
-                brush.tip.pressure_flow = true;
+                brush.dynamics.pressure_opacity = std::env::var_os("DV_FLOW_ONLY").is_none();
+                brush.tip.pressure_flow = std::env::var_os("DV_OPACITY_ONLY").is_none();
             }
             if std::env::var_os("DV_SOFT").is_some() {
                 brush.texture = Default::default();
@@ -376,7 +389,17 @@ fn textured_soft_tool_timing() {
             }
             let wet = std::env::var_os("DV_TEST_WET").is_some();
             let start = Instant::now();
-            let first = InputPoint::new(4444., 3333., 1.);
+            let hardness = brush.tip.hardness;
+            let diagonal = std::env::var_os("DV_TEST_DIAGONAL").is_some();
+            let point = |i: i32, pressure| {
+                if diagonal {
+                    InputPoint::new(1014. + step_px * i as f64, 1030. + 94. * i as f64, pressure)
+                } else {
+                    InputPoint::new(4444. + step_px * i as f64, 3333., pressure)
+                }
+            };
+            if !reference { eprintln!("device={} diameter={} colored={colored} hardness={hardness} diagonal={diagonal} pressure={pressure_base}",gpu.status(),radius*2.); }
+            let first = point(0, 1.);
             if wet {
                 let ink = paint_core::WetCarrier::new(
                     paint_core::WetMix::default(),
@@ -394,10 +417,11 @@ fn textured_soft_tool_timing() {
                 }
             };
             let down = start.elapsed();
-            advance(&mut doc, InputPoint::new(4444. + step_px, 3333., 1.));
+            advance(&mut doc, point(1, 1.));
             let elapsed = start.elapsed();
             let initial_uploads = gpu.material_uploads();
             let warm_batches = gpu.brush_stats().0;
+            let before = gpu.readback_stats();
             let mut times = Vec::new();
             let steps = if std::env::var_os("DV_LONG").is_some() {
                 48
@@ -409,12 +433,21 @@ fn textured_soft_tool_timing() {
                 let pos = 8 - ((step + 8) % 32 - 16i32).abs();
                 advance(
                     &mut doc,
-                    InputPoint::new(4444. + step_px * (1 + pos) as f64, 3333.,
-                        if pressure_base { [0.3,0.8,0.55,0.95][(step-1) as usize%4] } else { 1. }),
+                    point(if diagonal { step+1 } else { 1+pos },
+                        if pressure_base || smudge_only { [0.3,0.8,0.55,0.95][(step-1) as usize%4] } else { 1. }),
                 );
+                if !reference && t.elapsed().as_millis()>20 {eprintln!("slow step {step} {:?}",t.elapsed());}
                 times.push(t.elapsed());
             }
             if !reference {
+                let after = gpu.readback_stats();
+                eprintln!("movement sync_waits={} bytes={} wait_ms={:.3}", after.0-before.0,
+                    after.1-before.1,(after.2-before.2) as f64/1e6);
+                if wet && std::env::var_os("DV_REQUIRE_RESIDENT_WET").is_some() {
+                    assert!(gpu.brush_stats().0 > warm_batches, "wet GPU path inactive");
+                    assert_eq!(after.0, before.0, "synchronous wet movement readback");
+                    assert_eq!(after.1, before.1, "wet pages spilled during movement");
+                }
                 let uploads = gpu.material_uploads();
                 eprintln!("material uploads after warmup={initial_uploads} final={uploads}");
                 assert_eq!(initial_uploads, uploads, "material was uploaded again during movement");
@@ -427,26 +460,69 @@ fn textured_soft_tool_timing() {
                 times.last().unwrap(),
                 gpu.brush_stats()
             );
+            let finish_start=gpu.readback_stats();
+            let finish=Instant::now();
             if wet {
                 assert!(doc.end_wet_brush_stroke().unwrap().0);
             } else {
                 assert!(doc.end_stroke().unwrap());
             }
+            let finished=finish.elapsed();
+            let stats=gpu.readback_stats();
+            if !reference && wet && std::env::var_os("DV_REQUIRE_RESIDENT_WET").is_some() {
+                assert!(stats.0-finish_start.0 <= 1, "extra wet commit sync");
+            }
+            eprintln!("finish={finished:?} cpu={reference} bytes={} waits={}",
+                stats.1-finish_start.1,stats.0-finish_start.0);
             let read = Instant::now();
-            let samples: Vec<_> = (2000..4800)
+            let mut display = Vec::new();
+            if wet && std::env::var_os("DV_REQUIRE_RESIDENT_WET").is_some() {
+                let snapshot = doc.snapshot();
+                let xs:Vec<u32> = (0..8888).step_by(19).collect();
+                let ys:Vec<u32>=(2..6666).step_by(19).collect();
+                snapshot.plan_sampled_rows(&xs,&ys);
+                for y in ys {
+                    display.extend(snapshot.read_sampled_row(&xs,y).unwrap());
+                }
+                if !reference {
+                    eprintln!("sampled display rows={:?} bytes={}",read.elapsed(),gpu.readback_stats().1-stats.1);
+                }
+            }
+            let point_start = Instant::now();
+            let samples: Vec<_> = (if diagonal {0..6666} else {2000..4800})
                 .step_by(64)
-                .flat_map(|y| (2800..6100).step_by(64).map(move |x| (x, y)))
+                .flat_map(|y| (if diagonal {0..8888} else {2800..6100}).step_by(64).map(move |x| (x, y)))
                 .map(|(x, y)| doc.pixel(x, y))
                 .collect();
             let read_time = read.elapsed();
+            if !reference { eprintln!("point samples={:?}",point_start.elapsed()); }
+            let sampled = gpu.readback_stats();
+            if !reference {
+                eprintln!("CPU sample demand bytes={} waits={}",sampled.1-stats.1,sampled.0-stats.0);
+            }
             assert!(doc.undo().unwrap());
             assert!(doc.redo().unwrap());
-            let restored: Vec<_> = (2000..4800)
+            let restored: Vec<_> = (if diagonal {0..6666} else {2000..4800})
                 .step_by(64)
-                .flat_map(|y| (2800..6100).step_by(64).map(move |x| (x, y)))
+                .flat_map(|y| (if diagonal {0..8888} else {2800..6100}).step_by(64).map(move |x| (x, y)))
                 .map(|(x, y)| doc.pixel(x, y))
                 .collect();
             assert_eq!(samples, restored);
+            let mut samples = samples;
+            samples.extend(display);
+            if wet && std::env::var_os("DV_REQUIRE_RESIDENT_WET").is_some() {
+                if !reference {
+                    assert!(sampled.1-stats.1 < 64*1024*1024, "sparse reads expanded full pages");
+                    assert_eq!(gpu.readback_stats().1,sampled.1,"redo refetched sampled pixels");
+                }
+                // Exercise both cached rows and full-page promotion away from tile origins.
+                for i in 1..=48 {
+                    let x=1014+140*i;
+                    let y=1030+94*i;
+                    samples.push(doc.pixel(x,y));
+                    samples.push(doc.pixel(x+17,y/64*64+2));
+                }
+            }
             if reference {
                 baseline = Some(samples);
             } else {
@@ -464,12 +540,17 @@ fn textured_soft_tool_timing() {
                 assert!(error < 0.0001, "{mode:?} deviation {error}");
                 if !wet {
                     let (batches, reused) = gpu.brush_stats();
-                    if mode == BrushMode::Paint && std::env::var_os("DV_SOFT").is_some()
+                    if ((mode == BrushMode::Paint || eraser) && hardness <= 0.5) && std::env::var_os("DV_SOFT").is_some()
                         && std::env::var_os("DV_TEST_IMAGE_TIP").is_none() && std::env::var_os("DV_CHALK").is_none() && radius == 1000. && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
                     {
-                        // Plain soft strokes start on resident scalar planes.
-                        assert_eq!(warm_batches, 0);
-                        assert_eq!(batches, warm_batches);
+                        use paint_ops::Executor;
+                        if pressure_base && gpu.scalar_stamp_capacity() >= 1024 {
+                            assert!(warm_batches > 0 && batches > warm_batches && reused > 0);
+                            assert_eq!(gpu.readback_stats().0 - sampled.0, 0, "undo/redo remapped sampled tiles");
+                        } else {
+                            assert_eq!(warm_batches, 0);
+                            assert_eq!(batches, warm_batches);
+                        }
                     } else {
                         assert!(reused > 0);
                     }

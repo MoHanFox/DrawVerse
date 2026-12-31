@@ -8,11 +8,7 @@ Item {
     id: root
     required property var view
     required property var client
-    property QtObject config: QtObject {
-        property bool enabled:false
-        property int delay:400
-        property var allowed:[true,true,true,true,true,true]
-    }
+    readonly property QtObject config: Theme.shapePreferences
     property bool settingsOpen:false
     property bool tracking:false
     property bool released:false
@@ -44,7 +40,32 @@ Item {
     function start(p){
         reset();tracking=true;samples=[p]
     }
-    function move(p,shift){
+    function regular(h,index) {
+        if(kind===4){
+            const c=h[0],i=index===2?2:1,q=h[i]
+            const x=q.x-c.x,y=q.y-c.y
+            return i===1?[c,q,point(c.x-y,c.y+x)]:[c,point(c.x+y,c.y-x),q]
+        }
+        if(kind===3){
+            const i=index<0?0:index,p=h[i],q=h[(i+2)%4]
+            const x=(p.x+q.x)/2,y=(p.y+q.y)/2,dx=p.x-x,dy=p.y-y
+            const r=h.slice()
+            r[(i+1)%4]=point(x-dy,y+dx)
+            r[(i+3)%4]=point(x+dy,y-dx)
+            return r
+        }
+        if(kind===2){
+            const i=index<0?0:index,p=h[i],a=h[(i+1)%3],b=h[(i+2)%3]
+            const x=(a.x+b.x)/2,y=(a.y+b.y)/2
+            const s=((a.x-x)*(p.y-y)-(a.y-y)*(p.x-x)>0?1:-1)/Math.sqrt(3)
+            const dx=(p.y-y)*s,dy=(x-p.x)*s,r=h.slice()
+            r[(i+1)%3]=point(x+dx,y+dy)
+            r[(i+2)%3]=point(x-dx,y-dy)
+            return r
+        }
+        return h
+    }
+    function move(p,shift,ctrl){
         if(!tracking)return
         if(kind<0){
             if(distance(samples[samples.length-1],p)*zoom<2)return
@@ -59,9 +80,11 @@ Item {
                 const base=Math.atan2(original[1].y-original[0].y,original[1].x-original[0].x)
                 angle=Math.round((angle+base)*12/Math.PI)*Math.PI/12-base
             }
+            if(ctrl)angle=0
             const u=Math.cos(angle)*scale,v=Math.sin(angle)*scale
             let source=original
-            if(shift && kind===4){
+            if(shift && kind===2)source=regular(original,0)
+            else if(shift && kind===4){
                 const r=Math.max(distance(b,original[1]),distance(b,original[2]))
                 source=[b,point(b.x+r,b.y),point(b.x,b.y+r)]
             }else if(shift && kind===3){
@@ -201,13 +224,16 @@ Item {
         onPositionChanged:m=>{
             if(!pressed||hit===-1)return
             const a=base.slice(),p=localPoint(m)
-            if(hit===-2){
-                const o=root.pivot,k=root.distance(o,p)/Math.max(.01,root.distance(o,startPoint))
-                root.handles=a.map(q=>root.point(o.x+k*(q.x-o.x),o.y+k*(q.y-o.y)))
+            const shift=!!(m.modifiers & Qt.ShiftModifier)
+            if(hit===-2 || ((m.modifiers & Qt.ControlModifier) && !(root.kind===4 && hit===0))){
+                const o=root.kind===4?base[0]:root.point(base.reduce((s,q)=>s+q.x,0)/base.length,base.reduce((s,q)=>s+q.y,0)/base.length)
+                const k=root.distance(o,p)/Math.max(.01,root.distance(o,startPoint))
+                const next=a.map(q=>root.point(o.x+k*(q.x-o.x),o.y+k*(q.y-o.y)))
+                root.handles=shift?root.regular(next,hit):next
             }else if(root.kind===4 && hit===0){
                 root.handles=a.map(q=>root.point(q.x+p.x-base[0].x,q.y+p.y-base[0].y))
                 root.pivot=p
-            }else{a[hit]=p;root.handles=a}
+            }else{a[hit]=p;root.handles=shift?root.regular(a,hit):a}
         }
     }
     function simplifyHit(p){
