@@ -1,6 +1,6 @@
 #pragma once
 #include "engine/CompositionPacket.h"
-#include <QSGSimpleTextureNode>
+#include <QSGGeometryNode>
 #include <QObject>
 #include <functional>
 class QQuickWindow;
@@ -15,8 +15,16 @@ signals:
 
 // Creation/sync run in the owning window's rendering thread. The fallback
 // callback must queue work to the GUI; it must never mutate the document.
-class CompositionNode : public QSGSimpleTextureNode {
+class CompositionNode : public QSGGeometryNode {
+    QRectF m_displayBounds;
 public:
+    QRectF rect() const { return m_displayBounds; }
+    void setRect(const QRectF &r) {
+        if(m_displayBounds==r)return;
+        m_displayBounds=r;
+        QSGGeometry::updateTexturedRectGeometry(geometry(),r,QRectF(0,0,1,1));
+        markDirty(DirtyGeometry);
+    }
     static quint64 reservedPayloadBytes();
     static int textureLimit(QQuickWindow *window);
     static quint64 releasedPayloadSerial();

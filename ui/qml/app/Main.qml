@@ -745,9 +745,16 @@ ApplicationWindow {
             Rectangle { width: 1; height: 22; color: Theme.line }
             Label {visible:!PaintClient.moveTool && !PaintClient.eraser;text:Theme.t("模式");color:Theme.muted}
             CompactComboBox {highPriorityMenu:true;objectName:"brushWriteBlend";visible:!PaintClient.moveTool && !PaintClient.eraser;implicitWidth:126;Layout.preferredWidth:126;model:[Theme.t("正常"),Theme.t("溶解"),Theme.t("变暗"),Theme.t("正片叠底"),Theme.t("颜色加深"),Theme.t("线性加深"),Theme.t("深色"),Theme.t("变亮"),Theme.t("滤色"),Theme.t("颜色减淡"),Theme.t("线性减淡（添加）"),Theme.t("浅色"),Theme.t("叠加"),Theme.t("柔光"),Theme.t("强光"),Theme.t("亮光"),Theme.t("线性光"),Theme.t("点光"),Theme.t("实色混合"),Theme.t("差值"),Theme.t("排除"),Theme.t("减去"),Theme.t("划分"),Theme.t("色相"),Theme.t("饱和度"),Theme.t("颜色"),Theme.t("明度")];currentIndex:PaintClient.brushWriteBlend;onActivated:PaintClient.brushWriteBlend=currentIndex;tooltip:Theme.t("笔触颜色直接按此模式与目标层像素混合；不改变图层模式。")}
-            Label {id:valueCaption; text: Theme.t("大小"); color: Theme.muted }
-            CompactSpinBox {scrubLabel: valueCaption; objectName: "brushRadius"; from: 1; to: PaintClient.brushLibrary.maxDiameter; value: Math.round(PaintClient.brushRadius*2); editable: true; implicitWidth: 76; implicitHeight: 20; onValueModified: PaintClient.brushRadius=value/2 }
-            Label { text: "px"; color: Theme.muted }
+            CompactCheckBox {
+                objectName: "moveAutoSelect"
+                visible: PaintClient.moveTool
+                text: Theme.english ? "Auto-select" : "自动选择"
+                checked: PaintClient.moveAutoSelect
+                onToggled: PaintClient.moveAutoSelect = checked
+            }
+            Label {visible:!PaintClient.moveTool; id:valueCaption; text: Theme.t("大小"); color: Theme.muted }
+            CompactSpinBox {visible:!PaintClient.moveTool; scrubLabel: valueCaption; objectName: "brushRadius"; from: 1; to: PaintClient.brushLibrary.maxDiameter; value: Math.round(PaintClient.brushRadius*2); editable: true; implicitWidth: 76; implicitHeight: 20; onValueModified: PaintClient.brushRadius=value/2 }
+            Label {visible:!PaintClient.moveTool;  text: "px"; color: Theme.muted }
             Label {id: opacityCaption;  visible:!PaintClient.moveTool;text: Theme.t("不透明度"); color: Theme.muted }
             LayerPercent {
                 objectName:"brushToolbarOpacity"; visible:!PaintClient.moveTool

@@ -42,11 +42,12 @@ pub(super) fn composite_samples(
     layers: &[Layer],
     samples: RowSamples<'_>,
     y: u32,
+    root: u64,
 ) -> Result<Vec<Pixel>> {
     let mut renderer = Rows {
         shown: layers
             .iter()
-            .zip(visibility(layers))
+            .zip(visibility(layers, root))
             .map(|(l, v)| (l.id, v))
             .collect(),
         intrinsic: std::cell::RefCell::new(BTreeMap::new()),
@@ -67,7 +68,7 @@ pub(super) fn composite_samples(
                 .push(layer);
         }
     }
-    renderer.stack(0, vec![Pixel::TRANSPARENT; samples.len()])
+    renderer.stack(root, vec![Pixel::TRANSPARENT; samples.len()])
 }
 struct Rows<'a> {
     deep:bool,

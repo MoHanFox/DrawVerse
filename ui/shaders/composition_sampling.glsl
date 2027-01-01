@@ -23,6 +23,7 @@ layout(std140,binding=0) uniform Parameters {
 };
 layout(binding=1) uniform sampler2D backdrop;
 layout(binding=2) uniform sampler2D atlas;
+#include "composition_atlas.glsl"
 layout(binding=3) uniform sampler2D sourceMap;
 layout(binding=4) uniform sampler2D maskMap;
 layout(binding=6) uniform sampler2D selectionMap;
@@ -38,7 +39,7 @@ vec4 sourcePixel(ivec2 local,ivec2 tile,int slot){
         if(any(lessThan(q,ivec2(0))) || any(greaterThanEqual(q,ivec2(selectionBox.zw))))return vec4(0);
         if(selectionMode.w<1.5)coverage=texelFetch(selectionMap,q,0).r;
     }
-    if(slot>=0)return coverage*texelFetch(atlas,ivec2(slot%(textureSize(atlas,0).x/64),slot/(textureSize(atlas,0).x/64))*64+local-tile*64,0);
+    if(slot>=0)return coverage*atlasPixel(slot,local-tile*64);
     return all(greaterThanEqual(local,ivec2(0))) && all(lessThan(local,sourceInfo.zw))?vec4(coverage):vec4(0);
 }
 vec4 sampleSource(ivec2 point){

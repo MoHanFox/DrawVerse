@@ -87,13 +87,13 @@ pub(crate) fn visible(layers: &[Layer], layer: &Layer) -> bool {
         node = parent_layer(layers, node.parent);
     }
 }
-fn visibility(layers: &[Layer]) -> Vec<bool> {
+fn visibility(layers: &[Layer], root: u64) -> Vec<bool> {
     let mut groups = BTreeMap::new();
     let mut values = Vec::with_capacity(layers.len());
     for layer in layers.iter().rev() {
         let shown = layer.properties.visible
             && layer.properties.opacity > 0. && (layer.appearance.fill > 0. || layer.appearance.advanced[0]&24!=0)
-            && (layer.parent == 0 || *groups.get(&layer.parent).expect("postorder parent"));
+            && (layer.parent == root || *groups.get(&layer.parent).expect("postorder parent"));
         if !layer.mask {
             groups.insert(layer.id, shown);
         }
@@ -113,18 +113,29 @@ pub(super) fn composite_samples(
     samples: RowSamples<'_>,
     y: u32,
 ) -> Result<Vec<Pixel>> {
+    composite_stack(layers, samples, y, 0)
+}
+
+// A clipping base can be a nested group. Its parent is outside the borrowed
+// subtree, so use that parent as the output stack without copying tile maps.
+pub(super) fn composite_stack(
+    layers: &[Layer],
+    samples: RowSamples<'_>,
+    y: u32,
+    root: u64,
+) -> Result<Vec<Pixel>> {
     if layers
         .iter()
         .any(|l| l.filter.is_some() || l.appearance.advanced != [0;9] || l.appearance.blend == crate::BlendMode::PassThrough)
     {
-        return pass_through::composite_samples(layers, samples, y);
+        return pass_through::composite_samples(layers, samples, y, root);
     }
     if layers.iter().any(|l| l.clipped) {
-        return clipped_row(layers, samples, y);
+        return clipped_row(layers, samples, y, root);
     }
     let mut rows = BTreeMap::<u64, Vec<Pixel>>::new();
     let mut masks = BTreeMap::<u64, Vec<Pixel>>::new();
-    for (layer, shown) in layers.iter().zip(visibility(layers)) {
+    for (layer, shown) in layers.iter().zip(visibility(layers, root)) {
         if !shown {
             continue;
         }
@@ -165,7 +176,7 @@ pub(super) fn composite_samples(
         }
     }
     Ok(rows
-        .remove(&0)
+        .remove(&root)
         .unwrap_or_else(|| vec![Pixel::TRANSPARENT; samples.len()]))
 }
 
@@ -199,11 +210,11 @@ fn flush_clip(
 }
 /// Resolve each sibling chain before compositing its base into the parent.
 /// Hidden bases remain structural boundaries; clipping never expands their alpha.
-fn clipped_row(layers: &[Layer], samples: RowSamples<'_>, y: u32) -> Result<Vec<Pixel>> {
+fn clipped_row(layers: &[Layer], samples: RowSamples<'_>, y: u32, root: u64) -> Result<Vec<Pixel>> {
     let mut rows = BTreeMap::new();
     let mut pending = BTreeMap::<u64, ClipRow<'_>>::new();
     let mut masks = BTreeMap::<u64, Vec<Pixel>>::new();
-    for (layer, shown) in layers.iter().zip(visibility(layers)) {
+    for (layer, shown) in layers.iter().zip(visibility(layers, root)) {
         if layer.mask {
             if shown {
                 masks.insert(
@@ -281,7 +292,7 @@ fn clipped_row(layers: &[Layer], samples: RowSamples<'_>, y: u32) -> Result<Vec<
         flush_clip(parent, &mut pending, &mut rows, samples, y);
     }
     Ok(rows
-        .remove(&0)
+        .remove(&root)
         .unwrap_or_else(|| vec![Pixel::TRANSPARENT; samples.len()]))
 }
 
@@ -296,7 +307,7 @@ impl DocumentSnapshot {
             return self
                 .layers
                 .iter()
-                .zip(visibility(&self.layers))
+                .zip(visibility(&self.layers, 0))
                 .enumerate()
                 .filter(|(_, (l, shown))| !l.group && *shown)
                 .map(|(i, _)| i)

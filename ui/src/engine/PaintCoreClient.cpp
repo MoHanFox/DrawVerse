@@ -1195,6 +1195,11 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
         const auto values=renderSettings();
         CompositionBudget::memoryBytes=quint64(values["memoryMiB"].toInt())*1024*1024;
         auto settings=m_settingsFile.isEmpty()?std::make_unique<QSettings>(QSettings::IniFormat,QSettings::UserScope,"DrawVerse","DrawVerse"):std::make_unique<QSettings>(m_settingsFile,QSettings::IniFormat);
+        m_moveAutoSelect=settings->value("tools/moveAutoSelect",true).toBool();
+        connect(this,&PaintCoreClient::moveAutoSelectChanged,this,[this]{
+            auto settings=m_settingsFile.isEmpty()?std::make_unique<QSettings>(QSettings::IniFormat,QSettings::UserScope,"DrawVerse","DrawVerse"):std::make_unique<QSettings>(m_settingsFile,QSettings::IniFormat);
+            settings->setValue("tools/moveAutoSelect",m_moveAutoSelect);
+        });
         CompositionBudget::cacheBytes=quint64(std::clamp(settings->value("storage/memoryMiB",defaultMemoryMiB()).toInt(),64,1048576))*1024*1024;
         settings->remove("performance/highestQuality");settings->sync();
         const auto gpu=values["gpuMiB"].toInt();
@@ -2248,6 +2253,7 @@ void PaintCoreClient::refreshCompositionMove(){
         node.offset_x=int(x);node.offset_y=int(y);
     }
     next->geometrySequence=++m_compositionGeometry;next->editSequence=m_compositionBeginSequence;
+    next->movingNodes=pixels;
     next->presentationDelta=delta;next->preview=true;m_compositionEditFrame=std::move(next);
     InteractionTrace::point("move.composition.localGeometry",double(m_compositionGeometry));
     emit frameChanged();
@@ -2373,10 +2379,14 @@ void PaintCoreClient::requestViewport(int view, QRectF region, QSize pixels, boo
         pixels = {std::max(1, static_cast<int>(pixels.width() * ratio)), std::max(1, static_cast<int>(pixels.height() * ratio))};
     }
     if (m_requests[view] && m_viewEnabled[view] == enabled && m_requestedRegions[view] == region && m_requestedPixels[view] == pixels) return;
+    // A full-resolution GPU transform already covers the entire canvas.
+    // Zoom changes the display rectangle only, not the transform geometry.
+    const auto *nativeView=m_compositionEditBase ? m_compositionEditBase.get() : m_compositionPacket.get();
     if(view==0 && enabled && m_cpuViewSuppressed[0] && m_requests[0] && m_viewEnabled[0] &&
-       !m_compositionEditBase && !m_adjustmentBase && m_compositionPacket &&
+       !m_adjustmentBase && nativeView && (!m_compositionEditBase ||
+       (m_compositionTransform && !m_compositionFinalFallback && !m_compositionTransformCpu && !m_transformMeshPreview)) &&
        useNativeStack(m_layers.size(),m_width,m_height) &&
-       m_compositionPacket->pixels==QSize(m_width,m_height) && m_compositionPacket->region==QRectF(0,0,m_width,m_height)){
+       nativeView->pixels==QSize(m_width,m_height) && nativeView->region==QRectF(0,0,m_width,m_height)){
         m_requestedRegions[0]=region;
         m_requestedPixels[0]=pixels;
         return;
@@ -3118,9 +3128,10 @@ void PaintCoreClient::releaseLayerPreview(quint64 id) {
 }
 bool PaintCoreClient::beginLayerMove(QPointF position,bool pick) {
     InteractionTrace::Scope trace("move.begin");
+    pick = pick || (m_moveTool && m_moveAutoSelect);
     if(!m_ready || m_closing || m_fileBusy || m_drawing || m_liquifyActive || m_transformActive || layerEditBusy())return false;
     if(pick && (!std::isfinite(position.x()) || !std::isfinite(position.y()) || position.x()<0 || position.y()<0 || position.x()>=m_width || position.y()>=m_height))return false;
-    if(!selectedContentVisible())return false;
+    if(!pick && !selectedContentVisible())return false;
     const auto targets=currentMoveTargets();
     const bool composition=prepareCompositionMove(pick);
     const bool prepared=residentGpuPreviewEnabled() && !pick && m_movePreparationCompleted &&

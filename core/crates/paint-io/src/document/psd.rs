@@ -643,9 +643,9 @@ pub(crate) fn decode(
                 if !l.is_group() && f.is_none() && (l.has_pixels() || l.fill.is_some()) {
                     let r = l.rect;
                     dimensions(r.width().max(1), r.height().max(1))?;
-                    if colors.depth == 16
+                    if matches!(colors.depth,8|16)
                         && matches!(colors.mode, ColorMode::Rgb)
-                        && zip16::decode(&bytes, l, &mut layer, t)?
+                        && zip16::decode(&bytes, colors.depth==8, l, &mut layer, t)?
                     {
                         let count = layer.tiles.len();
                         if tiles.fetch_add(count, Ordering::Relaxed) + count > 1_000_000 {

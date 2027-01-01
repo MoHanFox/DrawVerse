@@ -1,4 +1,5 @@
 #pragma once
+#include <QSet>
 #include <utility>
 #include <QImage>
 #include <QMap>
@@ -122,6 +123,7 @@ struct CompositionPacket {
     quint64 geometrySequence=0,editSequence=0;
     QPoint presentationDelta;
     bool preview=false;
+    QSet<int> movingNodes;
     std::shared_ptr<const CompositionTransform> transform;
     std::shared_ptr<const CompositionAdjustment> adjustment;
 };

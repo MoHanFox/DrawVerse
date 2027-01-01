@@ -1,4 +1,5 @@
 #version 440
+#extension GL_GOOGLE_include_directive : require
 layout(location=0) in vec2 uv;
 layout(location=0) out vec4 color;
 layout(std140,binding=0) uniform Parameters {
@@ -22,6 +23,7 @@ layout(binding=4) uniform sampler2D maskMap;
 layout(binding=5) uniform sampler2D coverageMap;
 layout(binding=6) uniform sampler2D adjustmentLut;
 layout(binding=7) uniform sampler2D originalMap;
+#include "composition_atlas.glsl"
 float adjustEncode(float v){return v<=.0031308?v*12.92:1.055*pow(v,1.0/2.4)-.055;}
 float adjustDecode(float v){return v<=.04045?v/12.92:pow((v+.055)/1.055,2.4);}
 vec4 lutEntry(int i){return texelFetch(adjustmentLut,ivec2(i%1024,i/1024),0);}
@@ -69,7 +71,7 @@ vec4 sampleSource(ivec2 point,ivec4 info,ivec2 origin,sampler2D pageMap){
     int slot=-1;
     if(all(greaterThanEqual(page,ivec2(0))) && all(lessThan(page,textureSize(pageMap,0))))
         slot=int(texelFetch(pageMap,page,0).r)-1;
-    if(slot>=0)return texelFetch(atlas,ivec2(slot%(textureSize(atlas,0).x/64),slot/(textureSize(atlas,0).x/64))*64+local-tile*64,0);
+    if(slot>=0)return atlasPixel(slot,local-tile*64);
     return all(greaterThanEqual(local,ivec2(0))) && all(lessThan(local,info.zw))?vec4(1):vec4(0);
 }
 // Alpha controls discrete Dissolve decisions in later passes. Keep CPU f32

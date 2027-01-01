@@ -87,3 +87,18 @@ fn pick_layer_respects_masks_clipping_and_placed_images() {
     assert_eq!(d.pick_layer(16, 16, 2, 3).unwrap(), Some(image));
     assert!(d.layer(image).unwrap().is_image());
 }
+
+#[test]
+fn pick_clipped_pixels_over_nested_group() {
+    let mut d = Document::new(32, 32).unwrap();
+    let base = d.active_layer();
+    dab(&mut d, 8., 8.);
+    let top = d.add_layer("clipped").unwrap();
+    dab(&mut d, 8., 8.);
+    dab(&mut d, 16., 16.);
+    d.group_layers(&[base, top], "outer").unwrap();
+    d.group_layers(&[base], "inner").unwrap();
+    d.set_layer_clipping(top, true).unwrap();
+    assert_eq!(d.pick_layer(8, 8, 0, 0).unwrap(), Some(top));
+    assert_eq!(d.pick_layer(16, 16, 0, 0).unwrap(), None);
+}

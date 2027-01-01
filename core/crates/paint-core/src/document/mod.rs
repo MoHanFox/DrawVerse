@@ -1090,7 +1090,12 @@ impl Document {
                     return Ok(0.);
                 }
                 alpha *= if base.group {
-                    groups::composite_row(&self.layers[self.subtree(base.id)?], x, y, 1)?[0].alpha()
+                    groups::composite_stack(
+                        &self.layers[self.subtree(base.id)?],
+                        RowSamples::Dense { x, count: 1 },
+                        y,
+                        base.parent,
+                    )?[0].alpha()
                 } else {
                     self.pick_coverage(base_i, x, y)?
                 };

@@ -107,7 +107,7 @@ endif()
 qt_add_shaders(drawverse_ui liquify_shaders PREFIX "/shaders" BASE "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
     ${_drawverse_move_shader_options} GLSL "300es,330" FILES shaders/liquify.vert shaders/liquify.frag)
 qt_add_shaders(drawverse_ui overlay_shaders PREFIX "/shaders" BASE "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-    GLSL "300es,330" FILES shaders/adaptive-cursor.frag shaders/transform-composite.frag shaders/selection-ants.frag)
+    GLSL "300es,330" BATCHABLE FILES shaders/canvas-display.vert shaders/canvas-display.frag shaders/adaptive-cursor.frag shaders/transform-composite.frag shaders/selection-ants.frag)
 if(WIN32 AND DRAWVERSE_PRECOMPILE_MOVE_SHADERS)
     # qsb can return success after fxc failed. Fail the build if it retained HLSL.
     add_custom_target(drawverse_move_shader_check

@@ -1,4 +1,7 @@
-#include <QSGTextureMaterial>
+#include <map>
+#include <QSGMaterialShader>
+#include <QSGMaterial>
+#include <QSGTexture>
 #include "CompositionNode.h"
 #include "platform/InteractionTrace.h"
 #include <QQuickWindow>
@@ -253,13 +256,49 @@ struct PageMap {
     QSize size;
     QPoint origin;
 };
+class CanvasDisplayMaterial final : public QSGMaterial {
+public:
+    QSGTexture *source=nullptr;
+    CanvasDisplayMaterial(){setFlag(Blending);}
+    QSGMaterialType *type()const override{static QSGMaterialType id;return &id;}
+    int compare(const QSGMaterial *other)const override{
+        return this==other?0:std::less<const QSGMaterial*>{}(this,other)?-1:1;
+    }
+    class Shader final : public QSGMaterialShader {
+    public:
+        Shader(){
+            setShaderFileName(VertexStage,QStringLiteral(":/shaders/canvas-display.vert.qsb"));
+            setShaderFileName(FragmentStage,QStringLiteral(":/shaders/canvas-display.frag.qsb"));
+        }
+        bool updateUniformData(RenderState &state,QSGMaterial *,QSGMaterial *)override{
+            auto *bytes=state.uniformData();
+            const auto matrix=state.combinedMatrix();
+            const float opacity=state.opacity();
+            std::memcpy(bytes->data(),matrix.constData(),64);
+            std::memcpy(bytes->data()+64,&opacity,sizeof(opacity));
+            return true;
+        }
+        void updateSampledImage(RenderState &,int binding,QSGTexture **image,QSGMaterial *m,QSGMaterial *)override{
+            if(binding==1)*image=static_cast<CanvasDisplayMaterial*>(m)->source;
+        }
+    };
+    QSGMaterialShader *createShader(QSGRendererInterface::RenderMode)const override{return new Shader;}
+};
 class RhiCompositionNode final : public CompositionNode {
 public:
     RhiCompositionNode(QQuickWindow *w,CompositionPacketPtr p,std::shared_ptr<CompositionCounters> c,std::function<void(QString,CompositionPacketPtr)> f,std::function<void(CompositionPacketPtr)> a)
-        :window(w),packet(std::move(p)),counters(std::move(c)),fallback(std::move(f)),adoption(std::move(a)){}
+        :window(w),packet(std::move(p)),counters(std::move(c)),fallback(std::move(f)),adoption(std::move(a)){
+        auto *quad=new QSGGeometry(QSGGeometry::defaultAttributes_TexturedPoint2D(),4);
+        QSGGeometry::updateTexturedRectGeometry(quad,{},QRectF(0,0,1,1));
+        setGeometry(quad);setFlag(OwnsGeometry);
+        auto *displayMaterial=new CanvasDisplayMaterial;
+        displayMaterial->source=&texture;
+        setMaterial(displayMaterial);setFlag(OwnsMaterial);
+    }
     ~RhiCompositionNode()override{
         QObject::disconnect(connection);
         QObject::disconnect(adoptionConnection);
+        dropIsolation();
         if(reservation)reservation->retire(window,inFlightFrames+2,reservation);
     }
     bool initialize(){
@@ -307,10 +346,10 @@ public:
         budgetEdge=bestEdge;capacityPacket.reset();
         atlasCapacity=historyAtlasCapacity(packet);
         if(!reserveTargets(packet))return false;
-        atlas.reset(rhi->newTexture(QRhiTexture::RGBA32F,atlasSize(atlasCapacity),1,QRhiTexture::RenderTarget|QRhiTexture::UsedAsTransferSource));
+        if(!allocateAtlas(atlasCapacity))return fail("CPU: composition atlas allocation");
         slotIds.resize(size_t(atlasCapacity));slotUse.resize(size_t(atlasCapacity));
         slotVersions.resize(size_t(atlasCapacity));
-        if(!atlas->create())return fail("CPU: composition atlas allocation");
+
         adjustmentLut.reset(rhi->newTexture(QRhiTexture::RGBA32F,{1024,5}));
         if(!adjustmentLut->create())return fail("CPU: adjustment LUT allocation");
         staging.resize(frameSlots);
@@ -332,7 +371,10 @@ public:
             QRhiShaderResourceBinding::sampledTexture(4,QRhiShaderResourceBinding::FragmentStage,nullptr,nullptr),
             QRhiShaderResourceBinding::sampledTexture(5,QRhiShaderResourceBinding::FragmentStage,nullptr,nullptr),
             QRhiShaderResourceBinding::sampledTexture(6,QRhiShaderResourceBinding::FragmentStage,nullptr,nullptr),
-            QRhiShaderResourceBinding::sampledTexture(7,QRhiShaderResourceBinding::FragmentStage,nullptr,nullptr)});
+            QRhiShaderResourceBinding::sampledTexture(7,QRhiShaderResourceBinding::FragmentStage,nullptr,nullptr),
+            QRhiShaderResourceBinding::sampledTexture(8,QRhiShaderResourceBinding::FragmentStage,nullptr,nullptr),
+            QRhiShaderResourceBinding::sampledTexture(9,QRhiShaderResourceBinding::FragmentStage,nullptr,nullptr),
+            QRhiShaderResourceBinding::sampledTexture(10,QRhiShaderResourceBinding::FragmentStage,nullptr,nullptr)});
         if(!pipelineLayout->create())return fail("CPU: composition pipeline layout allocation");
         pipelinePasses[0].reset(linear[0].pass->newCompatibleRenderPassDescriptor());
         pipelinePasses[1].reset(display.pass->newCompatibleRenderPassDescriptor());
@@ -421,10 +463,18 @@ private:
     }
     int requiredAtlasCapacity(const CompositionPacketPtr &p)const{
         if(capacityPacket==p)return capacityValue;
+        needsInk=rhi->backend()==QRhi::D3D11 && std::any_of(p->data.cbegin(),p->data.cend(),
+            [](const auto &d){return d && (d->plane || !d->dabs.isEmpty());});
+        if(renderedPacket && p->tiles.constData()==renderedPacket->tiles.constData() &&
+           p->tiles.size()==renderedPacket->tiles.size() && capacityPacket &&
+           capacityPacket->tiles.constData()==p->tiles.constData() && paged(p) &&
+           atlasCapacity>=capacityTotal && atlasCapacity<=slotLimit()){
+            capacityPacket=p;capacityValue=atlasCapacity;return capacityValue;
+        }
         QSet<quint64> allSources;for(const auto &tile:p->tiles)allSources.insert(tile.content_id);
         capacityTotal=int(allSources.size());
         // A resident atlas covering every source also covers any warped page.
-        if(paged(p) && atlasCapacity>=capacityTotal && atlasCapacity>0){
+        if(paged(p) && atlasCapacity>=capacityTotal && atlasCapacity<=slotLimit() && atlasCapacity>0){
             capacityPacket=p;capacityValue=atlasCapacity;return capacityValue;
         }
         int count=0;
@@ -471,6 +521,32 @@ private:
         return quint64(atlasSlots)*(65536+16384)+quint64(workSize(p).width())*workSize(p).height()*16*surfaces+
             quint64(p->pixels.width())*p->pixels.height()*(mipDisplay(p)?6:4)+metadata;
     }
+    // Split immutable PSD sources across D3D11 textures. The ink renderer
+    // needs a single writable render target with a matching coverage ledger.
+    static constexpr int bankSize=16384;
+    std::array<std::unique_ptr<QRhiTexture>,3> banks;
+    bool bankFailure=false;
+    int slotLimit()const{
+        return rhi->backend()==QRhi::D3D11 && (bankFailure || needsInk)?bankSize:CompositionBudget::maxTiles;
+    }
+    bool allocateAtlas(int &slotsWanted){
+        for(auto &bank:banks)bank.reset();
+        if(rhi->backend()==QRhi::D3D11){
+            for(int i=0;i<3 && slotsWanted>(i+1)*bankSize;++i){
+                const auto size=atlasSize(std::min(bankSize,slotsWanted-(i+1)*bankSize));
+                banks[i].reset(rhi->newTexture(QRhiTexture::RGBA32F,size));
+                if(!banks[i]->create()){
+                    bankFailure=true;
+                    for(auto &bank:banks)bank.reset();
+                    slotsWanted=bankSize;
+                    if(requiredAtlasCapacity(packet)>bankSize)return false;
+                    break;
+                }
+            }
+        }
+        atlas.reset(rhi->newTexture(QRhiTexture::RGBA32F,atlasSize(banks[0]?bankSize:slotsWanted),1,QRhiTexture::RenderTarget|QRhiTexture::UsedAsTransferSource));
+        return atlas->create();
+    }
     int historyAtlasCapacity(const CompositionPacketPtr &p)const{
         const int minimum=requiredAtlasCapacity(p);
         // Optional room for the other side of undo/redo. Never raise the
@@ -480,7 +556,7 @@ private:
         const quint64 available=budget-std::min(budget,reserved-std::min(reserved,own));
         const auto base=payloadCharge(p,0);
         auto availableSlots=available>base?(available-base)/(65536+16384):0;
-        if(rhi->backend()==QRhi::D3D11)availableSlots=std::min<quint64>(availableSlots,16384);
+        if(rhi->backend()==QRhi::D3D11)availableSlots=std::min<quint64>(availableSlots,paged(p)?slotLimit():bankSize);
         const quint64 desiredSources=paged(p)?quint64(std::max(minimum,capacityTotal)):quint64(minimum)*2;
         int desired=int(std::min({desiredSources,quint64(CompositionBudget::maxTiles),availableSlots}));
         const int alignment=minimum<=256?32:256;
@@ -531,7 +607,7 @@ private:
         if(paged(packet) && capacityTotal>needed && capacityTotal<=CompositionBudget::maxTiles){
             const int desired=historyAtlasCapacity(packet);
             if(desired>=capacityTotal){
-                const int growth=std::min(CompositionBudget::maxTiles,std::max(desired,atlasCapacity*2));
+                const int growth=std::min(slotLimit(),std::max(desired,atlasCapacity*2));
                 const auto extent=atlasSize(growth);
                 const int limit=rhi->resourceLimit(QRhi::TextureSizeMax);
                 const auto charge=payloadCharge(packet,growth);
@@ -539,6 +615,10 @@ private:
                    charge<=CompositionBudget::gpuBytes.load() && reservation->grow(charge))needed=growth;
             }
         }
+        // Keep the read-only banks warm when a brush starts. Only the
+        // primary bank accepts new entries while the ink ledger is active.
+        if(needsInk && minimum>bankSize)return fail("CPU: ink working set exceeds writable bank");
+        if(needsInk && banks[0] && !paged(packet)){needed=bankSize;shrink=true;}
         if(needed!=atlasCapacity){
             if(shrink)atlasCapacity=needed;
             if(!reserveTargets(packet,needed))return false;
@@ -546,8 +626,7 @@ private:
             inkTarget.reset();inkPass.reset();inkLedger.reset();
             coatSlots.clear();slotCoats.clear();
             versionSlots.clear();slotVersions.assign(size_t(needed),0);
-            atlas.reset(rhi->newTexture(QRhiTexture::RGBA32F,atlasSize(needed),1,QRhiTexture::RenderTarget|QRhiTexture::UsedAsTransferSource));
-            if(!atlas->create())return fail("CPU: composition atlas growth allocation");
+            if(!allocateAtlas(needed))return fail("CPU: composition atlas growth allocation");
             atlasCapacity=needed;
             // The display texture survives atlas growth. Paged workspaces
             // rebuild all inputs for each damaged page independently.
@@ -579,10 +658,9 @@ private:
             changed=QRect(QPoint(),doc);
         }
         display={};if(!createTarget(display,QRhiTexture::RGBA8,pixels))return fail("CPU: composition display-target allocation");
-        documentSize=doc;outputSize=pixels;texture.value=display.texture.get();setTexture(&texture);setFiltering(QSGTexture::Linear);
-        for(auto *m:{material(),opaqueMaterial()})
-            if(auto *tm=dynamic_cast<QSGOpaqueTextureMaterial*>(m))
-                tm->setMipmapFiltering(texture.hasMipmaps()?QSGTexture::Linear:QSGTexture::None);
+        documentSize=doc;outputSize=pixels;texture.value=display.texture.get();
+        texture.setFiltering(QSGTexture::Linear);
+        texture.setMipmapFiltering(texture.hasMipmaps()?QSGTexture::Linear:QSGTexture::None);
         markDirty(QSGNode::DirtyMaterial);rendered=false;
         return true;
     }
@@ -645,12 +723,14 @@ private:
         for(int i=0;i<next->nodes.size();++i){
             auto a=next->nodes[i],b=packet->nodes[i];a.first_tile=a.tile_count=b.first_tile=b.tile_count=0;
             if(!std::memcmp(&a,&b,sizeof(a)))continue;
-            // Only independent raster visibility has local influence. Inverted
-            // masks, clipping, groups and other property changes need full damage.
+            // Translations affect the union of the previous and current
+            // footprints. Other changes to complex stacks require full damage.
+            const bool moved=a.offset_x!=b.offset_x || a.offset_y!=b.offset_y;
             const bool visibility=a.visible!=b.visible;
-            a.visible=b.visible;
-            if(!visibility || std::memcmp(&a,&b,sizeof(a)) || a.kind!=0 || a.reserved ||
-               a.mask_index<quint32(next->nodes.size()) || !next->operations.isEmpty() || next->transform || packet->transform){changed=full;return;}
+            a.offset_x=b.offset_x;a.offset_y=b.offset_y;a.visible=b.visible;
+            if((!moved && !visibility) || std::memcmp(&a,&b,sizeof(a)) || a.kind!=0 ||
+               next->transform || packet->transform || (visibility && (a.reserved ||
+               a.mask_index<quint32(next->nodes.size()) || !next->operations.isEmpty()))){changed=full;return;}
             for(const auto *p:{next.get(),packet.get()}){
                 const auto &node=p->nodes[i];
                 if(node.white_width && node.white_height)visibilityDamage=visibilityDamage.united(QRect(node.offset_x,node.offset_y,int(node.white_width),int(node.white_height)).intersected(full));
@@ -748,7 +828,10 @@ private:
             QRhiShaderResourceBinding::sampledTexture(5,QRhiShaderResourceBinding::FragmentStage,coverage?coverage:c,sampler.get()),
             QRhiShaderResourceBinding::sampledTexture(6,QRhiShaderResourceBinding::FragmentStage,pass.filterTexture?pass.filterTexture:selected && selectionTexture?selectionTexture.get():adjustmentLut.get(),sampler.get()),
             QRhiShaderResourceBinding::sampledTexture(7,QRhiShaderResourceBinding::FragmentStage,
-                selected?maps[size_t(packet->transform->node)].texture.get():c,sampler.get())});
+                selected?maps[size_t(packet->transform->node)].texture.get():c,sampler.get()),
+            QRhiShaderResourceBinding::sampledTexture(8,QRhiShaderResourceBinding::FragmentStage,banks[0]?banks[0].get():a,sampler.get()),
+            QRhiShaderResourceBinding::sampledTexture(9,QRhiShaderResourceBinding::FragmentStage,banks[1]?banks[1].get():a,sampler.get()),
+            QRhiShaderResourceBinding::sampledTexture(10,QRhiShaderResourceBinding::FragmentStage,banks[2]?banks[2].get():a,sampler.get())});
         if(!pass.bindings->create())return false;
         ++counters->bindingCreates;
         pass.pipeline=pipeline(pass.mesh?3:pass.precise?2:target.texture->format()==QRhiTexture::RGBA8?1:0);
@@ -1067,15 +1150,15 @@ private:
             if(!sameNodes)maps.clear();
         }
         QVector<int> needed;
-        // Plain raster edits only sample the damaged portion of a page.
-        // Transforms and convolution previews still need their source halo.
-        const QRect sampleRect=(!packet->transform && !packet->adjustment && packet->lod==0 &&
+        // pageSourceRect expands native damage for inverse transforms and filter halos.
+        const QRect sampleRect=(packet->lod==0 &&
             outputSize==documentSize && packet->region==QRectF(QPointF(),QSizeF(documentSize)) && !changed.isEmpty())?changed:QRect(pageOrigin,workSize(packet));
         if(paged(packet) && !sharedMaps)needed=pageTiles(packet,sampleRect);
         else{needed.reserve(packet->tiles.size());for(int i=0;i<packet->tiles.size();++i)needed.append(i);}
         // When all pages fit, protect later pages from eviction by earlier
         // pages. Under memory pressure retain only the current working set.
-        const bool resident=paged(packet) && capacityTotal<=atlasCapacity;
+        const bool writableOnly=needsInk && banks[0];
+        const bool resident=paged(packet) && !writableOnly && capacityTotal<=atlasCapacity;
         if(!resident || !pageSourcesReady){
             ++useClock;
             if(resident)for(const auto &tile:packet->tiles){
@@ -1091,8 +1174,9 @@ private:
         }
         std::vector<int> candidates;
         if(std::any_of(needed.cbegin(),needed.cend(),[&](int i){return !cache.contains(packet->tiles[i].content_id);})){
-            candidates.reserve(size_t(atlasCapacity));
-            for(int slot=0;slot<atlasCapacity;++slot)
+            const int writable=writableOnly?bankSize:atlasCapacity;
+            candidates.reserve(size_t(writable));
+            for(int slot=0;slot<writable;++slot)
                 if(slotUse[size_t(slot)]!=useClock)candidates.push_back(slot);
             // Empty slots first, then least recently used sources outside this page.
             std::sort(candidates.begin(),candidates.end(),[&](int a,int b){return slotUse[size_t(a)]<slotUse[size_t(b)];});
@@ -1117,6 +1201,7 @@ private:
             // Never overwrite a version used by another layer or page in this pass.
             for(int j=int(log.size())-1;j>=0;--j){
                 const int slot=versionSlots.value(log[j].parent,-1);
+                if(writableOnly && slot>=bankSize)continue;
                 if(slot>=0 && std::signbit(log[j].coreRadius) && !ledgerValid[size_t(slot)])continue;
                 if(slot>=0 && slotUse[size_t(slot)]!=useClock){next=slot;begin=j;break;}
             }
@@ -1181,8 +1266,13 @@ private:
                 continue;
             }
             if(packet->data[i]->bytes.size()!=65536)return fail("CPU: missing brush tile recovery data");
-            QRhiTextureSubresourceUploadDescription upload(packet->data[i]->bytes);upload.setDestinationTopLeft({(next%(atlas->pixelSize().width()/64))*64,(next/(atlas->pixelSize().width()/64))*64});upload.setSourceSize({64,64});
-            batch->uploadTexture(atlas.get(),QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,upload)}));
+            const int bank=banks[0]?next/bankSize:0;
+            auto *destination=bank?banks[bank-1].get():atlas.get();
+            const int local=next-bank*bankSize,stride=destination->pixelSize().width()/64;
+            QRhiTextureSubresourceUploadDescription upload(packet->data[i]->bytes);
+            upload.setDestinationTopLeft({(local%stride)*64,(local/stride)*64});
+            upload.setSourceSize({64,64});
+            batch->uploadTexture(destination,QRhiTextureUploadDescription({QRhiTextureUploadEntry(0,0,upload)}));
             staging[frame].append(packet->data[i]);++uploads;bytes+=65536;
             // Bound each driver upload submission, including the first dense frame.
             if(uploads%128==0){cb->resourceUpdate(batch);batch=rhi->nextResourceUpdateBatch();}
@@ -1381,7 +1471,9 @@ private:
             return true;
         };
         if(!packet->operations.isEmpty()){
-            if(!changed.isEmpty())for(const auto &op:packet->operations){
+            if(isolation.ready && !changed.isEmpty())checkpoint(batch,true);
+            if(!changed.isEmpty())for(int index=isolation.ready?isolation.boundary:0;index<packet->operations.size();++index){
+                const auto &op=packet->operations[index];
                 const auto &node=packet->nodes[int(op.node_index)];
                 const int mi=node.mask_index<quint32(packet->nodes.size())?int(node.mask_index):int(op.node_index);
                 const auto &mask=packet->nodes[mi];const auto &srcMap=maps[size_t(op.node_index)],&maskMap=maps[size_t(mi)];
@@ -1476,6 +1568,82 @@ private:
         if(!makePass(*pass,display,linear[current].texture.get(),axisX.get(),axisY.get(),maps[0].texture.get()))return fail("CPU: composition display pipeline allocation");
         batch->updateDynamicBuffer(pass->uniform.get(),0,sizeof(p),&p);passes.push_back(std::move(pass));return true;
     }
+    // Checkpoint every live surface at the edit boundary, including the
+    // parent group's backdrop and clipping coverage. Keep native RGBA32F.
+    struct Isolation {
+        CompositionPacketPtr source;
+        std::shared_ptr<TextureReservation> budget;
+        std::map<int,std::unique_ptr<QRhiTexture>> saved;
+        int boundary=0;
+        bool ready=false;
+    } isolation;
+    void dropIsolation(){
+        if(isolation.budget)isolation.budget->retire(window,inFlightFrames+2,isolation.budget);
+        isolation={};
+    }
+    void planIsolation(bool streaming,QRect &damage){
+        const auto &ops=packet->operations;
+        int boundary=0;
+        if(streaming && packet->preview && packet->pixels==documentSize &&
+           packet->region==QRectF(QPointF(),QSizeF(documentSize)) && ops.size()>=16){
+            auto affected=[&](int i){
+                return packet->movingNodes.contains(i) || packet->part(i) ||
+                       (packet->adjustment && packet->adjustment->node==i);
+            };
+            for(int i=0;i<ops.size();++i){
+                const int n=int(ops[i].node_index);
+                if(affected(n) || affected(int(packet->nodes[n].mask_index))){boundary=i;break;}
+            }
+        }
+        const auto &base=isolation.source;
+        if(base && boundary==isolation.boundary && packet->info.key.request_id==base->info.key.request_id &&
+           packet->info.key.document_generation==base->info.key.document_generation &&
+           packet->info.key.device_epoch==base->info.key.device_epoch &&
+           packet->info.key.revision==base->info.key.revision &&
+           packet->editSequence==base->editSequence && packet->operations.constData()==base->operations.constData() &&
+           packet->tiles.constData()==base->tiles.constData() && packet->sameFilters(*base) &&
+           packet->ranges==base->ranges && packet->nodes.size()==base->nodes.size()){
+            if(!isolation.ready && !isolation.saved.empty())damage=QRect(QPoint(),documentSize);
+            return;
+        }
+        dropIsolation();
+        if(boundary<8 || qEnvironmentVariableIsSet("DV_DISABLE_ISOLATION"))return;
+        isolation.source=packet;
+        isolation.boundary=boundary;
+        QSet<int> live;
+        for(int i=int(ops.size())-1;i>=boundary;--i){
+            const auto &op=ops[i];
+            live.remove(int(op.output));
+            if(op.kind==PAINT_COMPOSITION_CLEAR)continue;
+            live.insert(int(op.backdrop));
+            if(op.kind!=PAINT_COMPOSITION_COPY && op.kind!=PAINT_COMPOSITION_DRAW_RASTER &&
+               op.kind!=PAINT_COMPOSITION_MASKED_RASTER && op.kind!=PAINT_COMPOSITION_CLIP_RASTER &&
+               op.kind!=PAINT_COMPOSITION_HOLE_RASTER)live.insert(int(op.source));
+            if(op.reserved[1])live.insert(int(op.reserved[1]-1));
+        }
+        const quint64 bytes=quint64(documentSize.width())*documentSize.height()*16*live.size();
+        auto budget=std::make_shared<TextureReservation>();
+        if(live.isEmpty() || bytes>CompositionBudget::gpuBytes.load()/3 || !budget->grow(bytes))return;
+        for(int slot:live){
+            std::unique_ptr<QRhiTexture> t(rhi->newTexture(QRhiTexture::RGBA32F,documentSize,1,QRhiTexture::UsedAsTransferSource));
+            if(!t->create()){isolation.saved.clear();return;}
+            isolation.saved.emplace(slot,std::move(t));
+        }
+        isolation.budget=std::move(budget);
+        damage=QRect(QPoint(),documentSize);
+    }
+    void checkpoint(QRhiResourceUpdateBatch *batch,bool restore){
+        QRhiTextureCopyDescription copy;
+        const QRect area=changed.intersected(QRect(QPoint(),documentSize));
+        copy.setPixelSize(area.size());
+        copy.setSourceTopLeft(restore?area.topLeft():area.topLeft()-pageOrigin);
+        copy.setDestinationTopLeft(restore?area.topLeft()-pageOrigin:area.topLeft());
+        for(const auto &[index,saved]:isolation.saved){
+            auto *work=surface(index).texture.get();
+            if(restore)batch->copyTexture(work,saved.get(),copy);
+            else batch->copyTexture(saved.get(),work,copy);
+        }
+    }
     void record(){
         const auto receiver=counters->readback;
         const auto readRequest=receiver?receiver->pending(*packet,readVersion):std::nullopt;
@@ -1511,7 +1679,7 @@ private:
 #endif
         retiredPasses[size_t(frameSlot)].clear();retiredMaps[size_t(frameSlot)].clear();
         quint64 composedArea=0,composedWork=0,displayArea=0;
-        const QRect damage=changed;
+        QRect damage=changed;
         const auto work=workSize(packet);
         const bool streaming=paged(packet);
         // A resident stack reads the same immutable tiles on every page.
@@ -1519,7 +1687,7 @@ private:
         const quint64 cells=quint64((documentSize.width()+63)/64+2)*((documentSize.height()+63)/64+2);
         const quint64 pages=quint64((documentSize.width()+work.width()-1)/work.width())*
                             ((documentSize.height()+work.height()-1)/work.height());
-        sharedMaps=streaming && capacityTotal<=atlasCapacity &&
+        sharedMaps=streaming && !(needsInk && banks[0]) && capacityTotal<=atlasCapacity &&
                    cells<=pages*512 && cells<=CompositionBudget::viewPixels() &&
                    documentSize.width()/64+3<rhi->resourceLimit(QRhi::TextureSizeMax) &&
                    documentSize.height()/64+3<rhi->resourceLimit(QRhi::TextureSizeMax);
@@ -1528,6 +1696,7 @@ private:
                 if(!QRectF(QPointF(),QSizeF(documentSize)).contains(part->sourceBounds)){sharedMaps=false;break;}
             }
         }
+        planIsolation(streaming,damage);
         for(int py=0;py<documentSize.height();py+=streaming?work.height():documentSize.height())
         for(int px=0;px<documentSize.width();px+=streaming?work.width():documentSize.width()){
         pageOrigin={px,py};
@@ -1597,6 +1766,11 @@ private:
             }
             else cb->draw(3);
             cb->endPass();
+            if(!isolation.ready && !isolation.saved.empty() && int(i)+1==isolation.boundary){
+                auto *save=rhi->nextResourceUpdateBatch();
+                checkpoint(save,false);
+                cb->resourceUpdate(save);
+            }
         }
         if(capture){
             const auto identity=CompositionReadback::identityOf(*packet);const auto version=*readRequest;
@@ -1618,6 +1792,7 @@ private:
         counters->passes.fetch_add(passes.size());
         if(streaming){pageSourcesReady=true;retiredPasses[size_t(frameSlot)].emplace_back(std::move(passes));if(!sharedMaps)retiredMaps[size_t(frameSlot)].emplace_back(std::move(maps));}
         }
+        isolation.ready=!isolation.saved.empty();
         if(texture.hasMipmaps() && displayArea){
             auto *mips=rhi->nextResourceUpdateBatch();
             mips->generateMips(display.texture.get());
@@ -1661,6 +1836,7 @@ private:
     QRect changed;
     QPoint pageOrigin;
     bool pageSourcesReady=false,sharedMaps=false;
+
     std::array<std::vector<std::vector<std::unique_ptr<Pass>>>,8> retiredPasses;
     std::array<std::vector<std::vector<PageMap>>,8> retiredMaps;
     std::unique_ptr<QRhiSampler> sampler;
@@ -1701,6 +1877,7 @@ private:
     std::vector<quint64> slotVersions;
     int atlasCapacity=32;
     mutable CompositionPacketPtr capacityPacket;
+    mutable bool needsInk=false;
     mutable int capacityValue=32,capacityTotal=0;
     std::vector<quint64> slotUse;quint64 useClock=0;
     std::vector<quint64> slotIds;

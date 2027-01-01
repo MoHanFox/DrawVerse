@@ -153,3 +153,15 @@ fn predicted_rgb16_matches_raw_across_tile_boundary() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a local PSD via DV_OPEN_PSD"]
+fn pick_real() {
+    let path = std::path::PathBuf::from(std::env::var_os("DV_OPEN_PSD").unwrap());
+    let mut doc = load(&path, &CancellationToken::default()).unwrap();
+    for y in (0..doc.dimensions().1).step_by(71) {
+        for x in (0..doc.dimensions().0).step_by(79) {
+            let _ = doc.pick_layer(x,y,0,0).unwrap();
+        }
+    }
+}

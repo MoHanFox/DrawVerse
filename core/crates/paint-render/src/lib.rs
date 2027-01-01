@@ -197,9 +197,9 @@ impl Cache {
     ) {
         self.entries.retain(|&(coord, level, kind), _| {
             dimensions == self.dimensions
-                && coordinates.contains(&coord)
-                && level == lod
                 && kind == format
+                && ((coordinates.contains(&coord) && level == lod)
+                    || (u64::from(dimensions.0)*u64::from(dimensions.1)>MAX_OUTPUT_PIXELS && level>=2))
         });
         self.stats.retained_bytes = self.entries.values().map(|entry| entry.bytes).sum();
         self.stats.entries = self.entries.len();
@@ -792,35 +792,83 @@ fn render(
         diagnostic.setup_ns = start.elapsed().as_nanos() as u64;
     }
     let compose_start = diagnostic.as_ref().map(|_| Instant::now());
-    for coord in coordinates {
-        translation::checkpoint("rebuild", cancel)?;
-        let mip = cache.mip(snapshot, coord, local, kind, cancel)?;
-        if lod <= 6 {
-            blit(
-                &mut pixels,
-                request.width,
-                (&xs, &ys),
-                coord,
-                &mip,
-                lod,
-                cancel,
-            )?;
+    // Large layered documents that exceed the GPU lease budget need a
+    // responsive CPU viewport. Compose independent tiles in bounded batches.
+    // Merge in document order so coarse floating-point averages stay identical.
+    let parallel = snapshot.layers().len() >= 16 && coordinates.len() >= 32;
+    let mut coordinates = coordinates.into_iter();
+    loop {
+        let batch: Vec<_> = coordinates.by_ref().take(if parallel {64} else {1}).collect();
+        if batch.is_empty(){break;}
+        let mut results=Vec::with_capacity(batch.len());
+        if parallel {
+            use rayon::prelude::*;
+            let mut jobs=Vec::with_capacity(batch.len());
+            for coord in batch {
+                let mut worker=Cache::new(cache.budget);
+                worker.grouped=cache.grouped;
+                worker.visible.clone_from(&cache.visible);
+                worker.translation_layer=cache.translation_layer;
+                let key=(coord,local,kind);
+                if let Some(entry)=cache.entries.remove(&key){
+                    cache.stats.retained_bytes-=entry.bytes;
+                    worker.stats.retained_bytes=entry.bytes;
+                    worker.entries.insert(key,entry);
+                }
+                jobs.push((coord,worker));
+            }
+            let done=jobs.into_par_iter().map(|(coord,mut worker)| {
+                translation::checkpoint("rebuild", cancel)?;
+                let mip=worker.mip(snapshot,coord,local,kind,cancel)?;
+                Ok((coord,mip,worker))
+            }).collect::<Result<Vec<_>,RenderError>>()?;
+            for (coord,mip,mut worker) in done{
+                cache.stats.hits+=worker.stats.hits;
+                cache.stats.misses+=worker.stats.misses;
+                cache.stats.translations+=worker.stats.translations;
+                let key=(coord,local,kind);
+                if let Some(entry)=worker.entries.remove(&key){
+                    if cache.stats.retained_bytes+entry.bytes<=cache.budget{
+                        cache.stats.retained_bytes+=entry.bytes;
+                        cache.entries.insert(key,entry);
+                    }
+                }
+                results.push((coord,mip));
+            }
+            cache.stats.entries=cache.entries.len();
         } else {
-            let output = coarse
-                .entry(TileCoord {
-                    x: coord.x >> (lod - 6),
-                    y: coord.y >> (lod - 6),
-                })
-                .or_insert([0.; 4]);
-            let tile_area = (64u32.min(snapshot.width - coord.x * 64)) as u64
-                * u64::from(64u32.min(snapshot.height - coord.y * 64));
-            let coarse_x = (coord.x >> (lod - 6)) << lod;
-            let coarse_y = (coord.y >> (lod - 6)) << lod;
-            let coarse_area = u64::from((1u32 << lod).min(snapshot.width - coarse_x))
-                * u64::from((1u32 << lod).min(snapshot.height - coarse_y));
-            let weight = tile_area as f32 / coarse_area as f32;
-            for (channel, source) in output.iter_mut().zip(mip.linear[0]) {
-                *channel += source * weight;
+            let coord=batch[0];
+            translation::checkpoint("rebuild",cancel)?;
+            results.push((coord,cache.mip(snapshot,coord,local,kind,cancel)?));
+        }
+        for (coord,mip) in results{
+            if lod <= 6 {
+                blit(
+                    &mut pixels,
+                    request.width,
+                    (&xs, &ys),
+                    coord,
+                    &mip,
+                    lod,
+                    cancel,
+                )?;
+            } else {
+                let output = coarse
+                    .entry(TileCoord {
+                        x: coord.x >> (lod - 6),
+                        y: coord.y >> (lod - 6),
+                    })
+                    .or_insert([0.; 4]);
+                let tile_area = (64u32.min(snapshot.width - coord.x * 64)) as u64
+                    * u64::from(64u32.min(snapshot.height - coord.y * 64));
+                let coarse_x = (coord.x >> (lod - 6)) << lod;
+                let coarse_y = (coord.y >> (lod - 6)) << lod;
+                let coarse_area = u64::from((1u32 << lod).min(snapshot.width - coarse_x))
+                    * u64::from((1u32 << lod).min(snapshot.height - coarse_y));
+                let weight = tile_area as f32 / coarse_area as f32;
+                for (channel, source) in output.iter_mut().zip(mip.linear[0]) {
+                    *channel += source * weight;
+                }
             }
         }
     }

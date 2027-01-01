@@ -1,4 +1,4 @@
-//! Decode RGB16 ZIP-predicted planes directly into sparse, linear tiles.
+//! Decode RGB8 PackBits and RGB16 ZIP-predicted planes directly into sparse, linear tiles.
 use super::*;
 use paint_core::{Pixel, Tile, TileCoord};
 use rayon::prelude::*;
@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 pub(super) fn decode(
     bytes: &[u8],
+    rgb8: bool,
     l: &effectcraft_psd::Layer,
     out: &mut ImportedLayer,
     t: &CancellationToken,
@@ -40,7 +41,7 @@ pub(super) fn decode(
             .get(c.offset..)
             .and_then(|s| s.get(..c.len))
             .ok_or_else(invalid)?;
-        let Some(stream) = slice.strip_prefix(&[0, 3]) else {
+        let Some(stream) = slice.strip_prefix(&[0, if rgb8 { 1 } else { 3 }]) else {
             return Ok(false);
         };
         inputs.push(stream);
@@ -49,6 +50,49 @@ pub(super) fn decode(
         .into_par_iter()
         .map(|stream| -> Result<_> {
             check(t)?;
+            if rgb8 {
+                let lengths = stream.get(..2 * h).ok_or_else(invalid)?;
+                let mut offset = 2 * h;
+                let rows = lengths
+                    .chunks_exact(2)
+                    .map(|len| {
+                        let start = offset;
+                        offset += u16::from_be_bytes([len[0], len[1]]) as usize;
+                        stream.get(start..offset).ok_or_else(invalid)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let mut raw = vec![0u8; w * h];
+                raw.par_chunks_exact_mut(w)
+                    .zip(rows)
+                    .with_min_len(32)
+                    .try_for_each(|(dst, mut src)| -> Result<()> {
+                        check(t)?;
+                        let mut pos = 0;
+                        while let Some((&op, rest)) = src.split_first() {
+                            src = rest;
+                            if op == 128 {
+                                continue;
+                            }
+                            let count = if op < 128 {
+                                op as usize + 1
+                            } else {
+                                257 - op as usize
+                            };
+                            let run = dst.get_mut(pos..pos + count).ok_or_else(invalid)?;
+                            if op < 128 {
+                                run.copy_from_slice(take(&mut src, count)?);
+                            } else {
+                                run.fill(take(&mut src, 1)?[0]);
+                            }
+                            pos += count;
+                        }
+                        if pos != w {
+                            return Err(invalid());
+                        }
+                        Ok(())
+                    })?;
+                return Ok(raw);
+            }
             let mut raw = vec![0u8; 2 * w * h + 1];
             let mut decoder = flate2::Decompress::new(true);
             let status = decoder
@@ -77,7 +121,13 @@ pub(super) fn decode(
             .map(|i| raster::linear(i as f32 / 65535.))
             .collect()
     });
-    let read = |c: usize, i: usize| u16::from_ne_bytes([planes[c][2 * i], planes[c][2 * i + 1]]);
+    let read = |c: usize, i: usize| {
+        if rgb8 {
+            u16::from(planes[c][i]) * 257
+        } else {
+            u16::from_ne_bytes([planes[c][2 * i], planes[c][2 * i + 1]])
+        }
+    };
     let rows = (y.div_euclid(64)..=(y + h as i64 - 1).div_euclid(64))
         .into_par_iter()
         .map(|ty| -> Result<_> {

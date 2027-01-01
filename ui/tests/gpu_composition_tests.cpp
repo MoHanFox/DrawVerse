@@ -1,3 +1,4 @@
+#include <QCryptographicHash>
 #include "platform/UiResources.h"
 #include "brushes/BrushLibrary.h"
 #include "canvas/CanvasItem.h"
@@ -98,6 +99,16 @@ class GpuCompositionTests final : public QObject {
     Q_OBJECT
 private slots:
     void initTestCase(){initializeDrawVerseUiResources();qputenv("DRAWVERSE_GPU_COMPOSITION","1");qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");}
+    void moveAutoSelectPersistence(){
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto path=temp.filePath("tools.ini");
+        for(bool value:{false,true,false}){
+            PaintCoreClient client(nullptr,path);
+            QCOMPARE(client.moveAutoSelect(),!value);
+            QVERIFY(client.setProperty("moveAutoSelect",value));
+        }
+    }
     void openPsdTiming(){
         const auto path=qEnvironmentVariable("DV_OPEN_PSD");
         if(path.isEmpty())QSKIP("Set DV_OPEN_PSD for the PSD opening benchmark");
@@ -111,6 +122,8 @@ private slots:
         auto *canvas=new CanvasItem(window.contentItem());
         auto observer=std::make_shared<CanvasPresentationObservation>();
         canvas->observePresentation(observer);
+        auto comparison=std::make_shared<CompositionReadback>();
+        if(qEnvironmentVariableIsSet("DV_COMPARE"))canvas->observeCompositionReadback(comparison);
         canvas->setSize({1600,900});
         canvas->setClient(&client);
         window.show();
@@ -127,12 +140,138 @@ private slots:
         window.update();
         QVERIFY(swapped.wait(30000));
         qInfo()<<"frame swapped ms"<<clock.elapsed();
+        if(qEnvironmentVariableIsSet("DV_ROUNDTRIP")){
+            const double fit=canvas->zoom();
+            QImage reference;
+            for(int cycle=0;cycle<4;++cycle){
+                if(cycle){
+                    for(double zoom:{1.,5.,15.,7.,2.,.5}){
+                        canvas->zoomBy(zoom/canvas->zoom());
+                        QTest::qWait(40);
+                    }
+                    canvas->zoomBy(fit/canvas->zoom());
+                }
+                QTRY_VERIFY_WITH_TIMEOUT(std::abs(observer->snapshot().identity.zoom-fit)<0.00001,10000);
+                QTest::qWait(400);
+                const auto current=window.grabWindow();
+                QVERIFY(!current.isNull());
+                if(!cycle)reference=current;
+                const auto packet=client.compositionPacket();
+                qInfo()<<"cycle"<<cycle<<fit<<client.layers().size()<<observer->snapshot().identity.composition
+                       <<(packet?packet->pixels:QSize())<<(packet?packet->lod:-1)<<client.compositionFallback()
+                       <<canvas->compositionStatistics()["passes"]<<"identical"<<(reference==current);
+                QVERIFY(reference==current);
+            }
+            return;
+        }
+        if(qEnvironmentVariableIsSet("DV_PIXEL_CHECK")){
+            for(double zoom:{2.,2.75,4.,6.,8.,13.043,15.}){
+                canvas->zoomBy(zoom/canvas->zoom());
+                QTRY_VERIFY(std::abs(observer->snapshot().identity.zoom-zoom)<0.00001);
+                const auto frame=window.grabWindow();
+                QVERIFY(!frame.isNull());
+                const auto doc=observer->snapshot().identity.document;
+                const auto scale=frame.width()/canvas->width();
+                int interior=0,edges=0;
+                for(int y=4;y<frame.height()-4;y+=7)
+                    for(int x=4;x<frame.width()-4;x++){
+                        if(frame.pixel(x,y)==frame.pixel(x-1,y))continue;
+                        const auto u=(x/scale-doc.x())/zoom;
+                        if(std::abs(u-std::round(u))*zoom*scale>(zoom==std::floor(zoom) && std::abs(doc.x()*scale-std::round(doc.x()*scale))<0.001 ? 0.65 : 1.01))++interior;
+                        else ++edges;
+                    }
+                qInfo()<<"zoom"<<zoom<<"edges"<<edges<<"inside pixel changes"<<interior;
+                QVERIFY(edges>0);
+                QCOMPARE(interior,0);
+            }
+            return;
+        }
         auto logStats=[&](const char *phase){
             const auto stats=canvas->compositionStatistics();
 
             qInfo()<<phase<<clock.restart()<<stats["uploadBytes"].toULongLong()/1048576<<stats["passes"].toInt()<<stats["textureBytes"].toULongLong()/1048576<<stats["failures"].toInt();
         };
         logStats("ready");
+        if(qEnvironmentVariableIsSet("DV_TOOL_CHECK")){
+            auto initial=client.compositionPacket();
+            QVERIFY(initial);
+            quint64 id=0;
+            quint32 count=0;
+            QSet<quint64> editable;
+            for(const auto &row:client.layers()){
+                const auto layer=row.toMap();
+                if(!layer["locks"].toUInt() && layer["visible"].toBool() && !layer["group"].toBool())
+                    editable.insert(layer["id"].toULongLong());
+            }
+            for(const auto &n:initial->nodes)
+                if(n.kind==0 && n.visible && editable.contains(n.layer_id) && n.layer_id!=1 && n.tile_count>count){id=n.layer_id;count=n.tile_count;}
+            qInfo()<<"tiles"<<initial->tiles.size()<<"target"<<id<<count<<"operations"<<initial->operations.size()<<"surfaces"<<initial->surfaceCount;
+            for(int j=0;j<initial->operations.size();++j){
+                const auto &op=initial->operations[j];
+                if(initial->nodes[op.node_index].layer_id==id)qInfo()<<"targetOp"<<j<<op.kind<<op.output<<op.backdrop;
+            }
+            QVERIFY(id);
+            client.selectLayer(id);
+            QTRY_VERIFY_WITH_TIMEOUT(client.activeLayer()==id && !client.layerEditBusy(),15000);
+            for(int tool=0;tool<4;++tool){
+                const int kind=tool==0?0:3;
+                if(tool<2){QVERIFY(client.beginAdjustment(kind));QTRY_VERIFY(!client.adjustmentBusy());}
+                else if(tool==2){QVERIFY(client.beginTransform());QTRY_VERIFY_WITH_TIMEOUT(client.transformActive() && !client.transformBusy(),15000);}
+                else {QVERIFY(client.beginLayerMove({36,28},false));}
+                QTest::qWait(400);
+                logStats("start");
+                for(int i=1;i<=12;i++){
+                    auto adopted=[&]{return canvas->compositionStatistics()["adoptions"].toULongLong();};
+                    const auto before=adopted();
+                    if(tool==0){
+                        QVariantList curve{QVariantList{0.,0.},QVariantList{1.,1.-.05*i}},curves,modes;
+                        for(int c=0;c<4;c++){curves.append(QVariant(curve));modes.append(QVariant(QVariantList{}));}
+                        QVERIFY(client.updateAdjustmentControls(0,{{"neutral",false},{"curves",curves},{"modes",modes}}));
+                    }else if(tool==1){QVERIFY(client.updateAdjustmentControls(3,{{"radius",i*4}}));}
+                    else if(tool==2){
+                        auto points=client.transformPoints();
+                        QCOMPARE(points.size(),16);
+                        const auto anchor=points.front().toPointF();
+                        for(auto &v:points)v=anchor+(v.toPointF()-anchor)*.96;
+                        QVERIFY(client.updateTransform(points,false,2));
+                    }else client.updateLayerMove({10*i,5*i});
+                    while(adopted()==before && clock.elapsed()<10000){
+                        QCoreApplication::processEvents(QEventLoop::AllEvents,1);
+                        QThread::yieldCurrentThread();
+                    }
+                    QVERIFY(adopted()>before);
+                    logStats(tool==0?"curve":tool==1?"blur":tool==2?"transform":"move");
+                }
+                if(qEnvironmentVariableIsSet("DV_COMPARE")){
+                    comparison->request(*client.compositionPacket());
+                    window.update();
+                    QTRY_VERIFY_WITH_TIMEOUT((window.update(),comparison->completed.load()==2),15000);
+                    std::lock_guard lock(comparison->mutex);
+                    QCOMPARE(comparison->linear.size(),qsizetype(client.documentWidth())*client.documentHeight()*16);
+                    qInfo()<<"samples"<<tool<<QCryptographicHash::hash(comparison->linear,QCryptographicHash::Sha256).toHex()
+                           <<QCryptographicHash::hash(comparison->display,QCryptographicHash::Sha256).toHex();
+                }
+                if(tool<2){QVERIFY(client.finishAdjustment(false));QTRY_VERIFY(!client.adjustmentActive());}
+                else if(tool==2){
+                    QTest::qWait(200);
+                    const auto before=canvas->compositionStatistics()["adoptions"].toULongLong();
+                    clock.restart();
+                    for(int step=0;step<6;++step){
+                        const auto epoch=observer->snapshot().epoch;
+                        canvas->zoomAt(step<3?1.2:1./1.2,{800,450});
+                        while(observer->snapshot().epoch==epoch && clock.elapsed()<3000)QTest::qWait(1);
+                        QVERIFY(observer->snapshot().epoch!=epoch);
+                        logStats("transform-zoom");
+                    }
+                    QTest::qWait(100);
+                    QCOMPARE(canvas->compositionStatistics()["adoptions"].toULongLong(),before);
+                    QVERIFY(client.finishTransform(false));QTRY_VERIFY(!client.transformActive());
+                }
+                else client.finishLayerMove({},false);
+                QTest::qWait(300);
+            }
+            return;
+        }
         const auto before=canvas->compositionStatistics()["uploadBytes"].toULongLong();
         for(int i=0;i<12;i++){
             const auto previous=observer->snapshot().epoch;
@@ -1812,6 +1951,7 @@ private slots:
         QTest::newRow("clip-chain-cancel")<<true<<false<<false<<false;
         QTest::newRow("clip-chain-quick")<<true<<false<<true<<true;
         QTest::newRow("dissolve-fixed")<<true<<false<<true<<false;
+        QTest::newRow("hidden-focus")<<false<<true<<true<<false;
         QTest::newRow("pick-confirmed-target")<<false<<true<<true<<false;
         QTest::newRow("cancel")<<true<<false<<false<<false;
         QTest::newRow("quick-release")<<false<<true<<true<<true;
@@ -1857,6 +1997,12 @@ private slots:
                 if(tag=="clip-child")target=clip;
             }
         }
+        client.setProperty("moveAutoSelect",pick);
+        if(tag=="hidden-focus"){
+            const auto rev=client.revision();
+            client.setLayerProperties(background,false,1.);
+            QTRY_VERIFY(client.revision()>rev && !client.layerEditBusy());
+        }
         client.selectLayer(pick?background:target);QTRY_VERIFY(client.activeLayer()==(pick?background:target) && !client.layerEditBusy());
         if(tag.startsWith("clip-chain")){
             client.selectLayers(clip,int(Qt::ControlModifier));QTRY_COMPARE(client.selectedLayers().size(),2);
@@ -1875,7 +2021,7 @@ private slots:
         if(!software)QTRY_COMPARE_WITH_TIMEOUT(canvas->compositionStatistics()["nodeRevision"].toULongLong(),client.revision(),15000);
         const auto original=client.frame();const auto undo=client.undoDepth();const auto uploads=canvas->compositionStatistics()["uploads"].toULongLong();
         const auto pipelines=canvas->compositionStatistics()["pipelineCreates"].toULongLong();
-        QVERIFY(client.beginLayerMove({36,28},pick));client.updateLayerMove({7,4});client.updateLayerMove({19,11});
+        QVERIFY(client.beginLayerMove({36,28},pick && tag!="hidden-focus"));client.updateLayerMove({7,4});client.updateLayerMove({19,11});
         if(quick)client.finishLayerMove({23,12},commit);
         if(!quick){
             QTRY_VERIFY(!client.moveObservation()["starting"].toBool());

@@ -143,6 +143,7 @@ class PaintCoreClient final : public QObject {
     Q_PROPERTY(QVariantList recentColors READ recentColors NOTIFY recentColorsChanged)
     Q_PROPERTY(int historyLimit READ historyLimit WRITE setHistoryLimit NOTIFY historyLimitChanged)
     Q_PROPERTY(bool eraser READ eraser WRITE setEraser NOTIFY brushChanged)
+    Q_PROPERTY(bool moveAutoSelect MEMBER m_moveAutoSelect NOTIFY moveAutoSelectChanged)
     Q_PROPERTY(bool moveTool READ moveTool WRITE setMoveTool NOTIFY brushChanged)
     Q_PROPERTY(bool layerEditBusy READ layerEditBusy NOTIFY stateChanged)
     Q_PROPERTY(bool selectionEnabled READ selectionEnabled NOTIFY selectionChanged)
@@ -341,6 +342,7 @@ public:
     Q_INVOKABLE QVariantList pressureCurveSamples(const QVariantList &points,bool smooth,const QVariantList &nodeModes = {}) const;
     Q_INVOKABLE void activateMarquee();
     Q_INVOKABLE void activateLasso();
+    bool moveAutoSelect() const { return m_moveAutoSelect; }
     bool moveTool() const { return m_moveTool; }
     bool layerEditBusy() const { return m_guidePreparing || m_adjustmentActive || m_layerMoveActive || m_pendingLayer != 0 || m_pendingCopy != 0; }
     void setMoveTool(bool enabled);
@@ -595,6 +597,7 @@ signals:
     void selectedLayersChanged();
     void groupDeletionRequested();
     void groupExpansionChanged();
+    void moveAutoSelectChanged();
     void brushChanged();
     void samplingRingEnabledChanged();
     void recentColorsChanged();
@@ -809,6 +812,7 @@ private:
     int m_selectionOperation = 0;
     qreal m_selectionFeather = 0;
     bool m_selectionAntialias = true;
+    bool m_moveAutoSelect = true;
     bool m_moveTool = false;
     bool m_eyedropperTool = false;
     bool m_samplingRingEnabled = true;

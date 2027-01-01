@@ -25,6 +25,7 @@
 #endif
 
 namespace {
+constexpr qreal maximumCanvasZoom = 15.0;
 std::atomic<quint64> nextCompositionEpoch{1};
 class CanvasNode final : public QSGNode {
 public:
@@ -599,7 +600,7 @@ void CanvasItem::fitToView() {
     if (!m_client || width() < 1 || height() < 1) return;
     stopNavigation();
     const qreal margin = m_interactive ? 64 : 8;
-    m_zoom = std::clamp(std::min((width() - margin) / m_client->documentWidth(), (height() - margin) / m_client->documentHeight()), .00001, 8.);
+    m_zoom = std::clamp(std::min((width() - margin) / m_client->documentWidth(), (height() - margin) / m_client->documentHeight()), .00001, maximumCanvasZoom);
     if(m_fitPending) m_zoom*=m_initialFitRatio;
     m_pan = {}; m_fitPending = false; emit viewChanged(); update();
 }
@@ -611,7 +612,7 @@ void CanvasItem::panBy(qreal dx,qreal dy) { if(!std::isfinite(dx) || !std::isfin
 void CanvasItem::zoomBy(qreal factor) {zoomAround(factor,{width()/2,height()/2});}
 void CanvasItem::zoomAround(qreal factor,QPointF position) {
     if(!m_interactive || !m_client || !std::isfinite(factor) || factor<=0 || width()<=0 || height()<=0)return;
-    const auto target=std::clamp((m_zoomAnimating?m_zoomTarget:m_zoom)*factor,.00001,8.);
+    const auto target=std::clamp((m_zoomAnimating?m_zoomTarget:m_zoom)*factor,.00001,maximumCanvasZoom);
     m_velocity={};m_zoomFrom=m_zoom;m_zoomTarget=target;m_zoomAnchor=position;m_zoomDocument=documentPoint(position);
     m_zoomStarted=m_navigationClock.elapsed();m_navigationLast=m_zoomStarted;m_zoomAnimating=true;m_navigationTimer.start();
 }
@@ -830,8 +831,9 @@ QSGNode *CanvasItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     if(!node->image){
         auto *texture=window()->createTextureFromImage(m_image);if(!texture){delete node;return nullptr;}
         node->image=new QSGSimpleTextureNode;node->image->setTexture(texture);node->imageKey=m_image.cacheKey();
-        node->image->setOwnsTexture(true);node->image->setFiltering(QSGTexture::Linear);node->appendChildNode(node->image);
+        node->image->setOwnsTexture(true);node->appendChildNode(node->image);
     }
+    node->image->setFiltering(QSGTexture::Nearest);
     // The scene graph owns GPU resources; no graphics objects cross the GUI/worker boundary.
     if (node->imageKey != m_image.cacheKey()) {
         InteractionTrace::Scope trace("move.render.replaceFrameTexture");
@@ -863,7 +865,7 @@ InputSample CanvasItem::mouseSample(QPointF local, Qt::MouseButtons buttons) {
     s.capabilities = 16; s.timestamp = static_cast<quint64>(m_clock.nsecsElapsed()); return s;
 }
 bool CanvasItem::beginLayerMove(QPointF local, bool pick) {
-    if(!m_client || !m_client->beginLayerMove(documentPoint(local),pick))return false;
+    if(!m_client || !m_client->beginLayerMove(documentPoint(local),pick && m_client->moveAutoSelect()))return false;
     m_moveStart=documentPoint(local);m_moveGeneration=m_client->generation();
     m_pickMoving=pick;m_moving=true;return true;
 }
