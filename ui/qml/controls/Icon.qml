@@ -113,6 +113,10 @@ Item {
         zoomIn: "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22M7 10H13M10 7V13",
         zoomOut: "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22M7 10H13",
         search: "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10ZM15 15L22 22",
+        replayPlay: "M6 3L21 12L6 21Z",
+        replayPause: "M5 4H9V20H5ZM15 4H19V20H15Z",
+        replayBack: "M12 5L2 12L12 19ZM22 5L12 12L22 19Z",
+        replayForward: "M2 5L12 12L2 19ZM12 5L22 12L12 19Z",
         page: "M4 3H15L20 8V21H4ZM15 3V8H20",
         fit: "M3 9V3H9M15 3H21V9M21 15V21H15M9 21H3V15",
         settings: "M4 6H20M4 12H20M4 18H20M8 3V9M16 9V15M10 15V21"
@@ -139,7 +143,7 @@ Item {
             ShapePath {
                 strokeColor: root.solidLayerIcon ? "transparent" : root.color; strokeWidth: ["filterLayer","mask","close","maximize","minimize","restore"].includes(root.name) ? 2 : root.name==="pressure" ? 1.25 : ["newPage","photo","clipboard"].includes(root.name) ? 0.95 : root.toolGlyph ? 1.5 : 1.6
                 capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
-                fillColor: root.solidLayerIcon || root.name==="selectionNew" || root.name==="selectionAdd" ? root.color : "transparent"
+                fillColor: root.solidLayerIcon || root.name.startsWith("replay") || root.name==="selectionNew" || root.name==="selectionAdd" ? root.color : "transparent"
                 PathSvg { path: root.paths[root.name] || root.paths.page }
             }
         }

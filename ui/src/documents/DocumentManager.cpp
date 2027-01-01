@@ -43,6 +43,69 @@ static QImage psdPreview(const QString &path, QSize bounds) {
     in >> length;
     const auto end = file.pos()+length;
     if (end > file.size()) return {};
+    // Prefer the merged image over Photoshop's small embedded JPEG.
+    const auto resources=file.pos();
+    const auto merged=[&]() -> QImage {
+        if (!file.seek(end) || (mode != 3 && mode != 1) || (bits != 8 && bits != 16 && bits != 32)
+            || (mode == 3 && channels < 3)) return {};
+        in >> length;
+        if (!file.seek(file.pos()+length)) return {};
+        quint16 compression;
+        in >> compression;
+        if (compression > 1 || in.status() != QDataStream::Ok) return {};
+        const int stride = int(w)*(bits/8);
+        QByteArray sizes;
+        if (compression) {
+            const int count = int(h)*channels*2;
+            sizes = file.read(count);
+            if (sizes.size() != count) return {};
+        }
+        const QSize source{int(w),int(h)};
+        const auto target=source.scaled(bounds.boundedTo(source),Qt::KeepAspectRatio).expandedTo(QSize(1,1));
+        QImage result(source.scaled((target*2).boundedTo(source),Qt::KeepAspectRatio).expandedTo(QSize(1,1)),QImage::Format_RGB888);
+        if (result.isNull()) return {};
+        qint64 offset = file.pos();
+        for (int c=0; c<(mode==1 ? 1 : 3); ++c) {
+            int dst=0;
+            for (int y=0; y<int(h); ++y) {
+                const int n = compression ? qFromBigEndian<quint16>(sizes.constData()+2*(c*h+y)) : stride;
+                offset += n;
+                if (dst>=result.height() || y!=(2*dst+1)*int(h)/(2*result.height())) continue;
+                if (!file.seek(offset-n)) return {};
+                auto row=file.read(n);
+                if (row.size()!=n) return {};
+                if (compression) {
+                    QByteArray decoded;
+                    decoded.reserve(stride);
+                    for (int i=0; i<n && decoded.size()<stride;) {
+                        const int k=qint8(row.at(i++));
+                        if (k==-128) continue;
+                        if (k<0 && i<n) decoded.append(1-k,row.at(i++));
+                        else if (k>=0 && i+k<n) { decoded.append(row.constData()+i,k+1); i+=k+1; }
+                        else return {};
+                    }
+                    if (decoded.size()!=stride) return {};
+                    row=decoded;
+                }
+                auto *line=result.scanLine(dst++);
+                for (int x=0;x<result.width();++x) {
+                    const auto *p=row.constData()+((2*x+1)*int(w)/(2*result.width()))*(bits/8);
+                    int value=quint8(*p);
+                    if (bits==32) {
+                        const float f=std::bit_cast<float>(qFromBigEndian<quint32>(p));
+                        const float v=std::isfinite(f) ? qBound(0.f,f,1.f) : 0.f;
+                        value=qRound(255.f*(v<=0.0031308f ? 12.92f*v : 1.055f*std::pow(v,1.f/2.4f)-0.055f));
+                    }
+                    line[3*x+c]=uchar(value);
+                    if (mode==1) line[3*x+1]=line[3*x+2]=uchar(value);
+                }
+            }
+        }
+        return result.scaled(target,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+    };
+    if (auto image=merged(); !image.isNull()) return image;
+    in.resetStatus();
+    if (!file.seek(resources)) return {};
     while (file.pos()+12 <= end && file.read(4) == "8BIM") {
         quint16 id;
         quint8 name;
@@ -60,7 +123,7 @@ static QImage psdPreview(const QString &path, QSize bounds) {
                 buffer.open(QIODevice::ReadOnly);
                 QImageReader reader(&buffer,"jpeg");
                 if (reader.size().isValid()) {
-                    reader.setScaledSize(reader.size().scaled(bounds, Qt::KeepAspectRatio).expandedTo(QSize(1,1)));
+                    reader.setScaledSize(reader.size().scaled(bounds.boundedTo(reader.size()), Qt::KeepAspectRatio).expandedTo(QSize(1,1)));
                     auto image = reader.read();
                     if (!image.isNull()) return id == 1033 ? image.rgbSwapped() : image;
                 }
@@ -68,61 +131,7 @@ static QImage psdPreview(const QString &path, QSize bounds) {
         }
         if (!file.seek(next)) return {};
     }
-    if (!file.seek(end) || (mode != 3 && mode != 1) || (bits != 8 && bits != 16 && bits != 32)
-        || (mode == 3 && channels < 3)) return {};
-    in >> length;
-    if (!file.seek(file.pos()+length)) return {};
-    quint16 compression;
-    in >> compression;
-    if (compression > 1 || in.status() != QDataStream::Ok) return {};
-    const int stride = int(w)*(bits/8);
-    QByteArray sizes;
-    if (compression) {
-        const int count = int(h)*channels*2;
-        sizes = file.read(count);
-        if (sizes.size() != count) return {};
-    }
-    const QSize source{int(w),int(h)};
-    QImage result(source.scaled(bounds.boundedTo(source),Qt::KeepAspectRatio).expandedTo(QSize(1,1)),QImage::Format_RGB888);
-    if (result.isNull()) return {};
-    qint64 offset = file.pos();
-    for (int c=0; c<(mode==1 ? 1 : 3); ++c) {
-        int dst=0;
-        for (int y=0; y<int(h); ++y) {
-            const int n = compression ? qFromBigEndian<quint16>(sizes.constData()+2*(c*h+y)) : stride;
-            offset += n;
-            if (dst>=result.height() || y!=dst*int(h)/result.height()) continue;
-            if (!file.seek(offset-n)) return {};
-            auto row=file.read(n);
-            if (row.size()!=n) return {};
-            if (compression) {
-                QByteArray decoded;
-                decoded.reserve(stride);
-                for (int i=0; i<n && decoded.size()<stride;) {
-                    const int k=qint8(row.at(i++));
-                    if (k==-128) continue;
-                    if (k<0 && i<n) decoded.append(1-k,row.at(i++));
-                    else if (k>=0 && i+k<n) { decoded.append(row.constData()+i,k+1); i+=k+1; }
-                    else return {};
-                }
-                if (decoded.size()!=stride) return {};
-                row=decoded;
-            }
-            auto *line=result.scanLine(dst++);
-            for (int x=0;x<result.width();++x) {
-                const auto *p=row.constData()+(x*int(w)/result.width())*(bits/8);
-                int value=quint8(*p);
-                if (bits==32) {
-                    const float f=std::bit_cast<float>(qFromBigEndian<quint32>(p));
-                    const float v=std::isfinite(f) ? qBound(0.f,f,1.f) : 0.f;
-                    value=qRound(255.f*(v<=0.0031308f ? 12.92f*v : 1.055f*std::pow(v,1.f/2.4f)-0.055f));
-                }
-                line[3*x+c]=uchar(value);
-                if (mode==1) line[3*x+1]=line[3*x+2]=uchar(value);
-            }
-        }
-    }
-    return result;
+    return {};
 }
 class RecentPreview final : public QQuickImageProvider {
 public:
@@ -131,7 +140,7 @@ public:
         const auto path = QString::fromUtf8(QByteArray::fromBase64(
             id.section('/', 0, 0).toLatin1(), QByteArray::Base64UrlEncoding));
         if (path.endsWith(".psd", Qt::CaseInsensitive)) {
-            auto image = psdPreview(path, requested.isEmpty() ? QSize(440,330) : requested);
+            auto image = psdPreview(path, requested.isEmpty() ? QSize(640,480) : requested.boundedTo(QSize(1024,768)));
             if (size) *size = image.size();
             return image;
         }

@@ -2,6 +2,7 @@
 #include <QObject>
 #include "CompositionPacket.h"
 #include <deque>
+#include <QTemporaryDir>
 #include <QImage>
 #include <QUrl>
 #include <QTimer>
@@ -11,6 +12,8 @@
 class PaintCoreClient;
 class Replay final : public QObject {
     Q_OBJECT
+    Q_PROPERTY(bool compatibility READ compatibility WRITE setCompatibility NOTIFY changed)
+    Q_PROPERTY(bool gpuAvailable READ gpuAvailable NOTIFY availabilityChanged)
     Q_PROPERTY(bool gpuMode READ gpuMode WRITE setGpuMode NOTIFY changed)
     Q_PROPERTY(bool recording READ recording WRITE setRecording NOTIFY changed)
     Q_PROPERTY(int resolution READ resolution WRITE setResolution NOTIFY changed)
@@ -23,7 +26,16 @@ public:
     explicit Replay(PaintCoreClient *client);
     bool recording() const { return enabled; }
     int resolution() const { return height; }
-    int count() const { return direct ? int(history.size()) : int(files.size()); }
+    int count() const { return int(files.size()+history.size()); }
+    int cached() const { return int(files.size()); }
+    Q_PROPERTY(int cached READ cached NOTIFY changed)
+    QByteArray prepareFile(bool opening);
+    void finishOpen(bool success);
+    bool flushHistory();
+    bool cleared=false;
+    bool compatibility() const { return compatible; }
+    void setCompatibility(bool value);
+    bool gpuAvailable() const {return available;}
     bool gpuMode() const { return direct; }
     void setGpuMode(bool value);
     CompositionPacketPtr packetAt(int i) const;
@@ -41,18 +53,23 @@ public:
     Q_INVOKABLE void clear();
 signals:
     void changed();
+    void availabilityChanged();
 private:
     void refresh();
     void sample();
     void store(QImage image,QImage patch={},QRectF area={});
-    void load(QString path, bool migrate);
-    void dropFront();
+    void resetFiles();
+    std::shared_ptr<QTemporaryDir> staging,opening;
+    bool clearing=false;
+    void dropFrame(size_t index);
     void resetHistory();
-    struct Entry { CompositionPacketPtr packet; quint64 bytes; };
+    struct Entry { CompositionPacketPtr packet; quint64 bytes,sequence; };
     std::deque<Entry> history;
     QHash<const CompositionTileData*,int> references;
     quint64 retained=0;
-    bool direct=false;
+    bool compatible=false, budgetFallback=false;
+    bool direct=false,available=false;
+    quint64 frameSerial=0;
     PaintCoreClient *source;
     QPointer<QQuickItem> view;
     QTimer timer;

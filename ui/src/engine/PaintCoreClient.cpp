@@ -1183,6 +1183,10 @@ public:
     bool m_stopped = false;
 };
 
+extern "C" PaintStatus dv_qt_file_submit(PaintCore*,PaintSession*,const PaintFileRequest*,uint64_t*,const uint8_t*,uint64_t);
+bool PaintCoreClient::modified() const {
+    return m_recovered || m_modified || (m_drawing && !m_liquifyActive) || (m_replay && m_replay->cleared);
+}
 QObject *PaintCoreClient::replay() const { return m_replay; }
 PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,std::shared_ptr<BrushCatalogConnection> brushCatalog) : QObject(parent), m_settingsFile(settingsFile), m_connection(std::make_shared<BackendConnection>()),m_brushCatalogConnection(brushCatalog?std::move(brushCatalog):std::make_shared<BrushCatalogConnection>()) {
     m_replay = new Replay(this);
@@ -1635,6 +1639,8 @@ PaintCoreClient::PaintCoreClient(QObject *parent, const QString &settingsFile,st
                 emit recentFileVisited(m_fileUrl);
             }
         }
+        if(info.kind==PAINT_FILE_OPEN)m_replay->finishOpen(success);
+        if(success && info.kind==PAINT_FILE_SAVE && info.format==PAINT_FILE_OPENRASTER)m_replay->cleared=false;
         if (!success) showError(message);
         else if(info.kind==PAINT_FILE_SAVE && info.result_generation==m_generation)
             emit fileSaved((info.format==PAINT_FILE_OPENRASTER || info.format==PAINT_FILE_PSD)?QStringLiteral("工程已保存"):QStringLiteral("文件已导出"));
@@ -2261,6 +2267,13 @@ void PaintCoreClient::compositionPrimaryAdopted(quint64 generation,quint64 epoch
     InteractionTrace::point("move.composition.finalPrimaryAdopted",double(revision));
     clearCompositionEdit();emit frameChanged();
 }
+static bool useNativeStack(qsizetype layers,int width,int height){
+    // A paged stack may exceed atlas residency. Keep its final RGBA image
+    // stable across navigation instead of streaming every layer on each zoom.
+    return layers>=16 &&
+        width>0 && height>0 && width<=8192 && height<=8192 &&
+        quint64(width)*height<=CompositionBudget::viewPixels();
+}
 void PaintCoreClient::setCompositionDevice(quint64 epoch,bool enabled){
     if(!enabled)flushTransformGeometry();
     if(m_previewHandoff && m_previewHandoff->info.key.device_epoch!=epoch)m_previewHandoff.reset();
@@ -2271,8 +2284,9 @@ void PaintCoreClient::setCompositionDevice(quint64 epoch,bool enabled){
     const bool retainSources=enabled && gpuCompositionEnabled() && !m_closing &&
         (m_transformActive || m_liquifyActive || m_layerMoveActive);
     enabled=enabled && gpuCompositionEnabled() && !m_closing && m_ready && !m_transformActive && !m_liquifyActive && !m_layerMoveActive && (!m_blendPreviewLayer || m_gpuBlendPreview) && (!m_filterEdit || m_adjustmentBase);
-    const QRectF targetRegion=m_requestedRegions[0];
-    const QSize targetPixels=m_requestedPixels[0];
+    const bool nativeStack=!m_requestedRegions[0].isEmpty() && useNativeStack(m_layers.size(),m_width,m_height);
+    const QRectF targetRegion=nativeStack?QRectF(0,0,m_width,m_height):m_requestedRegions[0];
+    const QSize targetPixels=nativeStack?QSize(m_width,m_height):m_requestedPixels[0];
     m_compositionViewportOverBudget=enabled && (targetPixels.width()>8192 || targetPixels.height()>8192 ||
         quint64(targetPixels.width())*targetPixels.height()>CompositionBudget::viewPixels());
     enabled=enabled && !m_compositionViewportOverBudget;
@@ -2359,6 +2373,14 @@ void PaintCoreClient::requestViewport(int view, QRectF region, QSize pixels, boo
         pixels = {std::max(1, static_cast<int>(pixels.width() * ratio)), std::max(1, static_cast<int>(pixels.height() * ratio))};
     }
     if (m_requests[view] && m_viewEnabled[view] == enabled && m_requestedRegions[view] == region && m_requestedPixels[view] == pixels) return;
+    if(view==0 && enabled && m_cpuViewSuppressed[0] && m_requests[0] && m_viewEnabled[0] &&
+       !m_compositionEditBase && !m_adjustmentBase && m_compositionPacket &&
+       useNativeStack(m_layers.size(),m_width,m_height) &&
+       m_compositionPacket->pixels==QSize(m_width,m_height) && m_compositionPacket->region==QRectF(0,0,m_width,m_height)){
+        m_requestedRegions[0]=region;
+        m_requestedPixels[0]=pixels;
+        return;
+    }
     auto viewport = dto<PaintViewport>(); viewport.view_id = static_cast<uint32_t>(view); viewport.enabled = enabled ? 1 : 0;
     if(m_cpuViewSuppressed[view] && !(view==1 && m_overviewExplicit))viewport.enabled=0;
     viewport.document_generation = m_generation; viewport.x = region.x(); viewport.y = region.y();
@@ -2412,7 +2434,7 @@ void PaintCoreClient::requestViewport(int view, QRectF region, QSize pixels, boo
             emit frameChanged();
         }
         if(view==0 && enabled && m_compositionPacket && !m_compositionEditBase && !m_adjustmentBase &&
-           m_compositionPacket->info.key.revision==m_revision && quint64(pixels.width())*pixels.height()<=CompositionBudget::viewPixels()){
+           !useNativeStack(m_layers.size(),m_width,m_height) && m_compositionPacket->info.key.revision==m_revision && quint64(pixels.width())*pixels.height()<=CompositionBudget::viewPixels()){
             auto next=std::make_shared<CompositionPacket>(*m_compositionPacket);
             next->region=region;next->pixels=pixels;
             const double scale=std::min(region.width()/pixels.width(),region.height()/pixels.height());
@@ -3717,11 +3739,17 @@ bool PaintCoreClient::submitFile(const QUrl &path, int kind, int format, int qua
     const auto bytes = path.toLocalFile().toUtf8(); request.path = reinterpret_cast<const uint8_t *>(bytes.constData());
     request.path_length = static_cast<uint64_t>(bytes.size());
     uint64_t job = 0; PaintStatus status = PAINT_BUSY; QString error;
+    QByteArray replayDir;
+    if(kind==PAINT_FILE_OPEN || format==PAINT_FILE_OPENRASTER || format==PAINT_FILE_DVS_COPY) {
+        replayDir=m_replay->prepareFile(kind==PAINT_FILE_OPEN);
+        if(replayDir.isEmpty()){showError(QStringLiteral("无法准备回放缓存"));return false;}
+    }
     { QMutexLocker lock(&m_connection->mutex);
-      if (m_connection->session) status = paint_session_file_submit(m_connection->core, m_connection->session, &request, &job);
+      if (m_connection->session) status = dv_qt_file_submit(m_connection->core, m_connection->session, &request, &job,
+          reinterpret_cast<const uint8_t*>(replayDir.constData()),replayDir.size());
       if (status == PAINT_OK) m_connection->fileJob.store(job); else error = immediateError(status);
     }
-    if (status != PAINT_OK) { showError(error); return false; }
+    if (status != PAINT_OK) { if(kind==PAINT_FILE_OPEN)m_replay->finishOpen(false);showError(error); return false; }
     clearError(); m_transferKind=kind; m_fileId = job; m_fileUrl = path; m_fileBusy = true; m_fileOpening = kind == PAINT_FILE_OPEN;
     if (m_fileOpening) m_ready = false;
     emit stateChanged(); return true;

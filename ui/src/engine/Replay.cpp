@@ -50,21 +50,39 @@ Replay::Replay(PaintCoreClient *client):QObject(client),source(client) {
     auto prefs=config.isEmpty()?QSettings(QSettings::IniFormat,QSettings::UserScope,"DrawVerse","DrawVerse")
                                 :QSettings(config,QSettings::IniFormat);
     setProperty("settingsPath",prefs.fileName());
+    compatible=prefs.value("replay/compatibility",false).toBool();
     enabled=prefs.value("replay/enabled",false).toBool();
     height=qBound(360,prefs.value("replay/height",1080).toInt(),2160);
     timer.setInterval(125);
     timer.setSingleShot(true);
     connect(&timer,&QTimer::timeout,this,&Replay::sample);
     connect(client,&PaintCoreClient::stateChanged,this,&Replay::refresh);
+    auto capabilities=[this] {
+        const bool next=source->gpuCompositionEnabled() && bool(source->compositionPacket());
+        if(next!=available){available=next;emit availabilityChanged();}
+        if(direct && !source->gpuCompositionEnabled())setGpuMode(false);
+        else if(enabled && !compatible && !direct && next && !busy())setGpuMode(true);
+    };
+    connect(client,&PaintCoreClient::frameChanged,this,capabilities);
+    connect(client,&PaintCoreClient::computeChanged,this,capabilities);
     connect(client,&PaintCoreClient::frameChanged,this,[this] {
         if(!enabled || direct)return;
         if(!source->drawing() && revision!=source->revision())sample();
         else if(source->drawing() && !timer.isActive())timer.start();
     });
 }
+void Replay::setCompatibility(bool value) {
+    if(compatible==value)return;
+    compatible=value;
+    budgetFallback=false;
+    QSettings(property("settingsPath").toString(),QSettings::IniFormat).setValue("replay/compatibility",value);
+    setGpuMode(!compatible && available);
+    emit changed();
+}
 void Replay::setRecording(bool value) {
     enabled=value;
     failure.clear();
+    if(enabled && !compatible && available && !busy())setGpuMode(true);
     refresh();
     emit changed();
 }
@@ -81,16 +99,12 @@ void Replay::setResolution(int value) {
 void Replay::refresh() {
     if(source->closing()){timer.stop();resetHistory();return;}
     if(!source->ready() || source->fileBusy())return;
-    const bool fresh=generation!=source->generation();
-    if(fresh)resetHistory();
-    generation=source->generation();
-    const QString project=source->documentUrl().toLocalFile();
-    QString path=project.isEmpty()?QString():project+".replay";
-    if(path.isEmpty() && !fresh)path=folder;
-    if(path.isEmpty() && enabled && generation)
-        path=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
-            +"/Replay/"+QUuid::createUuid().toString(QUuid::WithoutBraces);
-    if(fresh || folder!=path)load(path,!fresh);
+    if(generation!=source->generation()){
+        budgetFallback=false;
+        generation=source->generation();
+        if(!opening)resetFiles();
+    }
+    if(enabled && !staging && generation)resetFiles();
     source->setSyncOutputSize(this,enabled && !direct?target(source,height):QSize());
     if(direct) {
         timer.stop();
@@ -100,46 +114,36 @@ void Replay::refresh() {
     if(enabled && !timer.isActive() && (source->drawing() || revision!=source->revision()))timer.start();
     if(!enabled)timer.stop();
 }
-void Replay::load(QString path,bool migrate) {
-    const auto ticket=++serial;
-    const auto old=migrate?folder:QString();
-    folder=path;
-    files.clear();
-    lastDigest.clear();
+void Replay::resetFiles() {
+    ++serial;
+    resetHistory();
+    staging=opening ? std::move(opening) : std::make_shared<QTemporaryDir>();
+    folder=staging->isValid()?staging->path():QString();
+    files=frames(folder);
+    revision=files.isEmpty()?~quint64(0):source->revision();
     failure.clear();
-    revision=~quint64(0);
-    loading=!path.isEmpty();
-    saving=false;
+    lastDigest.clear();
+    cleared=loading=saving=clearing=false;
+    percent=-1;
     emit changed();
-    if(!loading)return;
-    const auto initialRevision=source->revision();
-    const bool unsaved=old.startsWith(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/Replay/");
-    submit(this,[path,old,unsaved] {
-        if(!old.isEmpty() && old!=path) {
-            const auto names=frames(old);
-            if(unsaved && !QFile::exists(path) && QDir().rename(old,path))
-                return qMakePair(names,true);
-            if(!names.isEmpty() && !QDir().mkpath(path))return qMakePair(QStringList{},false);
-            for(const auto &name:names) {
-                const auto dest=path+"/"+name;
-                if(!QFile::exists(dest) && !QFile::copy(old+"/"+name,dest))
-                    return qMakePair(frames(path),false);
-            }
-            if(unsaved) {
-                for(const auto &name:names)QFile::remove(old+"/"+name);
-                QDir().rmdir(old);
-            }
-        }
-        return qMakePair(frames(path),true);
-    },[this,ticket,initialRevision](const auto &result) {
-        if(ticket!=serial)return;
-        files=result.first;
-        loading=false;
-        if(!result.second)failure=tr("Replay copy failed");
-        if(!files.isEmpty() && !source->modified())revision=initialRevision;
-        if(enabled)timer.start();
-        emit changed();
-    });
+}
+QByteArray Replay::prepareFile(bool open) {
+    if(open){
+        opening=std::make_shared<QTemporaryDir>();
+        return opening->isValid()?opening->path().toUtf8():QByteArray{};
+    }
+    if(!staging)resetFiles();
+    if(saving || clearing)disk().waitForDone();
+    if(!flushHistory())return {};
+    return folder.toUtf8();
+}
+void Replay::finishOpen(bool success) {
+    if(success && opening) {
+        budgetFallback=false;
+        generation=source->generation();
+        resetFiles();
+    }
+    opening.reset();
 }
 QUrl Replay::frameAt(int index) const {
     if(index<0 || index>=files.size())return {};
@@ -190,7 +194,9 @@ void Replay::store(QImage image,QImage patch,QRectF area) {
         QUuid::createUuid().toString(QUuid::WithoutBraces)+".jpg";
     saving=true;
     const auto previous=lastDigest;
+    const auto keep=staging;
     submit(this,[=]() -> QByteArray {
+        Q_UNUSED(keep)
         if(!QDir().mkpath(path))return {};
         QStorageInfo storage(path);
         if(storage.isValid() && storage.bytesAvailable()<256*1024*1024)return {};
@@ -227,9 +233,17 @@ void Replay::store(QImage image,QImage patch,QRectF area) {
     });
 }
 void Replay::clear() {
-    if(direct){resetHistory();emit changed();return;}
+
     if(busy() || folder.isEmpty())return;
     const auto path=folder;
+    enabled=false;
+    timer.stop();
+    source->setSyncOutputSize(this,{});
+    resetHistory();
+    revision=~quint64(0);
+    cleared=true;
+    clearing=true;
+    emit source->stateChanged();
     const auto names=files;
     loading=true;
     const auto ticket=serial;
@@ -239,6 +253,7 @@ void Replay::clear() {
         return frames(path);
     },[this,ticket](const QStringList &left) {
         if(ticket!=serial)return;
+        clearing=false;
         files=left;
         lastDigest.clear();
         percent=-1;

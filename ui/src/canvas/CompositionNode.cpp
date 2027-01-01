@@ -1,3 +1,4 @@
+#include <QSGTextureMaterial>
 #include "CompositionNode.h"
 #include "platform/InteractionTrace.h"
 #include <QQuickWindow>
@@ -229,7 +230,7 @@ public:
     QRhiTexture *rhiTexture()const override{return value;}
     QSize textureSize()const override{return value?value->pixelSize():QSize();}
     bool hasAlphaChannel()const override{return true;}
-    bool hasMipmaps()const override{return false;}
+    bool hasMipmaps()const override{return value && value->flags().testFlag(QRhiTexture::MipMapped);}
 };
 struct Target {
     std::unique_ptr<QRhiTexture> texture;
@@ -295,6 +296,9 @@ public:
             budgetEdge=edge;capacityPacket.reset();
             const auto work=workSize(packet);
             const auto cost=payloadCharge(packet,requiredAtlasCapacity(packet));
+            // D3D11 can reject a single multi-GiB texture even when the
+            // aggregate VRAM budget fits. Prefer paging over CPU fallback.
+            if(rhi->backend()==QRhi::D3D11 && requiredAtlasCapacity(packet)>16384 && edge!=64)continue;
             if(cost<bestCost){bestEdge=edge;bestCost=cost;}
             if(cost+quint64(work.width())*work.height()*32<=available){bestEdge=edge;break;}
             if(cost<=available && bestEdge==edge && edge && edge<=256)break;
@@ -352,8 +356,14 @@ public:
     bool ready()const override{return display.texture && !failed;}
 private:
     bool fail(const char *message){if(!failed){failed=true;++counters->failures;fallback(QString::fromUtf8(message),packet);}return false;}
+    bool mipDisplay(const CompositionPacketPtr &p)const{
+        return p->nodes.size()>=16 && p->pixels==QSize(int(p->info.document_width),int(p->info.document_height))
+            && rhi->isFeatureSupported(QRhi::NPOTTextureRepeat);
+    }
     bool createTarget(Target &t,QRhiTexture::Format format,QSize size){
-        t.texture.reset(rhi->newTexture(format,size,1,QRhiTexture::RenderTarget|QRhiTexture::UsedAsTransferSource));
+        auto flags=QRhiTexture::RenderTarget|QRhiTexture::UsedAsTransferSource;
+        if(&t==&display && mipDisplay(packet))flags|=QRhiTexture::MipMapped|QRhiTexture::UsedWithGenerateMips;
+        t.texture.reset(rhi->newTexture(format,size,1,flags));
         if(!t.texture->create())return false;
         t.target.reset(rhi->newTextureRenderTarget(QRhiTextureRenderTargetDescription(QRhiColorAttachment(t.texture.get()))));
         t.target->setFlags(QRhiTextureRenderTarget::PreserveColorContents);
@@ -459,7 +469,7 @@ private:
             metadata+=pages*(quint64(p->nodes.size())*8192+(quint64(p->operations.size())+p->nodes.size()+2)*1024)*quint64(std::max(1,inFlightFrames));
         }
         return quint64(atlasSlots)*(65536+16384)+quint64(workSize(p).width())*workSize(p).height()*16*surfaces+
-            quint64(p->pixels.width())*p->pixels.height()*4+metadata;
+            quint64(p->pixels.width())*p->pixels.height()*(mipDisplay(p)?6:4)+metadata;
     }
     int historyAtlasCapacity(const CompositionPacketPtr &p)const{
         const int minimum=requiredAtlasCapacity(p);
@@ -469,7 +479,8 @@ private:
         const auto own=counters->textureBytes.load();
         const quint64 available=budget-std::min(budget,reserved-std::min(reserved,own));
         const auto base=payloadCharge(p,0);
-        const auto availableSlots=available>base?(available-base)/(65536+16384):0;
+        auto availableSlots=available>base?(available-base)/(65536+16384):0;
+        if(rhi->backend()==QRhi::D3D11)availableSlots=std::min<quint64>(availableSlots,16384);
         const quint64 desiredSources=paged(p)?quint64(std::max(minimum,capacityTotal)):quint64(minimum)*2;
         int desired=int(std::min({desiredSources,quint64(CompositionBudget::maxTiles),availableSlots}));
         const int alignment=minimum<=256?32:256;
@@ -569,6 +580,9 @@ private:
         }
         display={};if(!createTarget(display,QRhiTexture::RGBA8,pixels))return fail("CPU: composition display-target allocation");
         documentSize=doc;outputSize=pixels;texture.value=display.texture.get();setTexture(&texture);setFiltering(QSGTexture::Linear);
+        for(auto *m:{material(),opaqueMaterial()})
+            if(auto *tm=dynamic_cast<QSGOpaqueTextureMaterial*>(m))
+                tm->setMipmapFiltering(texture.hasMipmaps()?QSGTexture::Linear:QSGTexture::None);
         markDirty(QSGNode::DirtyMaterial);rendered=false;
         return true;
     }
@@ -1053,7 +1067,11 @@ private:
             if(!sameNodes)maps.clear();
         }
         QVector<int> needed;
-        if(paged(packet) && !sharedMaps)needed=pageTiles(packet,QRect(pageOrigin,workSize(packet)));
+        // Plain raster edits only sample the damaged portion of a page.
+        // Transforms and convolution previews still need their source halo.
+        const QRect sampleRect=(!packet->transform && !packet->adjustment && packet->lod==0 &&
+            outputSize==documentSize && packet->region==QRectF(QPointF(),QSizeF(documentSize)) && !changed.isEmpty())?changed:QRect(pageOrigin,workSize(packet));
+        if(paged(packet) && !sharedMaps)needed=pageTiles(packet,sampleRect);
         else{needed.reserve(packet->tiles.size());for(int i=0;i<packet->tiles.size();++i)needed.append(i);}
         // When all pages fit, protect later pages from eviction by earlier
         // pages. Under memory pressure retain only the current working set.
@@ -1321,7 +1339,7 @@ private:
             // Flat empty layers have no draw call. Keep slot zero for the
             // clear/display bindings and retain mask maps for their owners.
             if(i && packet->operations.isEmpty() && packet->nodes[i].kind==0 && !drawsRaster(packet->nodes[i]))continue;
-            QRect sourceRect=paged(packet) && !sharedMaps?pageSourceRect(packet,i,QRect(pageOrigin,workSize(packet))):packet->part(i)?packet->part(i)->sourceBounds.toAlignedRect().adjusted(-2,-2,2,2):QRect();
+            QRect sourceRect=paged(packet) && !sharedMaps?pageSourceRect(packet,i,sampleRect):packet->part(i)?packet->part(i)->sourceBounds.toAlignedRect().adjusted(-2,-2,2,2):QRect();
             if(!packet->selectionAlpha.isEmpty() && packet->part(i))
                 sourceRect=paged(packet) && !sharedMaps?sourceRect.united(QRect(pageOrigin,workSize(packet))):QRect();
             if(!map(maps[size_t(i)],packet->nodes[i],cache,sourceRect))return fail("CPU: composition page table allocation");
@@ -1548,7 +1566,9 @@ private:
             const bool native=last && rendered && renderedPacket && outputSize==documentSize && packet->lod==0 &&
                 packet->region==QRectF(QPointF(),QSizeF(documentSize)) && renderedPacket->region==packet->region && renderedPacket->pixels==packet->pixels;
             auto scissor=last && !native?QRect(QPoint(),size):(streaming?changed.translated(-pageOrigin):changed);
-            if(last && streaming && pageSourcesReady){
+            if(last && streaming && native){
+                scissor=changed;
+            }else if(last && streaming && pageSourcesReady){
                 const auto r=packet->region;
                 const double sx=outputSize.width()/r.width(),sy=outputSize.height()/r.height();
                 const int x0=int(std::floor((changed.x()-r.x())*sx))-1,y0=int(std::floor((changed.y()-r.y())*sy))-1;
@@ -1597,6 +1617,11 @@ private:
         composedArea+=quint64(changed.width())*changed.height();composedWork+=quint64(changed.width())*changed.height()*(passes.size()-1);
         counters->passes.fetch_add(passes.size());
         if(streaming){pageSourcesReady=true;retiredPasses[size_t(frameSlot)].emplace_back(std::move(passes));if(!sharedMaps)retiredMaps[size_t(frameSlot)].emplace_back(std::move(maps));}
+        }
+        if(texture.hasMipmaps() && displayArea){
+            auto *mips=rhi->nextResourceUpdateBatch();
+            mips->generateMips(display.texture.get());
+            cb->resourceUpdate(mips);
         }
         changed=damage;
         ++counters->adoptions;counters->revision=packet->info.key.revision;

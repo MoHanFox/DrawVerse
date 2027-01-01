@@ -788,6 +788,7 @@ version = "0.1.0"
 dependencies = [
  "brushkit-abr",
  "effectcraft-psd",
+ "flate2",
  "image",
  "paint-core",
  "paint-render",

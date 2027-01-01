@@ -98,6 +98,77 @@ class GpuCompositionTests final : public QObject {
     Q_OBJECT
 private slots:
     void initTestCase(){initializeDrawVerseUiResources();qputenv("DRAWVERSE_GPU_COMPOSITION","1");qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");}
+    void openPsdTiming(){
+        const auto path=qEnvironmentVariable("DV_OPEN_PSD");
+        if(path.isEmpty())QSKIP("Set DV_OPEN_PSD for the PSD opening benchmark");
+        qunsetenv("DRAWVERSE_CPU_DISPLAY_REFERENCE");
+        auto restore=qScopeGuard([]{qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");});
+        QTemporaryDir temp;
+        PaintCoreClient client(nullptr,temp.filePath("prefs.ini"));
+        QTRY_VERIFY(client.ready() && client.brushLibraryReady());
+        QQuickWindow window;
+        window.resize(1600,900);
+        auto *canvas=new CanvasItem(window.contentItem());
+        auto observer=std::make_shared<CanvasPresentationObservation>();
+        canvas->observePresentation(observer);
+        canvas->setSize({1600,900});
+        canvas->setClient(&client);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        const auto url=QUrl::fromLocalFile(path);
+        QElapsedTimer clock;
+        clock.start();
+        QVERIFY(client.openDocument(url));
+        QTRY_VERIFY_WITH_TIMEOUT(client.documentUrl()==url && !client.fileBusy(),90000);
+        qInfo()<<"document ready ms"<<clock.elapsed();
+        QTRY_VERIFY_WITH_TIMEOUT(observer->snapshot().identity.valid && observer->snapshot().identity.generation==client.generation() && !client.layerEditBusy(),30000);
+        qInfo()<<"canvas adopted ms"<<clock.elapsed()<<"composition"<<observer->snapshot().identity.composition;
+        QSignalSpy swapped(&window,&QQuickWindow::frameSwapped);
+        window.update();
+        QVERIFY(swapped.wait(30000));
+        qInfo()<<"frame swapped ms"<<clock.elapsed();
+        auto logStats=[&](const char *phase){
+            const auto stats=canvas->compositionStatistics();
+
+            qInfo()<<phase<<clock.restart()<<stats["uploadBytes"].toULongLong()/1048576<<stats["passes"].toInt()<<stats["textureBytes"].toULongLong()/1048576<<stats["failures"].toInt();
+        };
+        logStats("ready");
+        const auto before=canvas->compositionStatistics()["uploadBytes"].toULongLong();
+        for(int i=0;i<12;i++){
+            const auto previous=observer->snapshot().epoch;
+            if(i<6)canvas->panBy(17,11);else canvas->zoomAt(1.1,{800,450});
+            QElapsedTimer step;
+            step.start();
+            while(observer->snapshot().epoch==previous && step.elapsed()<2000)QTest::qWait(1);
+            QVERIFY(observer->snapshot().epoch!=previous);
+            logStats(i<6?"pan":"zoom");
+        }
+        QTest::qWait(200);
+        QCOMPARE(canvas->compositionStatistics()["uploadBytes"].toULongLong(),before);
+        for(const auto &row:client.layers()){
+            const auto layer=row.toMap();
+            if(!layer["parent"].toULongLong() && layer["visible"].toBool() && !layer["group"].toBool()){
+                const auto base=layer["id"].toULongLong();
+                client.selectLayer(base);
+                QTRY_VERIFY(client.activeLayer()==base && !client.layerEditBusy());
+                break;
+            }
+        }
+        const auto id=client.activeLayer();
+        client.addLayer("timing");
+        QTRY_VERIFY_WITH_TIMEOUT(client.activeLayer()!=id && !client.layerEditBusy(),20000);
+        QTest::qWait(300);
+        logStats("layer");
+        client.setBrushRadius(32);
+        const auto undo=client.undoDepth();
+        QVERIFY(client.beginStroke({{2100,1000},1}));
+        client.endStroke();
+        QTRY_COMPARE_WITH_TIMEOUT(client.undoDepth(),undo+1,20000);
+        QTRY_VERIFY_WITH_TIMEOUT(observer->snapshot().identity.revision==client.revision(),20000);
+        window.update();
+        QVERIFY(!window.grabWindow().isNull());
+        logStats("stroke");
+    }
     void replayWithoutCapture(){
         qunsetenv("DRAWVERSE_CPU_DISPLAY_REFERENCE");
         auto restore=qScopeGuard([]{qputenv("DRAWVERSE_CPU_DISPLAY_REFERENCE","1");});
@@ -116,8 +187,8 @@ private slots:
         canvas->actualSize();
         QTRY_VERIFY(client.compositionPacket());
         auto *r=static_cast<Replay*>(client.replay());
-        r->setGpuMode(true);
         r->setRecording(true);
+        QTRY_VERIFY(r->gpuMode());
         QTRY_COMPARE(r->count(),1);
         client.setBrushColor(Qt::red);
         client.setBrushRadius(48);
@@ -143,8 +214,32 @@ private slots:
         player->setIndex(0);
         QTRY_VERIFY(center().green()>240);
         QCOMPARE(failures.size(),0);
+        const auto url=QUrl::fromLocalFile(temp.filePath("gpu.dvs"));
+        const int total=r->count();
+        QVERIFY(client.saveDocument(url));
+        QTRY_COMPARE(client.documentUrl(),url);
+        QVERIFY(client.openDocument(url));
+        QTRY_VERIFY(!client.fileBusy());
+        QCOMPARE(r->cached(),total);
+        auto last=QImage(r->frameAt(total-1).toLocalFile());
+        QVERIFY(!last.isNull());
+        QVERIFY(last.pixelColor(last.width()/2,last.height()/2).green()<160);
         r->clear();
+        QTRY_VERIFY(!r->busy());
         QCOMPARE(r->count(),0);
+        QTRY_VERIFY(client.compositionPacket());
+        {
+            // Force an oversized first snapshot without allocating a huge image.
+            const auto old=CompositionBudget::memoryBytes.exchange(1);
+            auto restoreBudget=qScopeGuard([old]{CompositionBudget::memoryBytes.store(old);});
+            r->setRecording(true);
+        }
+        QVERIFY(!r->gpuMode());
+        QVERIFY(!r->compatibility());
+        QTRY_VERIFY(r->cached()>0);
+        QVERIFY(!r->gpuMode());
+        QVERIFY(r->error().isEmpty());
+        r->setRecording(false);
     }
     void residentInk_data(){
         QTest::addColumn<bool>("white");
@@ -980,6 +1075,7 @@ private slots:
             QVERIFY(client.beginStroke(input));
             auto sample=[&]{
                 const auto stats=canvas->compositionStatistics();
+
                 const auto revision=stats["revision"].toULongLong();
                 const auto stamp=stats["lastSubmitNs"].toLongLong();
                 if(revision>seen && stamp>previous){

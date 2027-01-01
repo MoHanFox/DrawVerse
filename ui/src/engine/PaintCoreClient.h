@@ -265,7 +265,7 @@ public:
     void enableRecovery();
     void adoptRecovery(const QString &path, const QString &name, std::shared_ptr<class QLockFile> lock);
     void discardRecoveryOnClose() { m_discardRecovery = !m_recoveryOpening; }
-    bool modified() const { return m_recovered || m_modified || (m_drawing && !m_liquifyActive); }
+    bool modified() const;
     QString transferTask() const;
     bool fileBusy() const { return m_fileBusy; }
     QString documentName() const;

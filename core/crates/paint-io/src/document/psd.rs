@@ -1,5 +1,6 @@
 use super::raster;
 mod translation;
+mod zip16;
 use crate::{check, dimensions, Error, Result};
 use effectcraft_psd::{
     write::{self, WDoc, WLayer, WMask},
@@ -547,13 +548,14 @@ pub(crate) fn decode(
     let mut clips = vec![];
     let mut ids = vec![0; psd.layers.len()];
     let mut filters = vec![];
-    let mut total = 0;
-    let mut tiles = 0;
-    let mut stage = |p: effectcraft_psd::Pixels,
-                     name: String,
-                     properties: LayerProperties,
-                     x: i32,
-                     y: i32|
+    use rayon::prelude::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let tiles = AtomicUsize::new(0);
+    let stage = |p: effectcraft_psd::Pixels,
+                 name: String,
+                 properties: LayerProperties,
+                 x: i32,
+                 y: i32|
      -> Result<ImportedLayer> {
         // The PSD decoder returns straight, display-encoded components.
         // Preserve the channel precision until the native linear tile conversion.
@@ -563,7 +565,7 @@ pub(crate) fn decode(
         }
         let image =
             image::Rgba32FImage::from_raw(p.width, p.height, samples).ok_or_else(invalid)?;
-        raster::stage_local(
+        let layer = raster::stage_local(
             &image::DynamicImage::ImageRgba32F(image),
             raster::Placement {
                 name,
@@ -573,10 +575,15 @@ pub(crate) fn decode(
                 width: w,
                 height: h,
             },
-            &mut tiles,
+            &mut 0,
             t,
             Some((x, y)),
-        )
+        )?;
+        let count = layer.tiles.len();
+        if tiles.fetch_add(count, Ordering::Relaxed) + count > 1_000_000 {
+            return Err(Error::Limit("logical document tile limit"));
+        }
+        Ok(layer)
     };
     if order.is_empty() {
         let p = psd.composite().map_err(codec)?;
@@ -585,83 +592,129 @@ pub(crate) fn decode(
         doc.initialize_bit_depth(psd.depth as u16)?;
         return Ok(doc);
     }
-    for (i, parent) in order {
-        check(t)?;
-        let l = psd.layers[i].clone();
-        let e = &extra[i];
-        let f = adjustment(&l, e)?;
-        let properties = LayerProperties {
-            visible: !l.hidden,
-            opacity: l.opacity as f32 / 255.,
-        };
-        let name = if l.name.is_empty() {
-            format!("Layer {}", i + 1)
-        } else {
-            l.name.clone()
-        };
-        psd.layers[i].mask = None;
-        let mut layer = ImportedLayer {
-            name: name.clone(),
-            properties,
-            tiles: BTreeMap::new(),
-        };
-        if !l.is_group() && f.is_none() && (l.has_pixels() || l.fill.is_some()) {
-            let r = l.rect;
-            charge(&mut total, r.width().max(1), r.height().max(1))?;
-            let p = psd.layer_pixels(i, false).map_err(codec)?;
-            layer = stage(p, name, properties, r.left, r.top)?;
-        }
-        if l.mask.is_some() || f.is_some() {
-            let mut mask = ImportedLayer {
-                name: "蒙版".into(),
-                properties: Default::default(),
-                tiles: BTreeMap::new(),
+    // Decode independent layers concurrently. Keep mask extraction separate
+    // and restore stack order before assigning IDs, parents and clipping.
+    let mut colors = psd.clone();
+    for l in &mut colors.layers {
+        l.mask = None;
+    }
+    let mut remaining = order.as_slice();
+    while !remaining.is_empty() {
+        // Bound transient float planes to ~1 GiB, except a single larger layer.
+        let mut pixels = 0u64;
+        let mut n = 0;
+        for &(i, _) in remaining {
+            let l = &colors.layers[i];
+            let area = if l.fill.is_some() && !l.has_pixels() {
+                u64::from(w) * u64::from(h)
+            } else {
+                u64::from(l.rect.width()) * u64::from(l.rect.height())
             };
-            if let Some(mut m) = l.mask {
-                // A white default leaves pixels outside the mask rectangle untouched.
-                // Avoid allocating a canvas-sized float buffer for every empty adjustment mask.
-                let rect = if m.default_color == 255 && m.rect.width() > 0 && m.rect.height() > 0 {
-                    m.rect
-                } else {
-                    Rect::new(0, 0, w as i32, h as i32)
-                };
-                charge(&mut total, rect.width(), rect.height())?;
-                mask.properties.visible = !m.disabled;
-                m.disabled = false;
-                let target = &mut psd.layers[i];
-                target.mask = Some(m);
-                target.channels.retain(|c| c.id == -2);
-                target.fill = Some([1.; 3]);
-                target.rect = rect;
-                let mut p = psd.layer_pixels(i, true).map_err(codec)?;
-                for v in &mut p.data {
-                    *v = [0., 0., 0., 1. - v[3]];
-                }
-                mask = stage(p, mask.name, mask.properties, rect.left, rect.top)?;
+            if n > 0 && pixels.saturating_add(area) > 32 * 1024 * 1024 {
+                break;
             }
-            layers.push(mask);
-            appearances.push(LayerAppearance::default());
-            hierarchy.push((Some(i), false, true, (0, 0)));
-            clips.push(false);
+            pixels += area;
+            n += 1;
         }
-        ids[i] = layers.len() as u64 + 1;
-        if let Some((f, c)) = f {
-            filters.push((ids[i], f, c));
+        let (batch, rest) = remaining.split_at(n);
+        remaining = rest;
+        let decoded = batch
+            .par_iter()
+            .map(|&(i, parent)| {
+                check(t)?;
+                let l = &colors.layers[i];
+                let e = &extra[i];
+                let f = adjustment(l, e)?;
+                let properties = LayerProperties {
+                    visible: !l.hidden,
+                    opacity: l.opacity as f32 / 255.,
+                };
+                let name = if l.name.is_empty() {
+                    format!("Layer {}", i + 1)
+                } else {
+                    l.name.clone()
+                };
+
+                let mut layer = ImportedLayer {
+                    name: name.clone(),
+                    properties,
+                    tiles: BTreeMap::new(),
+                };
+                if !l.is_group() && f.is_none() && (l.has_pixels() || l.fill.is_some()) {
+                    let r = l.rect;
+                    dimensions(r.width().max(1), r.height().max(1))?;
+                    if colors.depth == 16
+                        && matches!(colors.mode, ColorMode::Rgb)
+                        && zip16::decode(&bytes, l, &mut layer, t)?
+                    {
+                        let count = layer.tiles.len();
+                        if tiles.fetch_add(count, Ordering::Relaxed) + count > 1_000_000 {
+                            return Err(Error::Limit("logical document tile limit"));
+                        }
+                    } else {
+                        let p = colors.layer_pixels(i, false).map_err(codec)?;
+                        layer = stage(p, name, properties, r.left, r.top)?;
+                    }
+                }
+                Ok((i, parent, layer, f))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for (i, parent, layer, f) in decoded {
+            let l = psd.layers[i].clone();
+            let e = &extra[i];
+            if l.mask.is_some() || f.is_some() {
+                let mut mask = ImportedLayer {
+                    name: "蒙版".into(),
+                    properties: Default::default(),
+                    tiles: BTreeMap::new(),
+                };
+                if let Some(mut m) = l.mask {
+                    // A white default leaves pixels outside the mask rectangle untouched.
+                    // Avoid allocating a canvas-sized float buffer for every empty adjustment mask.
+                    let rect =
+                        if m.default_color == 255 && m.rect.width() > 0 && m.rect.height() > 0 {
+                            m.rect
+                        } else {
+                            Rect::new(0, 0, w as i32, h as i32)
+                        };
+                    dimensions(rect.width(), rect.height())?;
+                    mask.properties.visible = !m.disabled;
+                    m.disabled = false;
+                    let target = &mut psd.layers[i];
+                    target.mask = Some(m);
+                    target.channels.retain(|c| c.id == -2);
+                    target.fill = Some([1.; 3]);
+                    target.rect = rect;
+                    let mut p = psd.layer_pixels(i, true).map_err(codec)?;
+                    for v in &mut p.data {
+                        *v = [0., 0., 0., 1. - v[3]];
+                    }
+                    mask = stage(p, mask.name, mask.properties, rect.left, rect.top)?;
+                }
+                layers.push(mask);
+                appearances.push(LayerAppearance::default());
+                hierarchy.push((Some(i), false, true, (0, 0)));
+                clips.push(false);
+            }
+            ids[i] = layers.len() as u64 + 1;
+            if let Some((f, c)) = f {
+                filters.push((ids[i], f, c));
+            }
+            let mode = KEYS
+                .iter()
+                .position(|k| **k == l.blend)
+                .ok_or_else(|| Error::Unsupported(format!("PSD blend {}", l.blend_key())))?;
+            appearances.push(LayerAppearance {
+                blend: BlendMode::from_id(mode as u32)?,
+                fill: l.fill_opacity as f32 / 255.,
+                advanced: e.advanced,
+                locks: translation::locks(&l, e),
+                ..Default::default()
+            });
+            hierarchy.push((parent, l.is_group(), false, (0, 0)));
+            clips.push(l.clipping);
+            layers.push(layer);
         }
-        let mode = KEYS
-            .iter()
-            .position(|k| **k == l.blend)
-            .ok_or_else(|| Error::Unsupported(format!("PSD blend {}", l.blend_key())))?;
-        appearances.push(LayerAppearance {
-            blend: BlendMode::from_id(mode as u32)?,
-            fill: l.fill_opacity as f32 / 255.,
-            advanced: e.advanced,
-            locks: translation::locks(&l, e),
-            ..Default::default()
-        });
-        hierarchy.push((parent, l.is_group(), false, (0, 0)));
-        clips.push(l.clipping);
-        layers.push(layer);
     }
     let hierarchy: Vec<_> = hierarchy
         .into_iter()

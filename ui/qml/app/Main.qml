@@ -16,7 +16,25 @@ import "../windows"
 import "../workspace"
 
 ApplicationWindow {
-    ReplayWindow { id: replayWindow }
+    ReplayWindow { id: replayWindow; transientParent: root }
+    Popup {
+        id: clearReplayDialog
+        parent: Overlay.overlay
+        focus: true
+        anchors.centerIn: parent
+        padding: 20
+        modal:true
+        background: Rectangle { radius: 8; color: Theme.raised; border.color: Theme.controlEdge }
+        contentItem: ColumnLayout {
+            spacing: 15
+            Label {text:Theme.english ? "Stop recording and clear replay? Save the DVS again to update the file." : "停止录制并清除全部回放？重新保存 DVS 后生效。";color:Theme.strongText}
+            RowLayout {
+                Layout.alignment:Qt.AlignRight
+                SettingsButton {text:Theme.t("取消");onClicked:clearReplayDialog.close()}
+                SettingsButton {text:(Theme.english ? "Clear" : "清除");onClicked:{PaintClient.replay.clear();clearReplayDialog.close()}}
+            }
+        }
+    }
     BlendingWindow {id:blendingWindow;transientParent:root}
     AdjustmentWindow {id:adjustmentWindow;transientParent:root}
     Connections {
@@ -635,7 +653,16 @@ ApplicationWindow {
                     onTriggered:toolsMenu.guides.shapes.config.enabled=!toolsMenu.guides.shapes.config.enabled }
                 Action {text:Theme.t("设置");icon.name:"settings";enabled:!!toolsMenu.guides?.available;onTriggered:toolsMenu.guides.shapes.settingsOpen=true}
             }
-            Action { text:Theme.english?"Instant Replay":"即时回放"; enabled:root.workspaceVisible && PaintClient.ready && !root.editing; onTriggered:replayWindow.open() }
+            GlassMenu {
+                title:Theme.english?"Instant Replay":"即时回放"; cascadeParent:toolsMenu
+                enabled:root.workspaceVisible && PaintClient.ready && !root.editing
+                Action {text:Theme.english?"Enable":"开启";checkable:true;checked:PaintClient.replay.recording
+                    onTriggered:PaintClient.replay.recording=!PaintClient.replay.recording}
+                Action {text:Theme.english?"Export":"导出";icon.name:"export";onTriggered:replayWindow.open()}
+                MenuSeparator {}
+                Action {text:Theme.english?"Clear recording":"清除录制";enabled:PaintClient.replay.count>0 && !PaintClient.replay.busy
+                    onTriggered:clearReplayDialog.open()}
+            }
         }
         GlassMenu {
             topLevel:true

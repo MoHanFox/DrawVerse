@@ -7,28 +7,45 @@ import "../theme"
 import "../controls"
 import "../preferences"
 
-Popup {
+Window {
     id: player
     objectName: "instantReplay"
-    parent: Overlay.overlay
-    anchors.centerIn: parent
-    width: Math.min(1120, parent.width - 32)
-    height: Math.min(800, parent.height - 32)
-    padding: 16
-    modal: true
-    focus: true
-    closePolicy: Popup.CloseOnEscape
-    background: Rectangle { radius: 10; color: Theme.surface; border.color: Theme.controlEdge }
+    title: label("即时回放", "Instant Replay")
+    flags: Qt.Tool | Qt.FramelessWindowHint
+    modality: Qt.NonModal
+    color: "#101113"
+    width: 1120
+    height: 800
+    function open() {
+        if (!visible) {
+            const owner = transientParent
+            if (owner) {
+                screen = owner.screen
+                width = Math.min(1120, owner.screen.width - 32)
+                height = Math.min(800, owner.screen.height - 32)
+                x = owner.x + Math.round((owner.width-width)/2)
+                y = owner.y + Math.round((owner.height-height)/2)
+            }
+            index = 0
+            playing = total > 1
+            show()
+        }
+        raise()
+        requestActivate()
+    }
+    Shortcut { sequence: "Escape"; enabled: player.active; onActivated: player.close() }
+    onVisibleChanged: if (!visible) playing = false
     property var recorder: PaintClient.replay
-    readonly property bool direct: recorder && recorder.gpuMode
+    readonly property bool direct: recorder && recorder.gpuMode && index>=recorder.cached
     property string renderError: ""
-    onDirectChanged: { playing=false; index=0;renderError="" }
+    onDirectChanged: renderError=""
     property int index: 0
     property bool playing: false
     readonly property int total: recorder ? recorder.count : 0
     function label(zh,en) {return Theme.english ? en : zh}
+    readonly property int framesPerSecond: 30
     function time(i) {
-        const s = Math.floor(i / 30)
+        const s = Math.floor(i / framesPerSecond)
         return String(Math.floor(s/60)).padStart(2,"0")+"∶"+String(s%60).padStart(2,"0")
     }
     function seek(i) {
@@ -39,12 +56,10 @@ Popup {
         if (!playing && index>=total-1) index=0
         playing=!playing
     }
-    onOpened: { index=0; playing=total>1 }
-    onClosed: playing=false
     onTotalChanged: if(index>=total)seek(total-1)
     Timer {
         running: player.playing && player.visible
-        interval: 33
+        interval: Math.round(1000 / player.framesPerSecond)
         repeat: true
         onTriggered: {
             if (preview.status===Image.Loading) return
@@ -61,40 +76,17 @@ Popup {
         onAccepted: player.recorder.exportVideo(selectedFile,[24,30,60][rate.currentIndex],
                        (duration.currentIndex===4?Number(customTime.text):[0,15,30,60][duration.currentIndex]),ending.checked?2:0)
     }
-    Popup {
-        id: confirm
-        anchors.centerIn: parent
-        padding: 20
-        modal:true
-        background: Rectangle { radius: 8; color: Theme.raised; border.color: Theme.controlEdge }
-        contentItem: ColumnLayout {
-            spacing: 15
-            Label {text:player.label("清除该画布的全部回放帧？此操作无法撤销。","Delete all replay frames? This cannot be undone.");color:Theme.strongText}
-            RowLayout {
-                Layout.alignment:Qt.AlignRight
-                SettingsButton {text:Theme.t("取消");onClicked:confirm.close()}
-                SettingsButton {text:player.label("清除","Clear");onClicked:{player.playing=false;player.recorder.clear();confirm.close()}}
-            }
-        }
-    }
-    contentItem: ColumnLayout {
-        spacing:12
-        RowLayout {
-            Label {text:player.label("即时回放","Instant Replay");font.bold:true;font.pixelSize:16;color:Theme.strongText}
-            Label {text:PaintClient.documentName;Layout.fillWidth:true;elide:Text.ElideMiddle;color:Theme.muted}
-            CompactCheckBox {
-                text:player.label("零回读（实验）","Zero readback (Beta)")
-                checked:player.direct
-                enabled:!player.recorder.busy
-                onClicked:player.recorder.gpuMode=checked
-            }
-            CompactCheckBox {text:player.label("录制当前画布","Record canvas");checked:player.recorder.recording;onClicked:player.recorder.recording=checked}
-            SettingsButton {text:player.label("清除记录","Clear frames");enabled:player.total>0 && !player.recorder.busy;onClicked:confirm.open()}
-            SettingsButton {text:Theme.t("完成");onClicked:player.close()}
-        }
+
+    Item {
+        anchors.fill: parent
         Rectangle {
-            Layout.fillWidth:true; Layout.fillHeight:true; Layout.minimumHeight:40
-            color:"#151618";radius:5
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: top.bottom
+            anchors.bottom: bar.top
+            clip: true
+            TapHandler { onTapped: player.toggle() }
+            color:"#101113"
             Loader {
                 anchors.fill:parent
                 active:player.direct && player.visible && player.total>0
@@ -124,11 +116,46 @@ Popup {
                     : player.label("开启录制后，新的绘画过程会保存在本机","Enable recording to save new drawing steps locally.")
             }
         }
+        Pane {
+            id:top
+            anchors.top:parent.top; width:parent.width; padding:12;hoverEnabled:true
+            background:Rectangle{color:"#191b1f"}
+            DragHandler {
+                target: null
+                onActiveChanged: if (active) player.startSystemMove()
+            }
+            contentItem:RowLayout {
+                Label { text:player.label("即时回放","Instant Replay");font.bold:true;font.pixelSize:15;color:"white" }
+                Label { text:PaintClient.documentName;Layout.fillWidth:true;elide:Text.ElideMiddle;color:Theme.muted }
+                SettingsButton {text:"×";font.pixelSize:19;flatAction:true;onClicked:player.close()}
+            }
+        }
+        Pane {
+            id:bar
+            anchors.bottom:parent.bottom; width:parent.width; padding:14;hoverEnabled:true
+            background:Rectangle{color:"#191b1f"}
+            contentItem:ColumnLayout {
+                spacing:10
         RowLayout {
-            SettingsButton {text:player.playing?player.label("暂停","Pause"):player.label("播放","Play");enabled:player.total>1;onClicked:player.toggle()}
-            SettingsButton {text:"‹";enabled:player.index>0;onClicked:{player.playing=false;player.seek(player.index-1)}}
-            SettingsButton {text:"›";enabled:player.index+1<player.total;onClicked:{player.playing=false;player.seek(player.index+1)}}
-            Slider {
+            IconButton {
+                glyph: "replayBack"
+                tooltip: player.label("后退 1 秒", "Back 1 second")
+                enabled: player.index > 0
+                onClicked: { player.playing=false; player.seek(player.index-player.framesPerSecond) }
+            }
+            IconButton {
+                glyph: player.playing ? "replayPause" : "replayPlay"
+                tooltip: player.playing ? player.label("暂停","Pause") : player.label("播放","Play")
+                enabled: player.total > 1
+                onClicked: player.toggle()
+            }
+            IconButton {
+                glyph: "replayForward"
+                tooltip: player.label("前进 1 秒", "Forward 1 second")
+                enabled: player.index+1 < player.total
+                onClicked: { player.playing=false; player.seek(player.index+player.framesPerSecond) }
+            }
+            CompactSlider {
                 id:track
                 Layout.fillWidth:true;from:0;to:Math.max(1,player.total-1);stepSize:1
                 value:player.index;enabled:player.total>1
@@ -137,15 +164,8 @@ Popup {
             Label {text:player.time(player.index)+" / "+player.time(player.total)+"   ·   "+player.total+player.label(" 帧"," frames");color:Theme.muted}
             CompactComboBox {id:speed;model:["1×","2×","4×","8×"];Layout.preferredWidth:70}
         }
-        Label {
-            visible:player.direct
-            Layout.fillWidth:true
-            wrapMode:Text.Wrap
-            color:Theme.muted
-            text:player.renderError || player.recorder.error || player.label("仅缓存近期画面，最多 600 帧。关闭工程即释放，不写入磁盘，不支持导出。取消勾选可查看原有记录。","Recent frames only (up to 600). Cleared when closed. No disk storage or export. Uncheck to view saved frames.")
-        }
         RowLayout {
-            visible:!player.direct
+            Layout.fillWidth:true
             CompactComboBox {id:duration;model:[player.label("完整回放","Full replay"),"15 s","30 s","60 s",player.label("自定义时长","Custom length")];Layout.preferredWidth:120}
             TextField {
                 id:customTime;visible:duration.currentIndex===4;text:"45";Layout.preferredWidth:60
@@ -158,7 +178,7 @@ Popup {
             CompactCheckBox {id:ending;checked:true;text:player.label("片尾停留 2 秒","Hold last frame 2 s")}
             Label {
                 Layout.fillWidth:true;elide:Text.ElideRight;color:player.recorder.error?"#ff776f":Theme.muted
-                text:player.recorder.error || (player.recorder.progress===100?player.label("视频已导出","Video exported"):
+                text:player.renderError || player.recorder.error || (player.recorder.progress===100?player.label("视频已导出","Video exported"):
                     player.recorder.progress>=0?player.recorder.progress+"%":"")
             }
             SettingsButton {
@@ -166,6 +186,8 @@ Popup {
                 enabled:player.total>0 && !player.recorder.busy && (!customTime.visible || customTime.acceptableInput)
                 onClicked:{player.playing=false;output.open()}
             }
+        }
+    }
         }
     }
 }

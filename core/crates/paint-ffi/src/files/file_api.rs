@@ -15,6 +15,16 @@ pub unsafe extern "C" fn paint_session_file_submit(
     request: *const PaintFileRequest,
     out_job: *mut u64,
 ) -> PaintStatus {
+    unsafe { dv_qt_file_submit(core,session,request,out_job,std::ptr::null(),0) }
+}
+/// # Safety
+/// Same as paint_session_file_submit, plus a private session staging directory.
+/// cbindgen:ignore
+#[no_mangle]
+pub unsafe extern "C" fn dv_qt_file_submit(
+    core: *mut PaintCore, session: *mut PaintSession, request: *const PaintFileRequest,
+    out_job: *mut u64, staging: *const u8, len: u64,
+) -> PaintStatus {
     boundary(|| unsafe {
         pointers::write(out_job, 0)?;
         runtime::outside_callback()?;
@@ -54,6 +64,7 @@ pub unsafe extern "C" fn paint_session_file_submit(
             .validate()
             .map_err(|_| ApiError::invalid("invalid background"))?;
         let request = Request {
+            replay: if len==0 {None} else {Some(PathBuf::from(pointers::path_utf8(staging,len)?))},
             path: PathBuf::from(pointers::path_utf8(r.path, r.path_length)?),
             kind: r.kind,
             format: r.format,

@@ -112,7 +112,7 @@ bool encode(const QStringList &paths,const QString &dest,int fps,int seconds,int
 #endif
 
 void Replay::exportVideo(QUrl url,int fps,int seconds,int hold) {
-    if(direct || exporting || loading || files.isEmpty() || !url.isLocalFile())return;
+    if(exporting || loading || !url.isLocalFile() || !flushHistory() || files.isEmpty())return;
     QString path=url.toLocalFile();
     if(!path.endsWith(".mp4",Qt::CaseInsensitive))path+=".mp4";
 #ifdef Q_OS_WIN

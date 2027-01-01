@@ -159,8 +159,15 @@ SettingsDialog {
                                 checked: PaintClient.replay.recording
                                 onClicked: PaintClient.replay.setDefaultRecording(checked)
                             }
-                            Note { text: Theme.english?"Only the canvas is recorded. The replay folder is stored next to the saved project.":"仅录制画布内容。保存工程后，回放文件夹位于工程旁边。关闭录制会保留已有记录。" }
+                            Note { text: Theme.english?"Replay is embedded when you save a DVS project. Clear it before sharing if needed.":"保存 DVS 工程时会嵌入回放。分享工程前可在工具菜单中清除录制并重新保存。" }
                             Rule {}
+                            CompactCheckBox {
+                                text: Theme.english?"Compatibility mode":"兼容模式"
+                                checked: PaintClient.replay.compatibility
+                                enabled: !PaintClient.replay.busy
+                                onClicked: PaintClient.replay.compatibility=checked
+                            }
+                            Note { text: Theme.english?"If recording isn’t working correctly, try enabling compatibility mode.":"如果录制出现问题，请尝试开启兼容模式。" }
                             Heading { text: Theme.english?"Recording resolution":"录制分辨率" }
                             Option {
                                 model: ["720p","1080p","1440p","2160p"]
@@ -168,11 +175,7 @@ SettingsDialog {
                                 onActivated: i => PaintClient.replay.resolution=[720,1080,1440,2160][i]
                             }
                             Note { text: Theme.english?"Fit within the selected frame without upscaling. Higher resolutions use more storage.":"按画布比例适配所选尺寸，小图不会放大。分辨率越高，占用的磁盘空间越大。" }
-                            SettingsButton {
-                                text: Theme.english?"Open replay folder":"打开回放文件夹"
-                                enabled: !PaintClient.replay.gpuMode && PaintClient.replay.count>0
-                                onClicked: Qt.openUrlExternally(PaintClient.replay.directory)
-                            }
+
                         }
                         ColumnLayout {
                             visible: root.section === 0
@@ -372,7 +375,7 @@ SettingsDialog {
             Note {
                 visible: root.section !== 5
                 text: PaintClient.storageBusy || PaintClient.computeBusy ? Theme.t("正在处理设置…")
-                    : PaintClient.storageMessage || (root.section === 2 || root.section === 3 ? Theme.t("本页更改自动保存") : Theme.t("保存设置会应用所有页面的更改"))
+                    : PaintClient.storageMessage || (root.section === 2 || root.section === 3 || root.section === 6 ? Theme.t("本页更改自动保存") : Theme.t("保存设置会应用所有页面的更改"))
             }
             Item { visible: root.section === 5; Layout.fillWidth: true }
             SettingsButton { horizontalPadding: 17; text: Theme.t("关闭"); onClicked: root.close() }

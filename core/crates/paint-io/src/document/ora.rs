@@ -678,6 +678,7 @@ pub(crate) fn encode(
     snapshot: &DocumentSnapshot,
     active: u64,
     token: &CancellationToken,
+    replay: Option<&std::path::Path>,
 ) -> Result<()> {
     if snapshot.layers().len() > 256 {
         return Err(Error::Limit("more than 256 OpenRaster layers"));
@@ -863,6 +864,29 @@ pub(crate) fn encode(
     zip.start_file("Thumbnails/thumbnail.png", options)?;
     raster::png(&mut zip, &bytes, frame.width, frame.height)?;
     check(token)?;
+    if let Some(dir)=replay {
+        let mut files=Vec::new();
+        for item in std::fs::read_dir(dir)? {
+            let item=item?;
+            let name=item.file_name();
+            let name=name.to_string_lossy();
+            if name.starts_with("dv-") && name.ends_with(".jpg") && item.file_type()?.is_file() {
+                files.push(item.path());
+            }
+        }
+        files.sort();
+        if !files.is_empty() {
+            zip.start_file("drawverse/replay.bin",options.compression_method(CompressionMethod::Stored).large_file(true))?;
+            zip.write_all(b"DVR1")?;
+            zip.write_all(&(files.len() as u64).to_le_bytes())?;
+            for path in files {
+                check(token)?;
+                let bytes=std::fs::read(path)?;
+                zip.write_all(&(bytes.len() as u64).to_le_bytes())?;
+                zip.write_all(&bytes)?;
+            }
+        }
+    }
     zip.finish()?;
     Ok(())
 }
@@ -911,4 +935,28 @@ fn parse_blend(name: &str) -> Result<paint_core::BlendMode> {
             ))
         }
     })
+}
+
+pub fn extract_replay(path:&std::path::Path,dir:&std::path::Path,token:&CancellationToken)->Result<()> {
+    let mut zip=ZipArchive::new(std::io::BufReader::new(std::fs::File::open(path)?))?;
+    let Ok(mut stream)=zip.by_name("drawverse/replay.bin") else {return Ok(())};
+    let mut magic=[0;4];
+    stream.read_exact(&mut magic)?;
+    if &magic!=b"DVR1" || stream.compression()!=CompressionMethod::Stored {return Err(Error::Invalid("replay format"));}
+    let mut field=[0;8];
+    stream.read_exact(&mut field)?;
+    let count=u64::from_le_bytes(field);
+    if count>1_000_000 {return Err(Error::Limit("replay frame count"));}
+    for i in 0..count {
+        check(token)?;
+        stream.read_exact(&mut field)?;
+        let len=u64::from_le_bytes(field);
+        if !(4..=64*1024*1024).contains(&len){return Err(Error::Invalid("replay frame size"));}
+        let mut bytes=vec![0;len as usize];
+        stream.read_exact(&mut bytes)?;
+        if !bytes.starts_with(&[255,216]) {return Err(Error::Invalid("replay JPEG"));}
+        let filename=format!("dv-{i:013}-00000000-0000-0000-0000-000000000000.jpg");
+        std::fs::File::create_new(dir.join(filename))?.write_all(&bytes)?;
+    }
+    Ok(())
 }

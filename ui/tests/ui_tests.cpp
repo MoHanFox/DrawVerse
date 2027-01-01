@@ -125,6 +125,9 @@ private slots:
         QTRY_VERIFY(!client.layerEditBusy());
         const auto url=QUrl::fromLocalFile(temp.filePath("sample.dvs"));
         auto *r=static_cast<Replay*>(client.replay());
+        QVERIFY(!r->compatibility());
+        r->setCompatibility(true);
+        QVERIFY(QSettings(client.settingsFile(),QSettings::IniFormat).value("replay/compatibility").toBool());
         r->setRecording(true);
         QTRY_VERIFY_WITH_TIMEOUT(r->count()>0,10000);
         const int first=r->count();
@@ -139,7 +142,9 @@ private slots:
         QVERIFY(client.saveDocument(url));
         QTRY_COMPARE(client.documentUrl(),url);
         QTRY_COMPARE(r->count(),saved);
-        QCOMPARE(r->directory().toLocalFile(),url.toLocalFile()+".replay");
+        QVERIFY(!QFileInfo::exists(url.toLocalFile()+".replay"));
+        const auto moved=QUrl::fromLocalFile(temp.filePath("moved.dvs"));
+        QVERIFY(QFile::copy(url.toLocalFile(),moved.toLocalFile()));
         auto *player=engine.rootObjects().first()->findChild<QObject*>("instantReplay");
         QVERIFY(player);
         QVERIFY(QMetaObject::invokeMethod(player,"open"));
@@ -149,8 +154,8 @@ private slots:
         client.newDocument(128,128);
         QTRY_COMPARE(client.documentWidth(),128);
         QTRY_COMPARE(r->count(),0);
-        QVERIFY(client.openDocument(url));
-        QTRY_COMPARE(client.documentUrl(),url);
+        QVERIFY(client.openDocument(moved));
+        QTRY_COMPARE(client.documentUrl(),moved);
         QTRY_COMPARE(r->count(),saved);
         QVERIFY(QImage(r->frameAt(0).toLocalFile())!=QImage(r->frameAt(r->count()-1).toLocalFile()));
 #ifdef Q_OS_WIN
@@ -164,6 +169,11 @@ private slots:
 #endif
         r->clear();
         QTRY_COMPARE(r->count(),0);
+        QVERIFY(client.saveDocument(moved));
+        QTRY_VERIFY(!client.fileBusy());
+        QVERIFY(client.openDocument(moved));
+        QTRY_VERIFY(!client.fileBusy());
+        QCOMPARE(r->count(),0);
     }
     void largeCanvasTransformContinuous_data() {
         QTest::addColumn<int>("fixture");QTest::addColumn<bool>("warp");

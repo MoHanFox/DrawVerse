@@ -13,6 +13,7 @@ use std::{
 #[derive(Clone)]
 pub(crate) struct Request {
     pub path: PathBuf,
+    pub replay: Option<PathBuf>,
     pub kind: u32,
     pub format: u32,
     pub generation: u64,
@@ -138,6 +139,14 @@ impl FileService {
         let result = self.pool.submit(Priority::Normal, move |_| {
             Ok(if request.kind == PAINT_FILE_OPEN {
                 paint_io::load_with_storage(&request.path, &cancel, document_options, storage)
+                    .and_then(|(doc, format)| {
+                        if format==paint_io::Format::OpenRaster {
+                            if let Some(dir)=request.replay.as_deref(){
+                                paint_io::extract_replay(&request.path,dir,&cancel)?;
+                            }
+                        }
+                        Ok((doc,format))
+                    })
                     .map(|(doc, format)| Outcome::Opened(Box::new(doc), format))
                     .map_err(io_error)
             } else if request.kind == PAINT_FILE_PLACE {
@@ -160,7 +169,7 @@ impl FileService {
                         Ok(Outcome::Placed(d.layers()[0].clone(), w, h, name))
                     })
             } else {
-                paint_io::save(&request.path, &snapshot, active, request.options, &cancel)
+                paint_io::save_with_replay(&request.path, &snapshot, active, request.options, &cancel,request.replay.as_deref())
                     .map(|()| Outcome::Saved)
                     .map_err(io_error)
             })

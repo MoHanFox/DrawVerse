@@ -93,3 +93,63 @@ fn read_past_old_file_limit() {
     let doc = load(&path, &CancellationToken::default()).unwrap();
     assert_eq!(doc.pixel(0, 0).components(), [1., 0., 0., 1.]);
 }
+
+#[test]
+fn predicted_rgb16_matches_raw_across_tile_boundary() {
+    use flate2::{write::ZlibEncoder, Compression};
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("predicted.psd");
+    let read = |compressed: bool| {
+        let mut channels = Vec::new();
+        for seed in [51u16, 141, 60000] {
+            let mut bytes = Vec::new();
+            for y in 0..2 {
+                let mut prev = 0u16;
+                for x in 0..67 {
+                    let v = seed.wrapping_add((x * 3059 + y * 57) as u16);
+                    bytes.extend(v.wrapping_sub(prev).to_be_bytes());
+                    if compressed {
+                        prev = v;
+                    }
+                }
+            }
+            if compressed {
+                let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+                encoder.write_all(&bytes).unwrap();
+                bytes = encoder.finish().unwrap();
+            }
+            channels.push(bytes);
+        }
+        let mut data = fixture(
+            16,
+            3,
+            &channels.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            true,
+        );
+        // Header and the single layer record share the same bounds.
+        for offset in [14, 68] {
+            data[offset..offset + 4].copy_from_slice(&2u32.to_be_bytes());
+            data[offset + 4..offset + 8].copy_from_slice(&67u32.to_be_bytes());
+        }
+        if compressed {
+            let mut at = data.windows(4).position(|b| b == b"\x03RGB").unwrap() + 4;
+            for c in channels {
+                data[at + 1] = 3;
+                at += 2 + c.len();
+            }
+        }
+        std::fs::write(&path, data).unwrap();
+        load(&path, &CancellationToken::default()).unwrap()
+    };
+    let raw = read(false);
+    let predicted = read(true);
+    for y in 0..2 {
+        for x in 0..67 {
+            assert_eq!(
+                raw.pixel(x, y).components(),
+                predicted.pixel(x, y).components()
+            );
+        }
+    }
+}

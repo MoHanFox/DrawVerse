@@ -192,6 +192,13 @@ pub fn save(
     options: ExportOptions,
     token: &CancellationToken,
 ) -> Result<()> {
+    save_with_replay(path,snapshot,active,options,token,None)
+}
+
+pub use ora::extract_replay;
+
+pub fn save_with_replay(path:&Path,snapshot:&DocumentSnapshot,active:u64,options:ExportOptions,
+    token:&CancellationToken,replay:Option<&Path>) -> Result<()> {
     options.validate()?;
     dimensions(snapshot.width, snapshot.height)?;
     check(token)?;
@@ -206,7 +213,7 @@ pub fn save(
     if options.format == Format::Psd {
         document::psd::encode(&mut output,snapshot,token)?;
     } else if options.format == Format::OpenRaster {
-        ora::encode(&mut output, snapshot, active, token)?;
+        ora::encode(&mut output, snapshot, active, token,replay)?;
     } else {
         raster::encode_snapshot(&mut output, snapshot, options, token)?;
     }

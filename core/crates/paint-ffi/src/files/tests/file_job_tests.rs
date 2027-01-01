@@ -1,6 +1,7 @@
 use super::*;
 fn request(path: PathBuf, kind: u32, format: u32) -> Request {
     Request {
+        replay: None,
         path,
         kind,
         format,
