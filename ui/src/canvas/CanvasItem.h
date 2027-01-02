@@ -206,6 +206,7 @@ private:
     int m_inkBlock=0;
     quint64 m_imageRevision=0;
     QImage m_overview;
+    quint64 m_overviewRevision=0;
     ResidentPreviewPtr m_residentPreview;
     ResidentPreviewAssetsPtr m_movePreparation;
     bool m_moveWarmupPending=false;

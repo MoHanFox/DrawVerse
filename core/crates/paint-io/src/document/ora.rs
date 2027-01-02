@@ -570,37 +570,70 @@ pub(crate) fn decode(
         })
         .collect();
     hierarchy.reverse();
-    for spec in specs {
-        if spec.group {
-            has_extension |= spec.appearance.is_some();
-            appearances.push(spec.appearance.unwrap_or_default());
-            layers.push(paint_core::ImportedLayer {
-                name: spec.placement.name,
-                properties: spec.placement.properties,
-                tiles: BTreeMap::new(),
-            });
-            continue;
+    use rayon::prelude::*;
+    // Clone the archive index and give each decoder an independent cursor.
+    // Admit only a bounded batch, charging dimensions before decoding.
+    let mut specs = specs.into_iter().peekable();
+    while specs.peek().is_some() {
+        let mut batch = Vec::new();
+        let mut area = 0u64;
+        while batch.len() < 6 {
+            let Some(spec) = specs.peek() else { break };
+            check(token)?;
+            if !spec.group {
+                let mut header = [0u8; 24];
+                zip.by_name(&spec.src)?.read_exact(&mut header)?;
+                if !header.starts_with(b"\x89PNG\r\n\x1a\n") {
+                    return Err(Error::Invalid("OpenRaster layer must be PNG"));
+                }
+                let w = u32::from_be_bytes(header[16..20].try_into().unwrap());
+                let h = u32::from_be_bytes(header[20..24].try_into().unwrap());
+                let count = u64::from(w) * u64::from(h);
+                if !batch.is_empty() && area.saturating_add(count) > 192 * 1024 * 1024 {
+                    break;
+                }
+                pixels = pixels.saturating_add(count);
+                if pixels > MAX_PIXELS {
+                    return Err(Error::Limit("total layer raster pixels"));
+                }
+                area += count;
+            }
+            batch.push(specs.next().unwrap());
         }
-        check(token)?;
-        let bytes = entry(&mut zip, &spec.src, crate::MAX_INPUT)?;
-        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err(Error::Invalid("OpenRaster layer must be PNG"));
+        let decoded = batch
+            .into_par_iter()
+            .map(|spec| -> Result<_> {
+                check(token)?;
+                let layer = if spec.group {
+                    paint_core::ImportedLayer {
+                        name: spec.placement.name,
+                        properties: spec.placement.properties,
+                        tiles: BTreeMap::new(),
+                    }
+                } else {
+                    let bytes = entry(&mut zip.clone(), &spec.src, crate::MAX_INPUT)?;
+                    let image = raster::decode_image(&bytes, token)?;
+                    raster::stage_local_with_white(
+                        &image,
+                        spec.placement,
+                        &mut 0,
+                        token,
+                        spec.local,
+                        spec.white,
+                    )?
+                };
+                Ok((layer, spec.appearance))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for (layer, appearance) in decoded {
+            tiles += layer.tiles.len();
+            if tiles > 1_000_000 {
+                return Err(Error::Limit("logical document tile limit"));
+            }
+            has_extension |= appearance.is_some();
+            appearances.push(appearance.unwrap_or_default());
+            layers.push(layer);
         }
-        let image = raster::decode_image(&bytes, token)?;
-        pixels += u64::from(image.width()) * u64::from(image.height());
-        if pixels > MAX_PIXELS {
-            return Err(Error::Limit("total layer raster pixels"));
-        }
-        has_extension |= spec.appearance.is_some();
-        appearances.push(spec.appearance.unwrap_or_default());
-        layers.push(raster::stage_local_with_white(
-            &image,
-            spec.placement,
-            &mut tiles,
-            token,
-            spec.local,
-            spec.white,
-        )?);
     }
     let active = layers.len().saturating_sub(1 + active);
     layers.reverse();
@@ -674,7 +707,7 @@ fn escaped(s: &str) -> Result<String> {
         .replace('\t', "&#9;"))
 }
 pub(crate) fn encode(
-    writer: impl Write + Seek,
+    writer: impl Write + Seek + Send,
     snapshot: &DocumentSnapshot,
     active: u64,
     token: &CancellationToken,
@@ -712,6 +745,7 @@ pub(crate) fn encode(
     } else {selection_text.as_str()};
     let mut xml=format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><image w=\"{}\" h=\"{}\" version=\"0.0.6\" xmlns:dv=\"urn:drawverse:layers:1\" dv:version=\"{}\" dv:selection=\"{}\"><stack>",snapshot.width,snapshot.height,model_version,inline_selection);
     let mut pixels = 0u64;
+    let mut rasters = Vec::new();
     let mut open_groups = Vec::new();
     for (index, layer) in snapshot.layers().iter().rev().enumerate() {
         check(token)?;
@@ -760,16 +794,19 @@ pub(crate) fn encode(
                 }));
                 continue;
             }
+            let x = i64::from(coord.signed_x()) * 64;
+            let y = i64::from(coord.signed_y()) * 64;
+            if bounds.is_some_and(|(l, t, r, b)| x >= l && y >= t && x + 63 <= r && y + 63 <= b) {
+                continue;
+            }
             let tile_pixels = tile.try_pixels()?;
-            for y in 0..64 {
-                for x in 0..64 {
-                    if tile_pixels[(y * 64 + x) as usize].alpha() > 0. {
-                        let x = i64::from(coord.signed_x()) * 64 + i64::from(x);
-                        let y = i64::from(coord.signed_y()) * 64 + i64::from(y);
-                        bounds = Some(bounds.map_or((x, y, x, y), |(a, b, c, d)| {
-                            (a.min(x), b.min(y), c.max(x), d.max(y))
-                        }));
-                    }
+            for (dy, row) in tile_pixels.chunks_exact(64).enumerate() {
+                if let Some(left) = row.iter().position(|p| p.alpha() > 0.) {
+                    let right = row.iter().rposition(|p| p.alpha() > 0.).unwrap_or(left);
+                    let (l, r, v) = (x + left as i64, x + right as i64, y + dy as i64);
+                    bounds = Some(bounds.map_or((l, v, r, v), |(a, b, c, d)| {
+                        (a.min(l), b.min(v), c.max(r), d.max(v))
+                    }));
                 }
             }
         }
@@ -781,16 +818,8 @@ pub(crate) fn encode(
         if pixels > MAX_PIXELS {
             return Err(Error::Limit("total layer raster pixels"));
         }
-        let mut rgba = Vec::with_capacity((u64::from(w) * u64::from(h) * 4) as usize);
-        for py in y..=max_y {
-            check(token)?;
-            for pixel in layer.read_local_row(x, py, w)? {
-                rgba.extend(raster::straight8(pixel.components()));
-            }
-        }
         let path = format!("data/layer{index}.png");
-        zip.start_file(&path, options.compression_method(CompressionMethod::Stored).large_file(true))?;
-        raster::png(&mut zip, &rgba, w, h)?;
+        rasters.push((path.clone(), layer, x, y, w, h));
         let props = layer.properties();
         let a = layer.appearance();
         let mut extension=format!(" dv:id=\"{}\" dv:parent=\"{}\" dv:mask=\"{}\" dv:white-width=\"{}\" dv:white-height=\"{}\" dv:clipped=\"{}\"",layer.id(),layer.parent_id(),u32::from(layer.is_mask()),layer.white_extent().0,layer.white_extent().1,u32::from(layer.is_clipped()));
@@ -800,6 +829,137 @@ pub(crate) fn encode(
         append_ranges(&mut extension,a.advanced);
         xml.push_str(&format!("<layer{extension} name=\"{}\" src=\"{path}\" x=\"{}\" y=\"{}\" opacity=\"{}\" visibility=\"{}\" composite-op=\"{}\" selected=\"{}\" dv:fill=\"{}\" dv:blend=\"{}\" dv:locks=\"{}\" dv:offset-x=\"{}\" dv:offset-y=\"{}\" dv:local-x=\"{x}\" dv:local-y=\"{y}\" dv:opacity=\"{}\" dv:seed=\"{}\"/>",escaped(layer.name())?,x+i64::from(a.offset_x),y+i64::from(a.offset_y),props.opacity*a.fill,if props.visible {"visible"}else{"hidden"},standard_blend(a.blend),layer.id()==active,a.fill,a.blend as u32,a.locks,a.offset_x,a.offset_y,props.opacity,a.dissolve_seed));
     }
+    // Bound concurrent source buffers, and serialize only the ZIP writes.
+    use rayon::prelude::*;
+    // The stack references PNGs by path. Group similar sizes so one large
+    // PNG does not leave the remaining workers idle at each batch barrier.
+    rasters.sort_by_key(|(_, _, _, _, w, h)| std::cmp::Reverse(u64::from(*w) * u64::from(*h)));
+    let merged = || -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        raster::png(
+            &mut data,
+            &raster::merged(snapshot, token)?,
+            snapshot.width,
+            snapshot.height,
+        )?;
+        Ok(data)
+    };
+    let mut write_layers = || -> Result<()> {
+        let mut pending = rasters.as_slice();
+        while !pending.is_empty() {
+            let mut count = 0;
+            let mut area = 0u64;
+            for &(_, _, _, _, w, h) in pending.iter().take(16) {
+                area += u64::from(w) * u64::from(h);
+                if count > 0 && area > 256 * 1024 * 1024 {
+                    break;
+                }
+                count += 1;
+            }
+            let (batch, rest) = pending.split_at(count);
+            pending = rest;
+            let encoded = batch
+                .par_iter()
+                .map(|&(_, layer, x, y, w, h)| -> Result<_> {
+                    check(token)?;
+                    let mut rgba = vec![0u8; w as usize * h as usize * 4];
+                    if layer.white_extent() == (0, 0) && !layer.is_image() {
+                        let stride = w as usize * 4;
+                        let first = y.div_euclid(64);
+                        let mut bands = vec![
+                            Vec::new();
+                            ((y + i64::from(h) - 1).div_euclid(64) - first + 1)
+                                as usize
+                        ];
+                        for (coord, tile) in layer.tiles() {
+                            let band = i64::from(coord.signed_y()) - first;
+                            if let Some(list) = bands.get_mut(band as usize) {
+                                list.push((coord, tile));
+                            }
+                        }
+                        let mut rest = rgba.as_mut_slice();
+                        let mut jobs = Vec::new();
+                        for (i, tiles) in bands.into_iter().enumerate() {
+                            let top = (first + i as i64) * 64;
+                            let skip = (y - top).max(0) as usize;
+                            let size = rest.len().min((64 - skip) * stride);
+                            let (rows, tail) = rest.split_at_mut(size);
+                            rest = tail;
+                            jobs.push((rows, skip, tiles));
+                        }
+                        jobs.into_par_iter()
+                            .try_for_each(|(rows, skip, tiles)| -> Result<()> {
+                                check(token)?;
+                                for (coord, tile) in tiles {
+                                    let dx = i64::from(coord.signed_x()) * 64 - x;
+                                    let left = dx.max(0) as usize;
+                                    let right = (dx + 64).min(i64::from(w)).max(0) as usize;
+                                    if left >= right {
+                                        continue;
+                                    }
+                                    let pixels = tile.try_pixels()?;
+                                    let offset = (left as i64 - dx) as usize;
+                                    for (row, src) in rows
+                                        .chunks_exact_mut(stride)
+                                        .zip(pixels.chunks_exact(64).skip(skip))
+                                    {
+                                        for (dst, p) in row[left * 4..right * 4]
+                                            .chunks_exact_mut(4)
+                                            .zip(&src[offset..])
+                                        {
+                                            dst.copy_from_slice(&raster::straight8(p.components()));
+                                        }
+                                    }
+                                }
+                                Ok(())
+                            })?;
+                    } else {
+                        rgba.par_chunks_mut(w as usize * 4)
+                            .enumerate()
+                            .try_for_each(|(dy, row)| -> Result<()> {
+                                check(token)?;
+                                for (out, pixel) in row
+                                    .chunks_exact_mut(4)
+                                    .zip(layer.read_local_row(x, y + dy as i64, w)?)
+                                {
+                                    out.copy_from_slice(&raster::straight8(pixel.components()));
+                                }
+                                Ok(())
+                            })?;
+                    }
+                    let mut data = Vec::new();
+                    use image::{
+                        ImageEncoder,
+                        codecs::png::{CompressionType, FilterType, PngEncoder},
+                    };
+                    PngEncoder::new_with_quality(&mut data, CompressionType::Fast, FilterType::Sub)
+                        .write_image(&rgba, w, h, image::ExtendedColorType::Rgba8)?;
+                    Ok(data)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            for ((path, ..), data) in batch.iter().zip(encoded) {
+                check(token)?;
+                zip.start_file(
+                    path.as_str(),
+                    options
+                        .compression_method(CompressionMethod::Stored)
+                        .large_file(true),
+                )?;
+                zip.write_all(&data)?;
+            }
+        }
+        Ok(())
+    };
+    let preview = if u64::from(snapshot.width) * u64::from(snapshot.height) <= 32 * 1024 * 1024
+        && rasters.len() >= 8
+    {
+        let (layers, preview) = rayon::join(write_layers, merged);
+        layers?;
+        preview?
+    } else {
+        write_layers()?;
+        merged()?
+    };
     for _ in open_groups {
         xml.push_str("</stack>");
     }
@@ -829,13 +989,8 @@ pub(crate) fn encode(
         zip.start_file("stack.xml", options)?;
         zip.write_all(fallback.as_bytes())?;
     }
-    zip.start_file("mergedimage.png", options)?;
-    raster::png(
-        &mut zip,
-        &raster::merged(snapshot, token)?,
-        snapshot.width,
-        snapshot.height,
-    )?;
+    zip.start_file("mergedimage.png", options.compression_method(CompressionMethod::Stored))?;
+    zip.write_all(&preview)?;
     let scale = (256f64 / f64::from(snapshot.width.max(snapshot.height))).min(1.);
     let frame = CpuRenderer
         .render(

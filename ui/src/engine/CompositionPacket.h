@@ -26,12 +26,13 @@ struct CompositionBudget {
     inline static std::atomic<bool> automaticGpu{true};
     // CPU page caching and immutable GPU source transport have different lifetimes.
     // The source pool includes the displayed, replacement and in-flight packets.
-    static constexpr int maxTiles=65536;
-    static quint64 transportLimit(){return memoryBytes.load()/2;}
+    static constexpr int maxTiles=65536; // simultaneous GPU atlas slots
+    static constexpr int planTiles=196608; // paged source references
+    static quint64 transportLimit(){return memoryBytes.load()*3/4;}
     // CPU source leases may exceed GPU residency: the render node pages them.
-    static quint64 planPinLimit(){return std::min(transportLimit()/2,quint64(maxTiles)*65536);}
+    static quint64 planPinLimit(){return std::min(transportLimit(),quint64(planTiles)*65536);}
     static quint64 cpuViewPixels(){return std::min<quint64>(16777216,(memoryBytes.load()-std::min(cacheBytes.load(),memoryBytes.load()/2))/64);}
-    static quint64 viewPixels(){return std::min<quint64>(16777216,gpuBytes.load()/4);}
+    static quint64 viewPixels(){return std::min<quint64>(33554432,gpuBytes.load()/8);}
 };
 
 // Supported window backends decide capability separately. An explicit override

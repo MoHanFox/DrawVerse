@@ -19,6 +19,7 @@ class DocumentManager : public QObject {
     Q_PROPERTY(QVariantList documents READ documents NOTIFY documentsChanged)
     Q_PROPERTY(QVariantList windows READ windows NOTIFY groupsChanged)
     Q_PROPERTY(QString activeId READ activeId NOTIFY activeChanged)
+    Q_PROPERTY(PaintCoreClient* openingClient READ openingClient NOTIFY openingChanged)
     Q_PROPERTY(PaintCoreClient* activeClient READ activeClient NOTIFY activeChanged)
     Q_PROPERTY(QString dragTarget READ dragTarget NOTIFY dragChanged)
     Q_PROPERTY(bool dragging READ dragging NOTIFY dragChanged)
@@ -39,6 +40,7 @@ public:
     QVariantList windows() const;
     QString activeId() const {return m_active;}
     PaintCoreClient *activeClient() const;
+    PaintCoreClient *openingClient() const;
     QVariantList liveOutputs() const;
     Q_INVOKABLE bool startLive(QQuickItem *canvas, int percent, bool overview, int fps, bool navigator=true);
     Q_INVOKABLE void setLiveFps(int id,int fps);
@@ -75,6 +77,7 @@ signals:
     void focusHostRequested(const QString &host);
     void recentByDateChanged();
     void documentsChanged();
+    void openingChanged();
     void groupsChanged();
     void activeChanged();
     void dragChanged();
@@ -87,7 +90,7 @@ private:
     void updateRecent(const QUrl &url, bool visited);
     struct Document {QString id,host;QPointer<PaintCoreClient> client;QUrl openingUrl{};};
     struct Group {QStringList documents;QString active;QRect geometry{100,100,900,650};};
-    QList<Document> m_documents;
+    QList<Document> m_documents,m_opening;
     QMap<QString,Group> m_groups;
     QList<QPointer<PaintCoreClient>> m_clients;
     QSet<PaintCoreClient*> m_stopped;

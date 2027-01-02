@@ -112,6 +112,9 @@ impl Rows<'_> {
     }
     fn source(&self, l: &Layer) -> Result<Vec<Pixel>> {
         let mut pixels = self.raw(l)?;
+        if !self.masks.get(&l.id).is_some_and(|m| self.shown(m)) {
+            return Ok(pixels);
+        }
         for (p, m) in pixels.iter_mut().zip(self.mask(l)?) {
             *p = p.scaled(m);
         }
@@ -255,6 +258,7 @@ impl Rows<'_> {
                     }
                 }
                 for (i, (dst, src)) in output.iter_mut().zip(source).enumerate() {
+                    if src.alpha()==0. && base.appearance.advanced[0]&7==0 { continue; }
                     let under=match base.appearance.advanced[0]&24 {
                         8=>entry.as_ref().unwrap()[i],
                         16=>Pixel::TRANSPARENT,

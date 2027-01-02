@@ -247,6 +247,7 @@ struct Pass {
     Parameters parameters;
     int output=0,sourceNode=-1,partIndex=-1;
     QRhiTexture *filterTexture=nullptr;
+    int saveBranch=-1,restoreBranch=-1;
     bool mesh=false,precise=false;
 };
 struct PageMap {
@@ -299,6 +300,7 @@ public:
         QObject::disconnect(connection);
         QObject::disconnect(adoptionConnection);
         dropIsolation();
+        if(branch.budget)branch.budget->retire(window,inFlightFrames+2,branch.budget);
         if(reservation)reservation->retire(window,inFlightFrames+2,reservation);
     }
     bool initialize(){
@@ -557,7 +559,9 @@ private:
         const auto base=payloadCharge(p,0);
         auto availableSlots=available>base?(available-base)/(65536+16384):0;
         if(rhi->backend()==QRhi::D3D11)availableSlots=std::min<quint64>(availableSlots,paged(p)?slotLimit():bankSize);
-        const quint64 desiredSources=paged(p)?quint64(std::max(minimum,capacityTotal)):quint64(minimum)*2;
+        // When the full stack cannot fit, reserve a working page instead of every bank.
+        const int cacheTarget=capacityTotal>CompositionBudget::maxTiles?bankSize:capacityTotal;
+        const quint64 desiredSources=paged(p)?quint64(std::max(minimum,cacheTarget)):quint64(minimum)*2;
         int desired=int(std::min({desiredSources,quint64(CompositionBudget::maxTiles),availableSlots}));
         const int alignment=minimum<=256?32:256;
         desired=std::max(minimum,(desired/alignment)*alignment);
@@ -1472,12 +1476,54 @@ private:
         };
         if(!packet->operations.isEmpty()){
             if(isolation.ready && !changed.isEmpty())checkpoint(batch,true);
+            // Keep a permutation of physical targets. A transparent draw can
+            // inherit its backdrop without copying a page if that input dies here.
+            QVector<int> physical(packet->surfaceCount);
+            for(int i=0;i<physical.size();++i)physical[i]=i;
+            const bool sparse=paged(packet) && !qEnvironmentVariableIsSet("DV_FULL_PAGES");
+            auto deadAfter=[&](int index,quint32 slot){
+                for(int j=index+1;j<packet->operations.size();++j){
+                    const auto &next=packet->operations[j];
+                    if(next.backdrop==slot || next.source==slot || next.reserved[1]==slot+1)return false;
+                    if(next.output==slot)return true;
+                }
+                return slot!=quint32(packet->outputSurface);
+            };
+            auto emptyPage=[&](int i){
+                const auto &n=packet->nodes[i];
+                if(n.kind || n.white_width || packet->part(i) || packet->movingNodes.contains(i) ||
+                   packet->filters.contains(n.layer_id) || (packet->adjustment && packet->adjustment->node==i))return false;
+                for(quint32 j=n.first_tile;j<n.first_tile+n.tile_count;++j){
+                    const auto &tile=packet->tiles[int(j)];
+                    const qint64 x=qint64(tile.tile_x)*64+n.offset_x,y=qint64(tile.tile_y)*64+n.offset_y;
+                    if(x<=changed.right() && y<=changed.bottom() && x+64>changed.left() && y+64>changed.top())return false;
+                }
+                return true;
+            };
             if(!changed.isEmpty())for(int index=isolation.ready?isolation.boundary:0;index<packet->operations.size();++index){
-                const auto &op=packet->operations[index];
+                if(branch.ready && index==branch.begin){
+                    auto restore=std::make_unique<Pass>();
+                    restore->restoreBranch=physical[branch.slot];
+                    passes.push_back(std::move(restore));
+                    index=branch.end;
+                    continue;
+                }
+                auto op=packet->operations[index];
                 const auto &node=packet->nodes[int(op.node_index)];
+                if(sparse && index>=isolation.boundary &&
+                   op.kind==PAINT_COMPOSITION_DRAW_RASTER &&
+                   (op.output<2)==(op.backdrop<2) && emptyPage(int(op.node_index)) && deadAfter(index,op.backdrop)){
+                    physical.swapItemsAt(op.output,op.backdrop);
+                    continue;
+                }
+                op.output=physical[op.output];
+                op.backdrop=physical[op.backdrop];
+                if(op.source<quint32(physical.size()))op.source=physical[op.source];
+                if(op.reserved[1])op.reserved[1]=physical[op.reserved[1]-1]+1;
                 const int mi=node.mask_index<quint32(packet->nodes.size())?int(node.mask_index):int(op.node_index);
                 const auto &mask=packet->nodes[mi];const auto &srcMap=maps[size_t(op.node_index)],&maskMap=maps[size_t(mi)];
                 auto pass=std::make_unique<Pass>();auto &p=pass->parameters;
+                if(branch.texture && !branch.ready && index==branch.end)pass->saveBranch=int(op.output);
                 pass->output=op.output<2?int(op.output):int(op.output)+2;
                 p.dimensions={documentSize.width(),documentSize.height(),outputSize.width(),outputSize.height()};
                 p.source={node.offset_x,node.offset_y,qint32(node.white_width),qint32(node.white_height)};
@@ -1515,7 +1561,8 @@ private:
                 if(!makePass(*pass,surface(int(op.output)),surface(int(op.backdrop)).texture.get(),atlas.get(),source,useMask?maskScratch.texture.get():maskMap.texture.get(),op.reserved[1]?surface(int(op.reserved[1]-1)).texture.get():nullptr))return fail("CPU: composition group pipeline allocation");
                 batch->updateDynamicBuffer(pass->uniform.get(),0,sizeof(p),&p);passes.push_back(std::move(pass));
             }
-            current=packet->outputSurface;
+            current=physical[packet->outputSurface];
+            pageOutput=current;
         }else{
         if(!changed.isEmpty()){
             auto clear=std::make_unique<Pass>();clear->output=0;auto &p=clear->parameters;
@@ -1580,6 +1627,92 @@ private:
     void dropIsolation(){
         if(isolation.budget)isolation.budget->retire(window,inFlightFrames+2,isolation.budget);
         isolation={};
+    }
+    // A group which starts from transparent black and exports only one
+    // live surface can be reused even when the edited layer is below it.
+    struct StaticBranch {
+        CompositionPacketPtr source;
+        std::shared_ptr<TextureReservation> budget;
+        std::unique_ptr<QRhiTexture> texture;
+        int begin=-1,end=-1,slot=-1;
+        bool ready=false;
+    } branch;
+    void planBranch(bool streaming,QRect &damage){
+        const auto &ops=packet->operations;
+        const auto &base=branch.source;
+        const bool enabled=streaming && packet->preview && packet->pixels==documentSize &&
+            packet->region==QRectF(QPointF(),QSizeF(documentSize)) && ops.size()>=16 &&
+            isolation.saved.empty() && !qEnvironmentVariableIsSet("DV_DISABLE_ISOLATION");
+        auto affected=[&](int i){
+            return packet->movingNodes.contains(i) || packet->part(i) ||
+                (packet->adjustment && packet->adjustment->node==i);
+        };
+        auto moving=[&](int i){
+            int n=int(ops[i].node_index);
+            return affected(n) || affected(int(packet->nodes[n].mask_index));
+        };
+        if(enabled && base && base->info.key.request_id==packet->info.key.request_id &&
+           base->info.key.document_generation==packet->info.key.document_generation &&
+           base->info.key.device_epoch==packet->info.key.device_epoch &&
+           base->info.key.revision==packet->info.key.revision && base->editSequence==packet->editSequence &&
+           base->operations.constData()==ops.constData() && base->tiles.constData()==packet->tiles.constData() &&
+           base->sameFilters(*packet) && base->ranges==packet->ranges && base->nodes.size()==packet->nodes.size()){
+            bool valid=true;
+            for(int i=branch.begin;i<=branch.end;++i){
+                const int n=int(ops[i].node_index);
+                if(moving(i) || std::memcmp(&base->nodes[n],&packet->nodes[n],sizeof(PaintCompositionNode))){valid=false;break;}
+                const auto m=packet->nodes[n].mask_index;
+                if(m<quint32(packet->nodes.size()) && std::memcmp(&base->nodes[m],&packet->nodes[m],sizeof(PaintCompositionNode))){valid=false;break;}
+            }
+            if(valid)return;
+        }
+        if(branch.budget)branch.budget->retire(window,inFlightFrames+2,branch.budget);
+        branch={};
+        if(!enabled)return;
+        QSet<int> written;
+        int start=-1;
+        for(int i=0;i<ops.size();++i){
+            const auto &op=ops[i];
+            if(op.kind==PAINT_COMPOSITION_CLEAR){start=i;written.clear();}
+            if(start<0)continue;
+            const bool independent=op.kind==PAINT_COMPOSITION_CLEAR || op.kind==PAINT_COMPOSITION_MASKED_RASTER;
+            const bool readsSource=!independent && op.kind!=PAINT_COMPOSITION_COPY &&
+                op.kind!=PAINT_COMPOSITION_DRAW_RASTER && op.kind!=PAINT_COMPOSITION_CLIP_RASTER;
+            if(moving(i) || (!independent && !written.contains(op.backdrop)) ||
+               (readsSource && !written.contains(op.source)) ||
+               (op.reserved[1] && !written.contains(op.reserved[1]-1))){start=-1;continue;}
+            written.insert(op.output);
+            if(op.kind!=PAINT_COMPOSITION_COPY || i-start<8)continue;
+            auto other=written;
+            other.remove(op.output);
+            bool used=false;
+            for(int j=i+1;j<ops.size() && !other.isEmpty();++j){
+                const auto &next=ops[j];
+                if(other.contains(next.backdrop) || other.contains(next.source) ||
+                   (next.reserved[1] && other.contains(next.reserved[1]-1))){used=true;break;}
+                other.remove(next.output);
+            }
+            if(used || other.contains(packet->outputSurface))continue;
+            auto budget=std::make_shared<TextureReservation>();
+            const quint64 bytes=quint64(documentSize.width())*documentSize.height()*16;
+            if(bytes>CompositionBudget::gpuBytes.load()/4 || !budget->grow(bytes))return;
+            std::unique_ptr<QRhiTexture> cachedGroup(rhi->newTexture(QRhiTexture::RGBA32F,documentSize,1,QRhiTexture::UsedAsTransferSource));
+            if(!cachedGroup->create())return;
+            branch={packet,std::move(budget),std::move(cachedGroup),start,i,int(op.output),false};
+            damage=QRect(QPoint(),documentSize);
+            return;
+        }
+    }
+    void copyBranch(QRhiCommandBuffer *cb,int slot,bool restore){
+        QRhiTextureCopyDescription copy;
+        copy.setPixelSize(changed.size());
+        copy.setSourceTopLeft(restore?changed.topLeft():changed.topLeft()-pageOrigin);
+        copy.setDestinationTopLeft(restore?changed.topLeft()-pageOrigin:changed.topLeft());
+        auto *batch=rhi->nextResourceUpdateBatch();
+        auto *work=surface(slot).texture.get();
+        if(restore)batch->copyTexture(work,branch.texture.get(),copy);
+        else batch->copyTexture(branch.texture.get(),work,copy);
+        cb->resourceUpdate(batch);
     }
     void planIsolation(bool streaming,QRect &damage){
         const auto &ops=packet->operations;
@@ -1697,6 +1830,7 @@ private:
             }
         }
         planIsolation(streaming,damage);
+        planBranch(streaming,damage);
         for(int py=0;py<documentSize.height();py+=streaming?work.height():documentSize.height())
         for(int px=0;px<documentSize.width();px+=streaming?work.width():documentSize.width()){
         pageOrigin={px,py};
@@ -1728,7 +1862,9 @@ private:
         }
         cb->resourceUpdate(batch);
         for(size_t i=0;i<passes.size();++i){
-            const auto &pass=*passes[i];const bool last=pass.output==2;auto &target=pass.output==-1?maskScratch:last?display:(pass.output==3?scratch:surface(pass.output<2?pass.output:pass.output-2));const auto size=last?outputSize:work;
+            const auto &pass=*passes[i];
+            if(pass.restoreBranch>=0){copyBranch(cb,pass.restoreBranch,true);continue;}
+            const bool last=pass.output==2;auto &target=pass.output==-1?maskScratch:last?display:(pass.output==3?scratch:surface(pass.output<2?pass.output:pass.output-2));const auto size=last?outputSize:work;
             // Native output has a one-to-one document mapping. Preserve its
             // unchanged pixels just like the linear targets, avoiding full-image
             // colour conversion for every small brush dab (also outside the view).
@@ -1766,6 +1902,7 @@ private:
             }
             else cb->draw(3);
             cb->endPass();
+            if(pass.saveBranch>=0)copyBranch(cb,pass.saveBranch,false);
             if(!isolation.ready && !isolation.saved.empty() && int(i)+1==isolation.boundary){
                 auto *save=rhi->nextResourceUpdateBatch();
                 checkpoint(save,false);
@@ -1785,13 +1922,14 @@ private:
                 }
                 auto completed=std::move(result->completed);
             };
-            auto *reads=rhi->nextResourceUpdateBatch();reads->readBackTexture(QRhiReadbackDescription(linear[finalLinear].texture.get()),result.get());cb->resourceUpdate(reads);
+            auto *reads=rhi->nextResourceUpdateBatch();reads->readBackTexture(QRhiReadbackDescription(linear[packet->operations.isEmpty()?finalLinear:pageOutput].texture.get()),result.get());cb->resourceUpdate(reads);
             ++counters->testReadbacks;
         }
         composedArea+=quint64(changed.width())*changed.height();composedWork+=quint64(changed.width())*changed.height()*(passes.size()-1);
         counters->passes.fetch_add(passes.size());
         if(streaming){pageSourcesReady=true;retiredPasses[size_t(frameSlot)].emplace_back(std::move(passes));if(!sharedMaps)retiredMaps[size_t(frameSlot)].emplace_back(std::move(maps));}
         }
+        branch.ready=bool(branch.texture);
         isolation.ready=!isolation.saved.empty();
         if(texture.hasMipmaps() && displayArea){
             auto *mips=rhi->nextResourceUpdateBatch();
@@ -1828,6 +1966,7 @@ private:
     QRhi *rhi=nullptr;
     int inFlightFrames=0;
     std::shared_ptr<TextureReservation> reservation;
+    int pageOutput=0;
     bool dirty=true,failed=false,rendered=false,completePasses=false;
     quint64 readVersion=0;
     DirectTexture texture;

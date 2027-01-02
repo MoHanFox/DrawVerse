@@ -17,7 +17,7 @@ pub(super) fn decode(
     let limit = 2 * i64::from(paint_core::MAX_DIMENSION);
     if w == 0
         || h == 0
-        || w * h > 32 * 1024 * 1024
+        || w.saturating_mul(h) > (if rgb8 { 96 } else { 32 }) * 1024 * 1024
         || x <= -limit
         || y <= -limit
         || x + w as i64 > limit

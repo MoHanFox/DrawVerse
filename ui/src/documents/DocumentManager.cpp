@@ -251,6 +251,9 @@ void DocumentManager::configure(PaintCoreClient *initial,QObject *root,bool crea
     if(createInitialDocument)activate(add(initial));
 }
 int DocumentManager::index(const QString &id) const {for(int i=0;i<m_documents.size();++i)if(m_documents[i].id==id)return i;return -1;}
+PaintCoreClient *DocumentManager::openingClient() const {
+    return m_opening.isEmpty()?nullptr:m_opening.first().client.data();
+}
 QString DocumentManager::add(PaintCoreClient *client) {
     const auto id=uid();m_documents.append({id,"main",client});
     auto &main=m_groups["main"];main.documents.append(id);main.active=id;
@@ -300,23 +303,32 @@ QString DocumentManager::create(int width,int height,bool transparent,const QUrl
     if(auto *active=activeClient();active && (active->drawing() || active->liquifyActive() || active->transformActive()))return {};
     auto *origin=activeClient();if(!origin)origin=m_initial;
     auto *created=new PaintCoreClient(this,m_initial->settingsFile(),origin->brushCatalogConnection());track(created);
-    const auto id=add(created);auto initialized=std::make_shared<bool>(false);
+    const auto id=url.isEmpty()?add(created):uid();auto initialized=std::make_shared<bool>(false);
     connect(created,&PaintCoreClient::stateChanged,this,[created,width,height,transparent,url,initialized] {
         if(*initialized || !created->ready())return;
         *initialized=true;
-        if(!url.isEmpty())created->openDocument(url);
+        if(!url.isEmpty()){if(!created->openDocument(url))emit created->fileFinished(false);}
         else if(transparent)created->newTransparentDocument(width,height);else created->newDocument(width,height);
     });
     if(!url.isEmpty()) {
-        m_documents[index(id)].openingUrl = url;
+        m_opening.append(Document{id,"main",created,url});
+        emit openingChanged();
         const auto completed=std::make_shared<bool>(false);
         connect(created,&PaintCoreClient::fileFinished,this,[this,id,created,completed](bool success) {
             if(*completed)return;
             *completed=true;
-            const int at = index(id);
-            if (at >= 0) m_documents[at].openingUrl.clear();
-            if(!success){emit fileFailed(created->lastError());closeDocument(id,true);}
+            m_opening.removeIf([&](const Document &d){return d.id==id;});
+            emit openingChanged();
+            if(m_quitting)return;
+            if(!success){emit fileFailed(created->lastError());created->shutdown();return;}
+            m_documents.append(Document{id,"main",created});
+            auto &main=m_groups["main"];
+            main.documents.append(id);
+            if(main.active.isEmpty())main.active=id;
+            activate(id);
+            emit documentsChanged();emit groupsChanged();
         });
+        return id;
     }
     activate(id);return id;
 }
@@ -481,6 +493,8 @@ bool DocumentManager::resolveRecovery(const QString &key, bool restore) {
 QString DocumentManager::openDocument(const QUrl &url) {
     if (url.isEmpty() || m_quitting) return {};
     const QFileInfo requested(url.toLocalFile());
+    for(const auto &pending:std::as_const(m_opening))
+        if(QFileInfo(pending.openingUrl.toLocalFile())==requested)return pending.id;
     for (const auto &doc : std::as_const(m_documents)) {
         if (!doc.client) continue;
         const bool opening = !doc.openingUrl.isEmpty();

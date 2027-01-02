@@ -89,13 +89,19 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         request.viewport=dto<PaintViewport>();request.viewport.enabled=1;request.viewport.document_generation=view.generation;
         request.viewport.x=view.region.x();request.viewport.y=view.region.y();request.viewport.width=view.region.width();request.viewport.height=view.region.height();
         request.viewport.pixel_width=quint32(view.pixels.width());request.viewport.pixel_height=quint32(view.pixels.height());
+        // The lease describes source tiles for the entire region. Its CPU
+        // render hint is bounded independently of the native GPU output.
+        if(quint64(request.viewport.pixel_width)*request.viewport.pixel_height>16777216){
+            request.viewport.pixel_width=(request.viewport.pixel_width+1)/2;
+            request.viewport.pixel_height=(request.viewport.pixel_height+1)/2;
+        }
         auto caps=dto<PaintCompositionCapabilities>();
         if(paint_core_composition_capabilities(core,1,&caps)==PAINT_OK)
             request.features|=caps.features & (PAINT_COMPOSITION_LATEST_SNAPSHOT|PAINT_COMPOSITION_FILTERS);
         request.revision=state.revision;request.request_id=++m_next;request.device_epoch=view.epoch;
-        request.max_nodes=m_maxNodes=caps.max_nodes;request.max_tiles=std::min<quint32>(CompositionBudget::maxTiles,caps.max_tiles);
+        request.max_nodes=m_maxNodes=caps.max_nodes;request.max_tiles=std::min<quint32>(CompositionBudget::planTiles,caps.max_tiles);
         request.max_pinned_bytes=std::min<quint64>(CompositionBudget::planPinLimit(),caps.max_pinned_bytes);
-        request.max_metadata_bytes=std::min<quint64>(128ull*1024*1024,caps.max_metadata_bytes);
+        request.max_metadata_bytes=std::min<quint64>(224ull*1024*1024,caps.max_metadata_bytes);
         const auto status=qEnvironmentVariable("DRAWVERSE_COMPOSITION_FAIL")=="busy"?PAINT_BUSY:paint_session_request_composition(core,session,&request,&m_lease);
         if(status==PAINT_BUSY || status==PAINT_CANCELLED){
             // A concurrent edit invalidates the requested snapshot, not GPU support.
@@ -117,7 +123,7 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
         if(status!=PAINT_OK)return abandon(status);
         if(info.state==PAINT_COMPOSITION_PENDING)return {};
         if(info.state!=PAINT_COMPOSITION_READY)return abandon(info.status);
-        if(info.node_count>m_maxNodes || info.tile_count>quint32(CompositionBudget::maxTiles))return abandon(PAINT_LIMIT_EXCEEDED);
+        if(info.node_count>m_maxNodes || info.tile_count>quint32(CompositionBudget::planTiles))return abandon(PAINT_LIMIT_EXCEEDED);
         m_packet->info=info;
         for(quint32 i=0;i<info.node_count;++i){
             auto node=dto<PaintCompositionNode>();const auto result=paint_session_composition_node(core,session,&info.key,i,&node);
@@ -256,7 +262,7 @@ CompositionPacketPtr CompositionReader::poll(PaintCore *core,PaintSession *sessi
             if(!mutableData->bytes.isEmpty()){++m_packet->transportReadTiles;++reads;}
             data=std::move(mutableData);
             // Keep weak identities for both bounded plans while reading a replacement.
-            if(m_cache.size()>=CompositionBudget::maxTiles*2)m_cache.erase(m_cache.begin());
+            if(m_cache.size()>=CompositionBudget::planTiles*2)m_cache.erase(m_cache.begin());
             m_cache.insert(identity,data);
         }
         m_packet->data.append(std::move(data));

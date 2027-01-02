@@ -21,6 +21,20 @@ pub(super) fn linear(v: f32) -> f32 {
     }
 }
 fn encoded(v: f32) -> u8 {
+    // Use the exact transfer function at quantization boundaries. Everywhere
+    // else the two endpoints of this interval already round to the same byte.
+    const N: usize = 16384;
+    static SRGB: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let table = SRGB.get_or_init(|| (0..=N).map(|i| encode_exact(i as f32 / N as f32)).collect());
+    let i = (v.clamp(0., 1.) * N as f32) as usize;
+    if i == N || table[i] == table[i + 1] {
+        table[i]
+    } else {
+        encode_exact(v)
+    }
+}
+
+fn encode_exact(v: f32) -> u8 {
     let v = v.clamp(0., 1.);
     let v = if v <= 0.0031308 {
         12.92 * v
@@ -200,6 +214,71 @@ pub(crate) fn stage_local_with_white(
         ox + i64::from(image.width()),
         oy + i64::from(image.height()),
     );
+    // Native PNG layers can be mostly transparent. Split them into tile
+    // bands and skip empty spans before converting sRGB to linear light.
+    if let Some(rgba) = image
+        .as_rgba8()
+        .filter(|_| local.is_some() && white == (0, 0))
+    {
+        use rayon::prelude::*;
+        let limit = 2 * i64::from(paint_core::MAX_DIMENSION);
+        let lut: [f32; 256] = std::array::from_fn(|i| linear(i as f32 / 255.));
+        let rows = (oy.div_euclid(64)..=(ey - 1).div_euclid(64))
+            .into_par_iter()
+            .map(|ty| -> Result<_> {
+                check(token)?;
+                let mut row = Vec::new();
+                for tx in ox.div_euclid(64)..=(ex - 1).div_euclid(64) {
+                    let mut data = None;
+                    let x = ox.max(tx * 64);
+                    let end = ex.min(tx * 64 + 64);
+                    for y in oy.max(ty * 64)..ey.min(ty * 64 + 64) {
+                        let start =
+                            ((y - oy) as usize * image.width() as usize + (x - ox) as usize) * 4;
+                        let span = &rgba.as_raw()[start..start + (end - x) as usize * 4];
+                        if span.chunks_exact(4).all(|p| p[3] == 0) {
+                            continue;
+                        }
+                        let pixels = data.get_or_insert_with(|| vec![Pixel::TRANSPARENT; 4096]);
+                        for (dx, p) in span.chunks_exact(4).enumerate() {
+                            if p[3] == 0 {
+                                continue;
+                            }
+                            if (x + dx as i64).abs() >= limit || y.abs() >= limit {
+                                return Err(Error::Unsupported(
+                                    "nontransparent layer content outside canvas".into(),
+                                ));
+                            }
+                            pixels[((y - ty * 64) * 64 + x - tx * 64) as usize + dx] =
+                                Pixel::from_straight([
+                                    lut[p[0] as usize],
+                                    lut[p[1] as usize],
+                                    lut[p[2] as usize],
+                                    p[3] as f32 / 255.,
+                                ])?;
+                        }
+                    }
+                    if let Some(pixels) = data {
+                        row.push((
+                            TileCoord::from_signed(tx as i32, ty as i32),
+                            Tile::from_pixels(pixels)?,
+                        ));
+                    }
+                }
+                Ok(row)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        tiles.extend(rows.into_iter().flatten());
+        *total += tiles.len();
+        if *total > 1_000_000 {
+            return Err(Error::Limit("logical document tile limit"));
+        }
+        return Ok(ImportedLayer {
+            name: placement.name,
+            properties: placement.properties,
+            tiles,
+        });
+    }
     for ty in oy.div_euclid(64)..=(ey - 1).div_euclid(64) {
         for tx in ox.div_euclid(64)..=(ex - 1).div_euclid(64) {
             check(token)?;

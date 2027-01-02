@@ -513,7 +513,20 @@ void CanvasItem::refresh() {
     m_movePreparation=m_client->movePreparation();
     m_moveWarmupPending=m_movePreparation && m_movePreparation->uploads->load()==0;
     const QRectF document(0,0,m_client->documentWidth(),m_client->documentHeight());
-    if(m_interactive && m_client->frameRegion(1)==document)m_overview=m_client->frame(1);
+    if(m_interactive){
+        // Preserve the sharpest full view for this revision while the CPU
+        // renderer catches up with rapid changes of viewport and scale.
+        auto retain=[&](const QImage &image,quint64 revision){
+            if(image.isNull() || (!m_overview.isNull() && (revision<m_overviewRevision ||
+               (revision==m_overviewRevision && image.width()<=m_overview.width()))))return;
+            m_overview=image;
+            m_overviewRevision=revision;
+        };
+        if(m_client->frameRegion(1)==document)retain(m_client->frame(1),m_client->frameRevision(1));
+        if(!m_inkBlock && m_imageRegion==document && !m_client->adjustmentActive() &&
+           !m_client->transformActive() && !m_client->layerMoveActive() && !m_client->liquifyActive())
+            retain(m_image,m_imageRevision);
+    }
     if(m_interactive && m_overview.isNull() && !m_viewTimer.isActive())m_viewTimer.start();
     const bool wasForward=forwardPreview();
     m_residentPreview=m_syncPassive?nullptr:m_client->residentPreview();

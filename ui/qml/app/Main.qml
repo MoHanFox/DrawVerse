@@ -135,8 +135,8 @@ ApplicationWindow {
     }
     TaskProgressOverlay {
         anchors.fill:parent;z:99999
-        controller:brushDrop.owner || PaintClient
-        brushOnly:true
+        controller:brushDrop.owner || documents.openingClient || PaintClient
+        brushOnly:!!brushDrop.owner || !documents.openingClient
         packages:brushDrop.owner ? brushDrop.total : 1
         current:brushDrop.owner ? packages-brushDrop.queue.length : 1
     }

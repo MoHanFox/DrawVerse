@@ -140,6 +140,31 @@ private slots:
         window.update();
         QVERIFY(swapped.wait(30000));
         qInfo()<<"frame swapped ms"<<clock.elapsed();
+        if(qEnvironmentVariableIsSet("DV_IO")){
+            QTemporaryDir folder;
+            QVERIFY(folder.isValid());
+            const auto count=client.layers().size();
+            for(int format:{5,7}){
+                const auto file=folder.filePath(format==5?"copy.dvs":"copy.psd");
+                QSignalSpy done(&client,&PaintCoreClient::fileFinished);
+                clock.restart();
+                QVERIFY(client.saveDocument(QUrl::fromLocalFile(file),format));
+                QTRY_VERIFY_WITH_TIMEOUT(done.count(),180000);
+                QVERIFY(done.first().first().toBool());
+                qInfo()<<"export"<<format<<clock.elapsed()<<QFileInfo(file).size();
+            }
+            if(!qEnvironmentVariableIsSet("DV_REOPEN"))return;
+            for(const auto &name:{"copy.dvs","copy.psd"}){
+                QSignalSpy done(&client,&PaintCoreClient::fileFinished);
+                clock.restart();
+                QVERIFY(client.openDocument(QUrl::fromLocalFile(folder.filePath(name))));
+                QTRY_VERIFY_WITH_TIMEOUT(done.count(),120000);
+                QVERIFY2(done.first().first().toBool(),qPrintable(client.lastError()));
+                QTRY_COMPARE(client.layers().size(),count);
+                qInfo()<<"reopen"<<name<<clock.elapsed()<<count;
+            }
+            return;
+        }
         if(qEnvironmentVariableIsSet("DV_ROUNDTRIP")){
             const double fit=canvas->zoom();
             QImage reference;
@@ -147,12 +172,15 @@ private slots:
                 if(cycle){
                     for(double zoom:{1.,5.,15.,7.,2.,.5}){
                         canvas->zoomBy(zoom/canvas->zoom());
+                        QTRY_VERIFY(std::abs(canvas->zoom()-zoom)<1e-10);
                         QTest::qWait(40);
                     }
                     canvas->zoomBy(fit/canvas->zoom());
                 }
-                QTRY_VERIFY_WITH_TIMEOUT(std::abs(observer->snapshot().identity.zoom-fit)<0.00001,10000);
-                QTest::qWait(400);
+                QTRY_VERIFY_WITH_TIMEOUT(std::abs(observer->snapshot().identity.zoom-fit)<1e-10,10000);
+                QTRY_VERIFY_WITH_TIMEOUT(observer->snapshot().identity.composition || (client.frameRegion()==canvas->prefetchedDocumentRect() &&
+                    client.frame().size()==requestedPixels(*canvas,window)),15000);
+                QTest::qWait(80);
                 const auto current=window.grabWindow();
                 QVERIFY(!current.isNull());
                 if(!cycle)reference=current;
@@ -160,8 +188,28 @@ private slots:
                 qInfo()<<"cycle"<<cycle<<fit<<client.layers().size()<<observer->snapshot().identity.composition
                        <<(packet?packet->pixels:QSize())<<(packet?packet->lod:-1)<<client.compositionFallback()
                        <<canvas->compositionStatistics()["passes"]<<"identical"<<(reference==current);
-                QVERIFY(reference==current);
+                QCOMPARE(current.size(),reference.size());
+                // Fractional viewport positions can round a channel by one level.
+                const auto expected=reference.convertToFormat(QImage::Format_RGBA8888);
+                const auto actual=current.convertToFormat(QImage::Format_RGBA8888);
+                int delta=0;
+                for(int y=0;y<actual.height();++y){
+                    const auto *a=expected.constScanLine(y),*b=actual.constScanLine(y);
+                    for(int x=0;x<actual.width()*4;++x)delta=std::max(delta,std::abs(a[x]-b[x]));
+                }
+                qInfo()<<"maximum channel delta"<<delta;
+                QVERIFY(delta<=1);
             }
+            const auto id=client.activeLayer();
+            client.addLayer("timing");
+            QTRY_VERIFY_WITH_TIMEOUT(client.activeLayer()!=id && !client.layerEditBusy(),20000);
+            const auto undo=client.undoDepth();
+            client.setBrushRadius(32);
+            QVERIFY(client.beginStroke({{3200,1300},1}));
+            client.endStroke();
+            QTRY_VERIFY_WITH_TIMEOUT(client.undoDepth()>undo,20000);
+            QTRY_VERIFY_WITH_TIMEOUT(observer->snapshot().identity.revision>=client.revision(),30000);
+            qInfo()<<"painted GPU"<<observer->snapshot().identity.composition<<client.compositionFallback();
             return;
         }
         if(qEnvironmentVariableIsSet("DV_PIXEL_CHECK")){
@@ -208,7 +256,7 @@ private slots:
             qInfo()<<"tiles"<<initial->tiles.size()<<"target"<<id<<count<<"operations"<<initial->operations.size()<<"surfaces"<<initial->surfaceCount;
             for(int j=0;j<initial->operations.size();++j){
                 const auto &op=initial->operations[j];
-                if(initial->nodes[op.node_index].layer_id==id)qInfo()<<"targetOp"<<j<<op.kind<<op.output<<op.backdrop;
+                if(qEnvironmentVariableIsSet("DV_OPS"))qInfo()<<"op"<<j<<op.kind<<op.output<<op.backdrop<<op.source<<op.reserved[1]<<initial->nodes[op.node_index].tile_count;
             }
             QVERIFY(id);
             client.selectLayer(id);
